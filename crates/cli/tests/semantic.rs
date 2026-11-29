@@ -3048,3 +3048,44 @@ fn a_type_argument_never_claims_an_outer_call_either() {
     assert_eq!(fish_count(&h, "edge_kind = 'REFERENCES'"), 1, "Tag");
     assert_eq!(db_count(&h, "sem", DOUBLED_SITES), 0);
 }
+
+#[test]
+fn a_spaced_turbofish_keeps_type_arguments_out_of_the_callee() {
+    // Whitespace, a line break included, may stand before the `::`.
+    let h = home("fish-spaced");
+    let source = "pub struct Tag;\npub fn make<T>() {}\npub fn caller() {\n    make ::<Tag>();\n    make\n        ::<Tag>().finish();\n}\n";
+    let dir = repo_with(&h, "sem", &[("src/lib.rs", source)]);
+    let make = "scip-test test test-pkg 1.0.0 make().";
+    // No occurrence for `finish`.
+    let occurrences = [
+        occurrence(FISH_TAG, 0x1, 0, 11, 14),
+        occurrence(make, 0x1, 1, 7, 11),
+        occurrence(make, 0x0, 3, 4, 8),
+        occurrence(FISH_TAG, 0x0, 3, 12, 15),
+        occurrence(make, 0x0, 4, 4, 8),
+        occurrence(FISH_TAG, 0x0, 5, 11, 14),
+    ];
+    let symbols = [symbol_info(FISH_TAG, "Tag"), symbol_info(make, "make")];
+    let doc = document("src/lib.rs", &occurrences, &symbols, false);
+    let scip = dir.join("index.scip");
+    std::fs::write(&scip, index_bytes(&dir, &[doc], &[])).unwrap();
+    do_index(&h);
+    do_import(&h, &scip.to_string_lossy());
+    assert_eq!(fish_count(&h, "unresolved = 'target-mismatch'"), 0);
+    assert_eq!(
+        fish_count(
+            &h,
+            &format!("edge_kind = 'CALLS' AND callee_uri = '{make}'")
+        ),
+        2
+    );
+    assert_eq!(fish_count(&h, "edge_kind = 'REFERENCES'"), 2, "Tag");
+    assert_eq!(
+        fish_count(
+            &h,
+            "callee_name = 'finish' AND provider = 'syntax' AND edge_kind = 'POTENTIAL_CALL'"
+        ),
+        1
+    );
+    assert_eq!(db_count(&h, "sem", DOUBLED_SITES), 0);
+}

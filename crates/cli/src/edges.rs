@@ -170,7 +170,9 @@ fn in_type_arguments(call: &store::CallRow, fact: &store::SemanticFact) -> bool 
             .byte_end
             .checked_sub(callee.byte_start)
             .and_then(|at| name.get(at..))
-            .is_some_and(|rest| rest.starts_with("::"))
+            // shortcut: a comment before the `::` is not skipped; handle it if
+            // real code ever writes one there.
+            .is_some_and(|rest| rest.trim_start().starts_with("::"))
 }
 
 /// A receiver or scope (`obj.`, `ns::`, `ptr->`) precedes the called name

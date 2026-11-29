@@ -54,14 +54,30 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
   applies to `callers`, `callees`, `trace`, `impact`, `context`, `packet`, `knowledge bind`,
   `docs scan`/`ingest` and `semantic query`; stored edges are unchanged. A `--symbol` naming the module at such a position is refused. A knowledge binding
   made there by an older binary holds the module identity and no longer matches the definition;
-  bind it again.
+  it can be bound again with the steps in the next entry.
 - A definition's identity is no longer taken from another item that only shares its name. When the
   producer recorded no occurrence on a definition's identifier, `docs scan`/`ingest` (in 0.3.0 as
   well) took a local variable or nested item of the same name inside it. **Bindings already written
-  that way stay stored and are not migrated:** in `riltra knowledge export`, look at the code
-  bindings with a `semantic` anchor (those made by `docs ingest` have a provenance starting with
-  `docs-ingest:`); where the stored symbol is not the definition at that position,
-  `riltra knowledge unbind` it and bind again.
+  that way stay stored and are not migrated.** To check and re-bind one:
+  1. `riltra knowledge export --repo <name>`. In the `code_binding` lines with `anchor_kind`
+     `semantic`, compare `symbol_uri` with the definition at that position (bindings made by
+     `docs ingest` have a `provenance` starting with `docs-ingest:`). Note `path`, `cursor_line`,
+     `cursor_col`, `record_id`, `record_revision`, `relation`, `author`, `rationale` and
+     `provenance`. The export has no binding id.
+  2. `riltra knowledge at --repo <name> --path <path> --line <cursor_line> --col <cursor_col>`,
+     and take the `binding_id` of the binding with that record, relation and symbol.
+  3. `riltra knowledge unbind --repo <name> --binding <binding_id> --input -`, with
+     `{"author":"…","reason":"…"}` on standard input.
+  4. `riltra knowledge bind --repo <name> --path <path> --line <line> --col <col> --input -` at
+     the definition's current position, with this object on standard input (`N` is the exported
+     revision), then check the `symbol_uri` it returns:
+     `{"record_id":"…","record_revision":N,"relation":"…","author":"…","rationale":"…","provenance":"…"}`
+
+  Limits: `knowledge at` also finds a binding by its stored position, so a status of `linked`
+  does not show that the stored symbol is still the definition there. `bind` refuses the same
+  record revision and relation on the same span of unchanged source as `duplicate code binding`,
+  even after `unbind`. The steps were tested on a binding that held a module identity; they are
+  not tested for the same-name or ambiguous-symbol cases and may not restore those bindings.
 - `semantic query` no longer answers from the first of several occurrences at one place. Two
   symbols there, or one symbol from two imports, are refused as the graph commands refuse them.
 

@@ -139,8 +139,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - name: Fetch locked sources for offline optional dependency audit
-        run: cargo fetch --locked
       - name: Install pinned protoc (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -181,6 +179,67 @@ jobs:
           unzip -q "$archive" -d "$root"
           echo "$root/bin" >> "$GITHUB_PATH"
           [[ "$("$root/bin/protoc" --version)" == 'libprotoc 33.5' ]]
+      - name: Identify hosted runner image for Cargo cache
+        id: cache-image
+        shell: bash
+        run: |
+          if [[ -n "${ImageOS:-}" && -n "${ImageVersion:-}" ]]; then
+            printf 'id=%s-%s\n' "$ImageOS" "$ImageVersion" >> "$GITHUB_OUTPUT"
+            printf 'Runner image: %s %s\n' "$ImageOS" "$ImageVersion"
+          fi
+      - name: Restore semantic Cargo dependencies
+        id: semantic-cache
+        if: >-
+          ${{ steps.cache-image.outputs.id != '' && github.event_name == 'push' &&
+          github.repository == 'terapetralabs/riltra' &&
+          github.ref == 'refs/heads/chore/ci-cargo-cache' && github.run_attempt != '1' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: riltra-semantic-exp-${{ github.run_id }}
+          # Put lockfile and build configuration in the restore prefix as well.
+          key: >-
+            ${{ matrix.runner }}-${{ steps.cache-image.outputs.id }}-${{
+            hashFiles('Cargo.lock', '**/Cargo.toml', '**/.cargo/config',
+            '**/.cargo/config.toml', '.github/workflows/ci.yml') }}
+          env-vars: PROTOC SDKROOT DEVELOPER_DIR MACOSX_DEPLOYMENT_TARGET VCTools WindowsSDK INCLUDE LIB AR LD PKG_CONFIG ORT
+          cache-targets: "true"
+          cache-all-crates: "false"
+          cache-workspace-crates: "false"
+          cache-bin: "false"
+          cache-on-failure: "false"
+          save-if: >-
+            ${{ github.event_name == 'push' && github.repository == 'terapetralabs/riltra' &&
+            github.ref == 'refs/heads/chore/ci-cargo-cache' }}
+      - name: Inspect restored dependency cache
+        if: steps.semantic-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: |
+          $profiles = @(Get-ChildItem -LiteralPath target -Force)
+          if ($profiles | Where-Object { $_.Name -notin @('CACHEDIR.TAG', 'debug') }) {
+            throw 'Unexpected top-level entry in restored target'
+          }
+          $profile = @(Get-ChildItem -LiteralPath target/debug -Force)
+          if ($profile | Where-Object { -not $_.PSIsContainer -or $_.Name -notin @('deps', 'build', '.fingerprint') }) {
+            throw 'Unexpected entry in restored Cargo profile'
+          }
+          $files = @(Get-ChildItem -LiteralPath target/debug -Recurse -Force -File)
+          if (-not ($files | Where-Object { $_.Extension -eq '.rlib' } | Select-Object -First 1)) {
+            throw 'Restored cache contains no compiled Rust dependencies'
+          }
+          $unexpected = $files | Where-Object {
+            $relative = [IO.Path]::GetRelativePath((Get-Location).Path, $_.FullName).Replace('\', '/')
+            $buildScript = $relative -match '^target/debug/build/[^/]+/build[_-]script[_-]'
+            $unixExecutable = -not $IsWindows -and ([int][IO.File]::GetUnixFileMode($_.FullName) -band 73) -ne 0
+            $relative -match '(^|/)(lib)?riltra([.-]|$)|(^|/)(protoc|gitleaks|cargo-audit)(\.exe)?$' -or
+              $_.Name -match '\.(onnx|safetensors|gguf|db|sqlite3?|zip|tar|zst)$' -or
+              (-not $buildScript -and ($_.Extension -eq '.exe' -or
+                ($unixExecutable -and $_.Name -notmatch '\.(so(\..+)?|dylib)$')))
+          }
+          if ($unexpected) { throw "Unexpected restored files: $($unexpected.Name -join ', ')" }
+          $profile | ForEach-Object { Write-Output "Restored profile directory: $($_.Name)" }
+          Write-Output "Inspected $($files.Count) restored target files before Cargo fetch or build"
+      - name: Fetch locked sources for offline optional dependency audit
+        run: cargo fetch --locked
       # Step limits sit above the slowest observed green run (24 min, macOS Intel)
       # so a hang is cut in 40 min instead of waiting for the 60 min job limit.
       - name: Check all optional-feature targets

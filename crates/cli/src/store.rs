@@ -2296,7 +2296,7 @@ pub struct EdgeSelection<'a> {
 }
 
 impl EdgeSelection<'_> {
-    fn sql(&self) -> (String, Vec<rusqlite::types::Value>) {
+    fn sql(&self, exact_only: bool) -> (String, Vec<rusqlite::types::Value>) {
         use rusqlite::types::Value;
         let p = if self.inbound { "callee" } else { "caller" };
         let owned = Some(self.endpoint.clone());
@@ -2333,6 +2333,14 @@ impl EdgeSelection<'_> {
             ),
             Value::Text(serde_json::to_string(self.candidate_aliases).expect("candidate aliases")),
         ];
+        if exact_only
+            && self.candidate_name.is_none()
+            && self.candidate_paths.is_empty()
+            && self.candidate_aliases.is_empty()
+            && self.syntax_aliases.is_empty()
+        {
+            return (format!("snapshot_id = ?1 AND {p}_kind = ?2 AND {p}_import_id IS ?3 AND {p}_uri IS ?4 AND {p}_doc IS ?5 AND {p}_path IS ?6 AND {p}_bs IS ?7 AND {p}_be IS ?8"), values);
+        }
         // A syntax endpoint has no import (?3). Rows whose callee symbol the identity
         // check doubts must still be listed there, or the call would vanish.
         let predicate = format!("snapshot_id = ?1 AND (({p}_kind = ?2 AND {p}_import_id IS ?3 AND {p}_uri IS ?4 AND {p}_doc IS ?5 AND {p}_path IS ?6 AND {p}_bs IS ?7 AND {p}_be IS ?8) OR (edge_kind = 'POTENTIAL_CALL' AND callee_kind = 'unknown' AND (callee_name = ?9 OR EXISTS (SELECT 1 FROM json_each(?12) a WHERE caller_file = json_extract(a.value, '$[0]') AND callee_name = json_extract(a.value, '$[1]'))) AND (provider = 'syntax' OR CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.import') END = ?3 OR (?3 IS NULL AND CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.doubted') END = 1)) AND caller_file IN (SELECT value FROM json_each(?10))) OR (caller_kind = 'syntax' AND (provider = 'syntax' OR callee_import_id = ?3 OR CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.import') END = ?3) AND EXISTS (SELECT 1 FROM json_each(?11) a WHERE caller_path = json_extract(a.value, '$[0]') AND caller_bs = json_extract(a.value, '$[1]') AND caller_be = json_extract(a.value, '$[2]'))))");
@@ -2353,13 +2361,14 @@ pub fn selected_edge_counts(
     conn: &Connection,
     selection: &EdgeSelection<'_>,
 ) -> Result<EdgeCounts, String> {
-    let (predicate, values) = selection.sql();
-    edge_counts(conn, &predicate, values)
+    let (predicate, values) = selection.sql(false);
+    edge_counts(conn, "code_edges", &predicate, values)
 }
 
 pub fn snapshot_edge_counts(conn: &Connection, snapshot_id: i64) -> Result<EdgeCounts, String> {
     edge_counts(
         conn,
+        "code_edges NOT INDEXED",
         "snapshot_id = ?1 AND edge_kind != 'IMPORTS'",
         vec![rusqlite::types::Value::Integer(snapshot_id)],
     )
@@ -2367,10 +2376,11 @@ pub fn snapshot_edge_counts(conn: &Connection, snapshot_id: i64) -> Result<EdgeC
 
 fn edge_counts(
     conn: &Connection,
+    table: &str,
     predicate: &str,
     values: Vec<rusqlite::types::Value>,
 ) -> Result<EdgeCounts, String> {
-    conn.query_row(&format!("SELECT COUNT(*), COALESCE(SUM(caller_kind = 'unknown'),0), COALESCE(SUM(callee_kind = 'unknown'),0), COALESCE(SUM(unresolved = 'dynamic'),0), COALESCE(SUM(unresolved LIKE 'ambiguous:%'),0), COALESCE(SUM(unresolved IS NOT NULL),0) FROM code_edges WHERE {predicate}"), rusqlite::params_from_iter(values), |r| Ok(EdgeCounts { total: r.get::<_, i64>(0)? as usize, unresolved_owner: r.get::<_, i64>(1)? as usize, unresolved_target: r.get::<_, i64>(2)? as usize, dynamic_calls: r.get::<_, i64>(3)? as usize, ambiguous_calls: r.get::<_, i64>(4)? as usize, unresolved: r.get::<_, i64>(5)? as usize })).map_err(|e| e.to_string())
+    conn.query_row(&format!("SELECT COUNT(*), COALESCE(SUM(caller_kind = 'unknown'),0), COALESCE(SUM(callee_kind = 'unknown'),0), COALESCE(SUM(unresolved = 'dynamic'),0), COALESCE(SUM(unresolved LIKE 'ambiguous:%'),0), COALESCE(SUM(unresolved IS NOT NULL),0) FROM {table} WHERE {predicate}"), rusqlite::params_from_iter(values), |r| Ok(EdgeCounts { total: r.get::<_, i64>(0)? as usize, unresolved_owner: r.get::<_, i64>(1)? as usize, unresolved_target: r.get::<_, i64>(2)? as usize, dynamic_calls: r.get::<_, i64>(3)? as usize, ambiguous_calls: r.get::<_, i64>(4)? as usize, unresolved: r.get::<_, i64>(5)? as usize })).map_err(|e| e.to_string())
 }
 
 pub fn selected_edge_page(
@@ -2379,7 +2389,7 @@ pub fn selected_edge_page(
     limit: i64,
     offset: i64,
 ) -> Result<Vec<EdgeRow>, String> {
-    let (predicate, mut values) = selection.sql();
+    let (predicate, mut values) = selection.sql(true);
     values.push(rusqlite::types::Value::Integer(limit.clamp(1, 1000)));
     values.push(rusqlite::types::Value::Integer(offset.max(0)));
     let mut stmt = conn.prepare(&format!("SELECT {EDGE_COLS} FROM code_edges WHERE {predicate} ORDER BY {EDGE_ORDER} LIMIT ?13 OFFSET ?14")).map_err(|e| e.to_string())?;
@@ -2396,7 +2406,7 @@ pub fn selected_edge_callers(
     conn: &Connection,
     selection: &EdgeSelection<'_>,
 ) -> Result<Vec<(String, String)>, String> {
-    let (predicate, values) = selection.sql();
+    let (predicate, values) = selection.sql(false);
     let mut stmt = conn
         .prepare(&format!(
             "SELECT DISTINCT caller_file, edge_kind FROM code_edges WHERE {predicate} ORDER BY caller_file, edge_kind"
@@ -5017,6 +5027,271 @@ pub(crate) mod tests {
             evidence: "{}".to_string(),
             unresolved: unresolved.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn exact_page_uses_indexed_endpoint_query() {
+        let conn = open_memory().unwrap();
+        let endpoint = syntax_endpoint("target.py", 20);
+        let selection = super::EdgeSelection {
+            snapshot_id: 1,
+            endpoint: &endpoint,
+            inbound: true,
+            candidate_name: None,
+            candidate_paths: &[],
+            candidate_aliases: &[],
+            syntax_aliases: &[],
+        };
+        insert_edge(
+            &conn,
+            &stored_edge(
+                Some(scip_endpoint("caller")),
+                Some(endpoint.clone()),
+                "CALLS",
+                "Exact",
+                None,
+            ),
+        )
+        .unwrap();
+        let (predicate, values) = selection.sql(true);
+        let plan = format!("EXPLAIN QUERY PLAN SELECT {} FROM code_edges WHERE {predicate} ORDER BY {} LIMIT ?13 OFFSET ?14", super::EDGE_COLS, super::EDGE_ORDER);
+        let mut params = values;
+        params.push(50.into());
+        params.push(0.into());
+        let details = conn
+            .prepare(&plan)
+            .unwrap()
+            .query_map(rusqlite::params_from_iter(params), |r| {
+                r.get::<_, String>(3)
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(
+            !details.iter().any(|s| s.contains("CORRELATED")),
+            "{details:?}"
+        );
+        assert_eq!(
+            super::selected_edge_page(&conn, &selection, 50, 0)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn exact_page_matches_general_selection() {
+        let conn = open_memory().unwrap();
+        let syntax = syntax_endpoint("target.py", 20);
+        let scip = scip_endpoint("symbol");
+        let local = EdgeEndpoint::Scip {
+            import_id: 1,
+            symbol_uri: "symbol".into(),
+            doc: Some("target.py".into()),
+        };
+        let other = EdgeEndpoint::Scip {
+            import_id: 2,
+            symbol_uri: "symbol".into(),
+            doc: None,
+        };
+        for endpoint in [&syntax, &scip, &local, &other] {
+            for inbound in [true, false] {
+                let (caller, callee) = if inbound {
+                    (Some(scip.clone()), Some(endpoint.clone()))
+                } else {
+                    (Some(endpoint.clone()), Some(scip.clone()))
+                };
+                for _ in 0..2 {
+                    insert_edge(
+                        &conn,
+                        &stored_edge(caller.clone(), callee.clone(), "CALLS", "Exact", None),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        let mut different = stored_edge(
+            Some(syntax.clone()),
+            Some(syntax.clone()),
+            "CALLS",
+            "Exact",
+            None,
+        );
+        different.snapshot_id = 2;
+        insert_edge(&conn, &different).unwrap();
+        for endpoint in [
+            &syntax,
+            &scip,
+            &local,
+            &other,
+            &syntax_endpoint("missing", 0),
+        ] {
+            for inbound in [true, false] {
+                for snapshot_id in [1, 2, 3] {
+                    for offset in [0, 1, 9] {
+                        let selection = super::EdgeSelection {
+                            snapshot_id,
+                            endpoint,
+                            inbound,
+                            candidate_name: None,
+                            candidate_paths: &[],
+                            candidate_aliases: &[],
+                            syntax_aliases: &[],
+                        };
+                        let (predicate, mut values) = selection.sql(false);
+                        values.push(1.into());
+                        values.push(offset.into());
+                        let sql = format!("SELECT {} FROM code_edges WHERE {predicate} ORDER BY {} LIMIT ?13 OFFSET ?14", super::EDGE_COLS, super::EDGE_ORDER);
+                        let expected = conn
+                            .prepare(&sql)
+                            .unwrap()
+                            .query_map(rusqlite::params_from_iter(values), super::read_edge)
+                            .unwrap()
+                            .collect::<Result<Vec<_>, _>>()
+                            .unwrap();
+                        assert_eq!(
+                            super::selected_edge_page(&conn, &selection, 1, offset).unwrap(),
+                            expected
+                        );
+                    }
+                }
+            }
+        }
+        let selection = super::EdgeSelection {
+            snapshot_id: 1,
+            endpoint: &syntax,
+            inbound: true,
+            candidate_name: Some("target"),
+            candidate_paths: &["caller.py".into()],
+            candidate_aliases: &[],
+            syntax_aliases: &[],
+        };
+        assert_eq!(selection.sql(true), selection.sql(false));
+        let selection = super::EdgeSelection {
+            candidate_name: None,
+            candidate_paths: &[],
+            candidate_aliases: &[("caller.py".into(), "target".into())],
+            ..selection
+        };
+        assert_eq!(selection.sql(true), selection.sql(false));
+        let selection = super::EdgeSelection {
+            candidate_aliases: &[],
+            syntax_aliases: std::slice::from_ref(&syntax),
+            ..selection
+        };
+        assert_eq!(selection.sql(true), selection.sql(false));
+        conn.execute_batch("DROP TABLE code_edges").unwrap();
+        assert!(super::selected_edge_page(&conn, &selection, 1, 0).is_err());
+    }
+
+    #[test]
+    fn candidate_and_alias_pages_match_general_results() {
+        let conn = open_memory().unwrap();
+        let anchor = syntax_endpoint("target.py", 20);
+        let caller = syntax_endpoint("caller.py", 10);
+        let mut candidate = stored_edge(
+            Some(caller.clone()),
+            None,
+            "POTENTIAL_CALL",
+            "Heuristic",
+            Some("dynamic"),
+        );
+        candidate.provider = "syntax".into();
+        candidate.callee_name = "target".into();
+        insert_edge(&conn, &candidate).unwrap();
+        let mut aliased = candidate.clone();
+        aliased.callee_name = "alias".into();
+        insert_edge(&conn, &aliased).unwrap();
+        let mut scoped = stored_edge(
+            Some(caller.clone()),
+            Some(scip_endpoint("target")),
+            "CALLS",
+            "Exact",
+            None,
+        );
+        scoped.provider = "syntax".into();
+        insert_edge(&conn, &scoped).unwrap();
+
+        let paths = vec!["caller.py".to_string()];
+        let aliases = vec![("caller.py".to_string(), "alias".to_string())];
+        let syntax_aliases = vec![caller];
+        for (name, paths, aliases, syntax_aliases) in [
+            (Some("target"), paths.as_slice(), &[][..], &[][..]),
+            (None, paths.as_slice(), aliases.as_slice(), &[][..]),
+            (None, &[][..], &[][..], syntax_aliases.as_slice()),
+        ] {
+            let selection = super::EdgeSelection {
+                snapshot_id: 1,
+                endpoint: &anchor,
+                inbound: true,
+                candidate_name: name,
+                candidate_paths: paths,
+                candidate_aliases: aliases,
+                syntax_aliases,
+            };
+            let (predicate, mut values) = selection.sql(false);
+            values.push(50.into());
+            values.push(0.into());
+            let sql = format!(
+                "SELECT {} FROM code_edges WHERE {predicate} ORDER BY {} LIMIT ?13 OFFSET ?14",
+                super::EDGE_COLS,
+                super::EDGE_ORDER
+            );
+            let expected = conn
+                .prepare(&sql)
+                .unwrap()
+                .query_map(rusqlite::params_from_iter(values), super::read_edge)
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert!(!expected.is_empty());
+            assert_eq!(
+                super::selected_edge_page(&conn, &selection, 50, 0).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_edge_counts_preserve_the_six_totals() {
+        let conn = open_memory().unwrap();
+        let endpoint = Some(scip_endpoint("known"));
+        let rows = [
+            stored_edge(endpoint.clone(), endpoint.clone(), "CALLS", "Exact", None),
+            stored_edge(None, None, "POTENTIAL_CALL", "Heuristic", Some("dynamic")),
+            stored_edge(
+                endpoint.clone(),
+                None,
+                "POTENTIAL_CALL",
+                "Heuristic",
+                Some("ambiguous:2"),
+            ),
+            stored_edge(None, None, "IMPORTS", "Heuristic", Some("dynamic")),
+        ];
+        for edge in rows {
+            insert_edge(&conn, &edge).unwrap();
+        }
+        let mut other = stored_edge(None, endpoint, "POTENTIAL_CALL", "Heuristic", Some("other"));
+        other.snapshot_id = 2;
+        insert_edge(&conn, &other).unwrap();
+
+        let counts = |snapshot| {
+            let c = super::snapshot_edge_counts(&conn, snapshot).unwrap();
+            [
+                c.total,
+                c.unresolved_owner,
+                c.unresolved_target,
+                c.dynamic_calls,
+                c.ambiguous_calls,
+                c.unresolved,
+            ]
+        };
+        assert_eq!(counts(1), [3, 1, 2, 1, 1, 2]);
+        assert_eq!(counts(2), [1, 1, 0, 0, 0, 1]);
+        assert_eq!(counts(3), [0; 6]);
+
+        conn.execute_batch("DROP TABLE code_edges").unwrap();
+        assert!(super::snapshot_edge_counts(&conn, 1).is_err());
     }
 
     fn callee_endpoints(rows: &[EdgeRow]) -> Vec<Option<EdgeEndpoint>> {

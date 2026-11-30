@@ -952,13 +952,7 @@ pub fn upsert_semantic_edges(
     }
     // Replace the syntax-only potentials this import resolved: one row per
     // call site per layer, never duplicates.
-    for (file_id, bs, be) in &resolved {
-        conn.execute(
-            "DELETE FROM code_edges WHERE snapshot_id = ?1 AND file_id = ?2 AND caller_sbs = ?3 AND caller_sbe = ?4 AND edge_kind = 'POTENTIAL_CALL' AND provider = 'syntax'",
-            rusqlite::params![snapshot_id, file_id, *bs as i64, *be as i64],
-        )
-        .map_err(|e| e.to_string())?;
-    }
+    delete_resolved_syntax_edges(conn, snapshot_id, &resolved)?;
     for edge in &mut out {
         let site = (
             edge.file_id,
@@ -974,6 +968,46 @@ pub fn upsert_semantic_edges(
         store::insert_edge(conn, edge)?;
     }
     Ok(stats)
+}
+
+fn delete_resolved_syntax_edges(
+    conn: &rusqlite::Connection,
+    snapshot_id: i64,
+    resolved: &BTreeSet<(i64, usize, usize)>,
+) -> Result<(), String> {
+    if resolved.is_empty() {
+        return Ok(());
+    }
+    let sites: BTreeSet<_> = resolved
+        .iter()
+        .map(|(file, start, end)| (*file, *start as i64, *end as i64))
+        .collect();
+    let mut select = conn.prepare("SELECT id, file_id, caller_sbs, caller_sbe FROM code_edges WHERE snapshot_id = ?1 AND edge_kind = 'POTENTIAL_CALL' AND provider = 'syntax'").map_err(|e| e.to_string())?;
+    let rows = select
+        .query_map([snapshot_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut ids = Vec::new();
+    for row in rows {
+        let (id, file_id, start, end) = row.map_err(|e| e.to_string())?;
+        if sites.contains(&(file_id, start, end)) {
+            ids.push(id);
+        }
+    }
+    drop(select);
+    let mut delete = conn
+        .prepare("DELETE FROM code_edges WHERE id = ?1")
+        .map_err(|e| e.to_string())?;
+    for id in ids {
+        delete.execute([id]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn potential_row(
@@ -2205,6 +2239,47 @@ pub fn rederive_after_carry(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn resolved_syntax_deletion_matches_original_predicate() {
+        let conn = mem_db();
+        let resolved = BTreeSet::from([(1, 10usize, 20usize), (1, 99, 100)]);
+        for (snapshot, file, kind, provider) in [
+            (1, 1, "POTENTIAL_CALL", "syntax"),
+            (1, 1, "POTENTIAL_CALL", "syntax"),
+            (1, 2, "POTENTIAL_CALL", "syntax"),
+            (2, 1, "POTENTIAL_CALL", "syntax"),
+            (1, 1, "POTENTIAL_CALL", "scip-import"),
+            (1, 1, "CALLS", "syntax"),
+        ] {
+            let mut edge = store::tests::stored_edge(None, None, kind, "Heuristic", None);
+            edge.snapshot_id = snapshot;
+            edge.file_id = file;
+            edge.provider = provider.to_string();
+            store::insert_edge(&conn, &edge).unwrap();
+        }
+        let ids = |conn: &rusqlite::Connection| -> Vec<i64> {
+            conn.prepare("SELECT id FROM code_edges ORDER BY id")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let before = ids(&conn);
+        conn.execute_batch("SAVEPOINT expected").unwrap();
+        for (file, start, end) in &resolved {
+            conn.execute("DELETE FROM code_edges WHERE snapshot_id = ?1 AND file_id = ?2 AND caller_sbs = ?3 AND caller_sbe = ?4 AND edge_kind = 'POTENTIAL_CALL' AND provider = 'syntax'", rusqlite::params![1, file, *start as i64, *end as i64]).unwrap();
+        }
+        let expected = ids(&conn);
+        conn.execute_batch("ROLLBACK TO expected; RELEASE expected")
+            .unwrap();
+        delete_resolved_syntax_edges(&conn, 1, &BTreeSet::new()).unwrap();
+        assert_eq!(ids(&conn), before);
+        delete_resolved_syntax_edges(&conn, 1, &resolved).unwrap();
+        assert_eq!(ids(&conn), expected);
+        assert_eq!(before.len() - expected.len(), 2);
+    }
 
     #[test]
     fn task7_changed_or_missing_source_cannot_prove_callable_owner() {
@@ -4368,6 +4443,78 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(n, 0, "failed import leaves no semantic edges behind");
+    }
+
+    #[test]
+    fn import_failure_after_syntax_deletion_rolls_back_everything() {
+        let (home, repo) = lifecycle_repo("rollback-after-delete");
+        crate::index::build_full(&home, "r", &repo).unwrap();
+        let scip = lifecycle_scip(&repo);
+        let db = store::db_path(&home, "r");
+        let conn = store::open_live(&db).unwrap();
+        let snapshot = store::latest_snapshot(&conn).unwrap().unwrap().id;
+        let edge_ids = |conn: &rusqlite::Connection| -> Vec<i64> {
+            conn.prepare("SELECT id FROM code_edges ORDER BY id")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let before = edge_ids(&conn);
+        assert!(!before.is_empty());
+        let generation = store::semantic_generation(&conn).unwrap();
+        let proof = store::meta_get(&conn, "graph_proof").unwrap();
+        conn.execute_batch("CREATE TRIGGER fail_semantic_edge BEFORE INSERT ON code_edges WHEN NEW.provider = 'scip-import' BEGIN SELECT RAISE(ABORT, 'injected after deletion'); END;").unwrap();
+        drop(conn);
+        let err = crate::index::semantic_import(&home, "r", &repo, &scip, None)
+            .err()
+            .unwrap();
+        assert!(err.contains("injected after deletion"), "{err}");
+        let conn = store::open_live(&db).unwrap();
+        assert_eq!(edge_ids(&conn), before);
+        assert!(store::semantic_imports_for(&conn, snapshot)
+            .unwrap()
+            .is_empty());
+        let facts: i64 = conn
+            .query_row("SELECT count(*) FROM semantic_facts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(facts, 0);
+        assert_eq!(store::semantic_generation(&conn).unwrap(), generation);
+        assert_eq!(store::meta_get(&conn, "graph_proof").unwrap(), proof);
+        assert!(store::graph_proof_current(&conn, snapshot).unwrap());
+    }
+
+    #[test]
+    fn pinned_reader_keeps_edges_and_proof_during_semantic_import() {
+        let (home, repo) = lifecycle_repo("import-reader-isolation");
+        crate::index::build_full(&home, "r", &repo).unwrap();
+        let scip = lifecycle_scip(&repo);
+        let db = store::db_path(&home, "r");
+        let mut reader = store::open_live(&db).unwrap();
+        let tx = reader.transaction().unwrap();
+        let snapshot = store::latest_snapshot(&tx).unwrap().unwrap().id;
+        let count = |conn: &rusqlite::Connection, provider: &str| -> i64 {
+            conn.query_row(
+                "SELECT count(*) FROM code_edges WHERE provider=?1",
+                [provider],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let syntax = count(&tx, "syntax");
+        assert!(syntax > 0);
+        assert_eq!(count(&tx, "scip-import"), 0);
+        let proof = store::meta_get(&tx, "graph_proof").unwrap();
+        crate::index::semantic_import(&home, "r", &repo, &scip, None).unwrap();
+        assert_eq!(count(&tx, "syntax"), syntax);
+        assert_eq!(count(&tx, "scip-import"), 0);
+        assert_eq!(store::meta_get(&tx, "graph_proof").unwrap(), proof);
+        assert!(store::graph_proof_current(&tx, snapshot).unwrap());
+        tx.commit().unwrap();
+        assert!(count(&reader, "scip-import") > 0);
+        assert!(count(&reader, "syntax") < syntax);
+        assert!(store::graph_proof_current(&reader, snapshot).unwrap());
     }
 
     #[test]

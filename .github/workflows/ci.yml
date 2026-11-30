@@ -192,36 +192,42 @@ jobs:
         if: >-
           ${{ steps.cache-image.outputs.id != '' && github.event_name == 'push' &&
           github.repository == 'terapetralabs/riltra' &&
-          github.ref == 'refs/heads/chore/ci-cargo-cache' && github.run_attempt != '1' }}
+          github.ref == 'refs/heads/chore/ci-cargo-cache' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          prefix-key: riltra-semantic-exp-${{ github.run_id }}
-          # Put lockfile and build configuration in the restore prefix as well.
+          prefix-key: riltra-semantic-exp-46356971252
+          # Restore the original experiment archive while testing the inventory check.
           key: >-
-            ${{ matrix.runner }}-${{ steps.cache-image.outputs.id }}-${{
-            hashFiles('Cargo.lock', '**/Cargo.toml', '**/.cargo/config',
-            '**/.cargo/config.toml', '.github/workflows/ci.yml') }}
+            ${{ matrix.runner }}-${{ steps.cache-image.outputs.id }}-010ae0e23b723451557d8c0e384792a06c24f8066c92348d70cb4e7dc72612c2
           env-vars: PROTOC SDKROOT DEVELOPER_DIR MACOSX_DEPLOYMENT_TARGET VCTools WindowsSDK INCLUDE LIB AR LD PKG_CONFIG ORT
           cache-targets: "true"
           cache-all-crates: "false"
           cache-workspace-crates: "false"
           cache-bin: "false"
           cache-on-failure: "false"
-          save-if: >-
-            ${{ github.event_name == 'push' && github.repository == 'terapetralabs/riltra' &&
-            github.ref == 'refs/heads/chore/ci-cargo-cache' }}
+          save-if: "false"
       - name: Inspect restored dependency cache
         if: steps.semantic-cache.outputs.cache-hit == 'true'
         shell: pwsh
         run: |
           $profiles = @(Get-ChildItem -LiteralPath target -Force)
-          if ($profiles | Where-Object { $_.Name -notin @('CACHEDIR.TAG', 'debug') }) {
-            throw 'Unexpected top-level entry in restored target'
+          Write-Output "Restored target root: $($profiles.Name -join ', ')"
+          $unexpected = $profiles | Where-Object {
+            $_.Name -notin @('CACHEDIR.TAG', 'debug', 'tmp') -or
+              $_.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)
+          }
+          if ($unexpected) { throw "Unexpected top-level entries: $($unexpected.Name -join ', ')" }
+          if ((Test-Path -LiteralPath target/tmp) -and
+              ((-not (Test-Path -LiteralPath target/tmp -PathType Container)) -or
+                (Get-ChildItem -LiteralPath target/tmp -Force | Select-Object -First 1))) {
+            throw 'Restored target/tmp must be an empty directory'
           }
           $profile = @(Get-ChildItem -LiteralPath target/debug -Force)
-          if ($profile | Where-Object { -not $_.PSIsContainer -or $_.Name -notin @('deps', 'build', '.fingerprint') }) {
-            throw 'Unexpected entry in restored Cargo profile'
+          $unexpected = $profile | Where-Object {
+            -not $_.PSIsContainer -or $_.Name -notin @('deps', 'build', '.fingerprint') -or
+              $_.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)
           }
+          if ($unexpected) { throw "Unexpected Cargo profile entries: $($unexpected.Name -join ', ')" }
           $files = @(Get-ChildItem -LiteralPath target/debug -Recurse -Force -File)
           if (-not ($files | Where-Object { $_.Extension -eq '.rlib' } | Select-Object -First 1)) {
             throw 'Restored cache contains no compiled Rust dependencies'

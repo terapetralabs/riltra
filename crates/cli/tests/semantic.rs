@@ -1841,3 +1841,1251 @@ fn setup_never_turns_refs_into_calls() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(imports_section(&before), imports_section(&after));
 }
+
+// ---------------------------------------------------------------------------
+// Item 5 K1: one SCIP symbol string that names more than one definition.
+// ---------------------------------------------------------------------------
+
+const DUP: &str = "scip-test test test-pkg 1.0.0 setup().";
+const DUP_A: &str = "export function setup() {}\nexport function first() {\n  setup();\n}\n";
+const DUP_B: &str = "export function setup() {}\nexport function second() {\n  setup();\n}\n";
+
+/// Two files that each define `setup`, and an artifact that names both with
+/// one symbol string, as rust-analyzer does for same-named items in two crates.
+fn dup_repo(h: &Path) -> (PathBuf, String) {
+    let dir = repo_with(h, "sem", &[("src/a.ts", DUP_A), ("src/b.ts", DUP_B)]);
+    let doc = |rel: &str, caller: &str, name: &str| {
+        document(
+            rel,
+            &[
+                occurrence(DUP, 0x1, 0, 16, 21),
+                occurrence(caller, 0x1, 1, 16, 16 + name.len() as i64),
+                occurrence(DUP, 0x0, 2, 2, 7),
+            ],
+            &[symbol_info(DUP, "setup"), symbol_info(caller, name)],
+            false,
+        )
+    };
+    let payload = index_bytes(
+        &dir,
+        &[
+            doc(
+                "src/a.ts",
+                "scip-test test test-pkg 1.0.0 first().",
+                "first",
+            ),
+            doc(
+                "src/b.ts",
+                "scip-test test test-pkg 1.0.0 second().",
+                "second",
+            ),
+        ],
+        &[],
+    );
+    let scip = dir.join("index.scip");
+    std::fs::write(&scip, &payload).unwrap();
+    (dir, scip.to_string_lossy().to_string())
+}
+
+fn do_import(h: &Path, scip: &str) {
+    let (code, _, err) = run(h, &["semantic", "import", "--repo", "sem", "--scip", scip]);
+    assert_eq!(code, 0, "{err}");
+}
+
+/// `(CALLS rows, POTENTIAL_CALL rows with the reason)` of the call in `src/a.ts`.
+fn dup_rows(h: &Path, reason: &str) -> (i64, i64) {
+    let calls = db_count(
+        h,
+        "sem",
+        "SELECT COUNT(*) FROM code_edges WHERE edge_kind = 'CALLS' AND caller_file = 'src/a.ts'",
+    );
+    let potential = db_count(
+        h,
+        "sem",
+        &format!(
+            "SELECT COUNT(*) FROM code_edges WHERE edge_kind = 'POTENTIAL_CALL' AND provider = 'scip-import' AND caller_file = 'src/a.ts' AND unresolved = '{reason}'"
+        ),
+    );
+    (calls, potential)
+}
+
+#[test]
+fn identity_two_documents_never_prove_calls() {
+    let h = home("identity-two");
+    let (_dir, scip) = dup_repo(&h);
+    do_index(&h);
+    do_import(&h, &scip);
+    assert_eq!(dup_rows(&h, "ambiguous:2"), (0, 1));
+    assert_eq!(
+        db_count(
+            &h,
+            "sem",
+            "SELECT COUNT(*) FROM code_edges WHERE edge_kind = 'REFERENCES' AND precision = 'Exact'",
+        ),
+        0
+    );
+}
+
+#[test]
+fn identity_survives_reindex_that_drops_one_definition() {
+    let h = home("identity-carry");
+    let (dir, scip) = dup_repo(&h);
+    do_index(&h);
+    do_import(&h, &scip);
+    // The changed file's facts are not carried, so only one definition fact is
+    // left; the symbol must stay ambiguous, also on the rebuild after that.
+    std::fs::write(dir.join("src/b.ts"), "export function other() {}\n").unwrap();
+    do_index(&h);
+    assert_eq!(dup_rows(&h, "ambiguous:2"), (0, 1));
+    std::fs::write(dir.join("src/b.ts"), "export function third() {}\n").unwrap();
+    do_index(&h);
+    assert_eq!(dup_rows(&h, "ambiguous:2"), (0, 1));
+    let (code, _, err) = run(&h, &["index", "--repo", "sem", "--full"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(dup_rows(&h, "ambiguous:2"), (0, 1));
+}
+
+#[test]
+fn identity_counts_a_document_the_importer_skips() {
+    let h = home("identity-skip");
+    let (dir, scip) = dup_repo(&h);
+    do_index(&h);
+    std::fs::write(dir.join("src/b.ts"), "export function other() {}\n").unwrap();
+    do_import(&h, &scip);
+    assert_eq!(
+        db_count(
+            &h,
+            "sem",
+            "SELECT COUNT(*) FROM semantic_facts WHERE rel_path = 'src/b.ts'",
+        ),
+        0,
+        "the changed document must be the one the importer skipped"
+    );
+    assert_eq!(dup_rows(&h, "ambiguous:2"), (0, 1));
+}
+
+const HELPER: &str = "scip-test test test-pkg 1.0.0 helper().";
+
+/// `setup` is defined twice; `helper`, which one of them calls, only once.
+fn dup_caller_repo(h: &Path) -> (PathBuf, String) {
+    let a = "export function setup() {\n  helper();\n}\nexport function helper() {}\n";
+    let b = "export function setup() {}\n";
+    let dir = repo_with(h, "sem", &[("src/a.ts", a), ("src/b.ts", b)]);
+    let payload = index_bytes(
+        &dir,
+        &[
+            document(
+                "src/a.ts",
+                &[
+                    occurrence(DUP, 0x1, 0, 16, 21),
+                    occurrence(HELPER, 0x0, 1, 2, 8),
+                    occurrence(HELPER, 0x1, 3, 16, 22),
+                ],
+                &[symbol_info(DUP, "setup"), symbol_info(HELPER, "helper")],
+                false,
+            ),
+            document(
+                "src/b.ts",
+                &[occurrence(DUP, 0x1, 0, 16, 21)],
+                &[symbol_info(DUP, "setup")],
+                false,
+            ),
+        ],
+        &[],
+    );
+    let scip = dir.join("index.scip");
+    std::fs::write(&scip, &payload).unwrap();
+    (dir, scip.to_string_lossy().to_string())
+}
+
+const HELPER_CALLS: &str = "SELECT COUNT(*) FROM code_edges WHERE edge_kind = 'CALLS' AND callee_uri = 'scip-test test test-pkg 1.0.0 helper().'";
+
+#[test]
+fn identity_ambiguous_caller_keeps_the_call_with_a_syntax_caller() {
+    let h = home("identity-caller");
+    let (_dir, scip) = dup_caller_repo(&h);
+    do_index(&h);
+    do_import(&h, &scip);
+    assert_eq!(db_count(&h, "sem", HELPER_CALLS), 1);
+    assert_eq!(
+        db_count(&h, "sem", &format!("{HELPER_CALLS} AND caller_uri IS NULL")),
+        1,
+        "an ambiguous owner symbol must not become the caller identity"
+    );
+}
+
+#[test]
+fn identity_an_import_without_a_checked_list_proves_nothing() {
+    let h = home("identity-legacy");
+    let (_dir, scip) = dup_caller_repo(&h);
+    do_index(&h);
+    do_import(&h, &scip);
+    // What an index built by an older binary holds: the facts, but no list.
+    let conn = rusqlite::Connection::open(h.join("index").join("sem.db")).unwrap();
+    assert_eq!(
+        conn.execute("DELETE FROM meta WHERE key LIKE 'semantic_identity:%'", [])
+            .unwrap(),
+        1,
+        "the import writes exactly one list"
+    );
+    drop(conn);
+    let (code, _, err) = run(&h, &["index", "--repo", "sem", "--full"]);
+    assert_eq!(code, 0, "{err}");
+    let proven = "SELECT COUNT(*) FROM code_edges WHERE edge_kind = 'CALLS' OR (edge_kind = 'REFERENCES' AND precision = 'Exact')";
+    assert_eq!(db_count(&h, "sem", proven), 0);
+    assert_eq!(
+        db_count(
+            &h,
+            "sem",
+            "SELECT COUNT(*) FROM code_edges WHERE unresolved = 'identity-unchecked'"
+        ),
+        1
+    );
+    do_import(&h, &scip);
+    assert_eq!(db_count(&h, "sem", HELPER_CALLS), 1, "re-import restores");
+}
+
+#[test]
+fn identity_same_local_symbol_in_two_documents_stays_proven() {
+    let h = home("identity-local");
+    let a = "export function outerA() {\n  function inner() {}\n  inner();\n}\n";
+    let b = "export function outerB() {\n  function inner() {}\n  inner();\n}\n";
+    let dir = repo_with(&h, "sem", &[("src/a.ts", a), ("src/b.ts", b)]);
+    let doc = |rel: &str, uri: &str, name: &str| {
+        document(
+            rel,
+            &[
+                occurrence(uri, 0x1, 0, 16, 22),
+                occurrence("local 0", 0x1, 1, 11, 16),
+                occurrence("local 0", 0x0, 2, 2, 7),
+            ],
+            &[symbol_info(uri, name), symbol_info("local 0", "inner")],
+            false,
+        )
+    };
+    let payload = index_bytes(
+        &dir,
+        &[
+            doc(
+                "src/a.ts",
+                "scip-test test test-pkg 1.0.0 outerA().",
+                "outerA",
+            ),
+            doc(
+                "src/b.ts",
+                "scip-test test test-pkg 1.0.0 outerB().",
+                "outerB",
+            ),
+        ],
+        &[],
+    );
+    let scip = dir.join("index.scip");
+    std::fs::write(&scip, &payload).unwrap();
+    do_index(&h);
+    do_import(&h, &scip.to_string_lossy());
+    assert_eq!(
+        db_count(
+            &h,
+            "sem",
+            "SELECT COUNT(*) FROM code_edges WHERE edge_kind = 'CALLS' AND callee_uri = 'local 0'"
+        ),
+        2
+    );
+}
+
+/// `callers` at one 1-based position of `src/a.ts`, optionally with `--symbol`.
+fn dup_callers(h: &Path, line: &str, col: &str, symbol: Option<&str>) -> (i32, String) {
+    let mut args = vec![
+        "callers", "--repo", "sem", "--path", "src/a.ts", "--line", line, "--col", col,
+    ];
+    if let Some(symbol) = symbol {
+        args.extend(["--symbol", symbol]);
+    }
+    let (code, out, err) = run(h, &args);
+    (code, format!("{out}{err}"))
+}
+
+fn dup_query(h: &Path, line: &str, col: &str) -> (i32, String) {
+    let (code, out, err) = run(
+        h,
+        &[
+            "semantic", "query", "--repo", "sem", "--path", "src/a.ts", "--line", line, "--col",
+            col,
+        ],
+    );
+    (code, format!("{out}{err}"))
+}
+
+#[test]
+fn identity_anchor_on_an_ambiguous_symbol() {
+    let h = home("identity-anchor");
+    let (_dir, scip) = dup_repo(&h);
+    do_index(&h);
+    do_import(&h, &scip);
+    // At the definition: that definition, by syntax, and the answer says why.
+    for symbol in [None, Some(DUP)] {
+        let (code, out) = dup_callers(&h, "1", "17", symbol);
+        assert_eq!(code, 0, "{symbol:?}: {out}");
+        assert!(out.contains("syntax-fallback"), "{symbol:?}: {out}");
+        assert!(out.contains("names 2 definitions"), "{symbol:?}: {out}");
+    }
+    // At a reference: refused, never moved to the enclosing function.
+    for symbol in [None, Some(DUP)] {
+        let (code, out) = dup_callers(&h, "3", "3", symbol);
+        assert_ne!(code, 0, "{symbol:?}: {out}");
+        assert!(
+            out.contains("anchor unresolved: identity ")
+                && out.contains("names 2 definitions; anchor at one definition"),
+            "{symbol:?}: {out}"
+        );
+    }
+    let (code, out) = dup_callers(&h, "1", "17", Some("scip-test . . . other()."));
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("--symbol disagrees"), "{out}");
+    for (line, col) in [("1", "17"), ("3", "3")] {
+        let (code, out) = dup_query(&h, line, col);
+        assert_ne!(code, 0, "{out}");
+        assert!(out.contains("names 2 definitions"), "{out}");
+    }
+}
+
+#[test]
+fn identity_anchor_on_an_unchecked_import() {
+    let h = home("identity-anchor-legacy");
+    let (_dir, scip) = dup_caller_repo(&h);
+    do_index(&h);
+    do_import(&h, &scip);
+    let conn = rusqlite::Connection::open(h.join("index").join("sem.db")).unwrap();
+    conn.execute("DELETE FROM meta WHERE key LIKE 'semantic_identity:%'", [])
+        .unwrap();
+    drop(conn);
+    let (code, _, err) = run(&h, &["index", "--repo", "sem", "--full"]);
+    assert_eq!(code, 0, "{err}");
+    // `helper` is defined once (line 4) and called on line 2.
+    let (code, out) = dup_callers(&h, "4", "17", None);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("syntax-fallback") && out.contains("identity-unchecked"),
+        "{out}"
+    );
+    let (code, out) = dup_callers(&h, "2", "3", None);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("run riltra semantic import again"), "{out}");
+    let (code, out) = dup_query(&h, "2", "3");
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("identity-unchecked"), "{out}");
+}
+
+#[test]
+fn identity_knowledge_bind_on_an_ambiguous_definition_stays_syntax() {
+    let h = home("identity-bind");
+    let (_dir, scip) = dup_repo(&h);
+    do_index(&h);
+    do_import(&h, &scip);
+    let stdin = |args: &[&str], input: &str| run_stdin(&h, args, input);
+    stdin(
+        &["knowledge", "create", "--repo", "sem", "--input", "-"],
+        r#"{"id":"d1","kind":"decision","title":"T","body":"b","status":"active","author":"a","evidence":[]}"#,
+    );
+    let out = stdin(
+        &[
+            "knowledge",
+            "bind",
+            "--repo",
+            "sem",
+            "--path",
+            "src/a.ts",
+            "--line",
+            "1",
+            "--col",
+            "17",
+            "--input",
+            "-",
+        ],
+        r#"{"record_id":"d1","record_revision":1,"relation":"documents","author":"f","rationale":"f","provenance":"f"}"#,
+    );
+    assert!(!out.contains("\"kind\":\"semantic\""), "{out}");
+}
+
+/// The list is written in the import's own transaction.
+#[test]
+fn identity_a_failed_import_leaves_no_list() {
+    let h = home("identity-failed");
+    let (dir, scip) = dup_repo(&h);
+    let good = std::fs::read(&scip).unwrap();
+    // A second document naming one symbol two ways fails the whole import.
+    let mut bad = good.clone();
+    len_field(
+        2,
+        &document(
+            "src/b.ts",
+            &[],
+            &[symbol_info(DUP, "setup"), symbol_info(DUP, "other")],
+            false,
+        ),
+        &mut bad,
+    );
+    let path = dir.join("bad.scip");
+    std::fs::write(&path, bad).unwrap();
+    do_index(&h);
+    let (code, _, err) = run(
+        &h,
+        &[
+            "semantic",
+            "import",
+            "--repo",
+            "sem",
+            "--scip",
+            &path.to_string_lossy(),
+        ],
+    );
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("conflicting duplicate symbol"), "{err}");
+    let lists = "SELECT COUNT(*) FROM meta WHERE key LIKE 'semantic_identity:%'";
+    assert_eq!(db_count(&h, "sem", lists), 0);
+    do_import(&h, &scip);
+    assert_eq!(
+        db_count(&h, "sem", lists),
+        1,
+        "control: a good import writes one"
+    );
+}
+
+/// An anchor that fell back to syntax still lists the calls the identity check
+/// demoted: they are candidates now, never gone.
+#[test]
+fn identity_demoted_calls_stay_listed_as_candidates() {
+    let h = home("identity-listed");
+    let a = "export function setup() {\n  helper();\n}\nexport function helper() {}\nexport function top() {\n  setup();\n}\nsetup();\n";
+    let dir = repo_with(
+        &h,
+        "sem",
+        &[
+            ("src/a.ts", a),
+            ("src/b.ts", "export function setup() {}\n"),
+        ],
+    );
+    let payload = index_bytes(
+        &dir,
+        &[
+            document(
+                "src/a.ts",
+                &[
+                    occurrence(DUP, 0x1, 0, 16, 21),
+                    occurrence(HELPER, 0x0, 1, 2, 8),
+                    occurrence(HELPER, 0x1, 3, 16, 22),
+                    occurrence(DUP, 0x0, 5, 2, 7),
+                    occurrence(DUP, 0x0, 7, 0, 5),
+                ],
+                &[symbol_info(DUP, "setup"), symbol_info(HELPER, "helper")],
+                false,
+            ),
+            document(
+                "src/b.ts",
+                &[occurrence(DUP, 0x1, 0, 16, 21)],
+                &[symbol_info(DUP, "setup")],
+                false,
+            ),
+        ],
+        &[],
+    );
+    let scip = dir.join("index.scip");
+    std::fs::write(&scip, &payload).unwrap();
+    do_index(&h);
+    do_import(&h, &scip.to_string_lossy());
+    let (code, out) = dup_callers(&h, "1", "17", None);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("\"POTENTIAL_CALL\"") && out.contains("ambiguous:2"),
+        "{out}"
+    );
+    let at = |line: &str| {
+        let (code, out, err) = run(
+            &h,
+            &[
+                "impact", "--repo", "sem", "--path", "src/a.ts", "--line", line, "--col", "17",
+            ],
+        );
+        assert_eq!(code, 0, "{err}");
+        out
+    };
+    assert!(out.contains("\"owner-unproven\""), "ownerless call: {out}");
+    // Nothing in the answer may read as proven or complete.
+    assert!(
+        out.contains("\"status\":\"partial\"") && out.contains("\"syntax-anchor-uncertain\""),
+        "{out}"
+    );
+    assert!(!out.contains("\"precision\":\"Exact\""), "{out}");
+    let from_setup = at("1");
+    assert!(from_setup.contains("ambiguous:2"), "{from_setup}");
+    assert!(
+        from_setup.contains("\"verdict\":\"UNKNOWN\""),
+        "{from_setup}"
+    );
+    // The walk upwards from `helper` stops at the ambiguous `setup` and says so.
+    let from_helper = at("4");
+    assert!(
+        from_helper.contains("semantic-midpoint-unavailable"),
+        "{from_helper}"
+    );
+    // The same holds for an import that was never checked.
+    let conn = rusqlite::Connection::open(h.join("index").join("sem.db")).unwrap();
+    conn.execute("DELETE FROM meta WHERE key LIKE 'semantic_identity:%'", [])
+        .unwrap();
+    drop(conn);
+    let (code, _, err) = run(&h, &["index", "--repo", "sem", "--full"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, out) = dup_callers(&h, "1", "17", None);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("\"identity-unchecked\""), "{out}");
+}
+
+// ---------------------------------------------------------------------------
+// Item 5 K2: a position inside a definition answers for that definition, not
+// for the file-wide module occurrence rust-analyzer emits.
+// ---------------------------------------------------------------------------
+
+/// Run a command that reads `input` from stdin; it must succeed.
+fn run_stdin(h: &Path, args: &[&str], input: &str) -> String {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_riltra"))
+        .args(args)
+        .env("RILTRA_HOME", h)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let done = child.wait_with_output().unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    String::from_utf8_lossy(&done.stdout).into_owned()
+}
+
+const MOD: &str = "scip-test test test-pkg 1.0.0 a/";
+const TARGET: &str = "scip-test test test-pkg 1.0.0 a/target().";
+const USER: &str = "scip-test test test-pkg 1.0.0 a/user().";
+const NESTED: &str = "scip-test test test-pkg 1.0.0 a/outer().inner().";
+const OUTER: &str = "scip-test test test-pkg 1.0.0 a/outer().";
+const INNER_SAME: &str = "scip-test test test-pkg 1.0.0 a/same().same().";
+
+// 1-based: target 3..6, user 7..9, outer 10..14 (inner 11), bare 15, same 17..19.
+const K2_SOURCE: &str = "const top = 1;\n\nfunction target() {\n  helper();\n\n}\nfunction user() {\n  target();\n}\nfunction outer() {\n  function inner() {}\n  inner();\n\n}\nfunction bare() {}\nfunction helper() {}\nfunction same() {\n  function same() {}\n}\n";
+
+/// A definition occurrence covering lines 0..`end_line`, as a module has.
+fn module_occurrence(symbol: &str, end_line: u64) -> Vec<u8> {
+    let mut range = Vec::new();
+    for (field, value) in [(1, 0), (2, 0), (3, end_line), (4, 0)] {
+        varint_field(field, value, &mut range);
+    }
+    let mut o = Vec::new();
+    str_field(2, symbol, &mut o);
+    varint_field(3, 0x1, &mut o);
+    len_field(9, &range, &mut o);
+    o
+}
+
+fn k2_repo(h: &Path) -> PathBuf {
+    let dir = repo_with(h, "sem", &[("src/a.ts", K2_SOURCE)]);
+    let helper = "scip-test test test-pkg 1.0.0 a/helper().";
+    let occurrences = [
+        module_occurrence(MOD, 19),
+        occurrence(TARGET, 0x1, 2, 9, 15),
+        occurrence(helper, 0x0, 3, 2, 8),
+        occurrence(USER, 0x1, 6, 9, 13),
+        occurrence(TARGET, 0x0, 7, 2, 8),
+        occurrence(OUTER, 0x1, 9, 9, 14),
+        occurrence(NESTED, 0x1, 10, 11, 16),
+        occurrence(NESTED, 0x0, 11, 2, 7),
+        // `bare` has no occurrence on purpose.
+        occurrence(helper, 0x1, 15, 9, 15),
+        // Only the inner `same` has one.
+        occurrence(INNER_SAME, 0x1, 17, 11, 15),
+    ];
+    let symbols = [
+        symbol_info(MOD, "a"),
+        symbol_info(TARGET, "target"),
+        symbol_info(USER, "user"),
+        symbol_info(OUTER, "outer"),
+        symbol_info(NESTED, "inner"),
+        symbol_info(helper, "helper"),
+        symbol_info(INNER_SAME, "same"),
+    ];
+    let payload = index_bytes(
+        &dir,
+        &[document("src/a.ts", &occurrences, &symbols, false)],
+        &[],
+    );
+    let scip = dir.join("index.scip");
+    std::fs::write(&scip, &payload).unwrap();
+    do_index(h);
+    do_import(h, &scip.to_string_lossy());
+    dir
+}
+
+/// The `"anchor":{...}` object of a graph answer.
+fn anchor_of(answer: &str) -> &str {
+    let start = answer
+        .find("\"anchor\":{")
+        .unwrap_or_else(|| panic!("{answer}"));
+    let end = answer[start..].find('}').unwrap();
+    &answer[start..start + end]
+}
+
+fn k2_anchor(h: &Path, line: &str, col: &str) -> String {
+    let (code, out) = dup_callers(h, line, col, None);
+    assert_eq!(code, 0, "{line}:{col}: {out}");
+    anchor_of(&out).to_string()
+}
+
+fn names_symbol(anchor: &str, symbol: &str) -> bool {
+    anchor.contains(&format!("\"{symbol}\""))
+}
+
+#[test]
+fn anchor_definition_start_and_body_answer_the_definition() {
+    let h = home("anchor-start");
+    k2_repo(&h);
+    // Start of the definition, and a blank line in its body.
+    for (line, col, symbol) in [
+        ("3", "1", TARGET),
+        ("5", "1", TARGET),
+        ("10", "1", OUTER),
+        ("11", "3", NESTED),
+        ("13", "1", OUTER),
+    ] {
+        let anchor = k2_anchor(&h, line, col);
+        assert!(names_symbol(&anchor, symbol), "{line}:{col}: {anchor}");
+    }
+    // The start answers the same callers as the name.
+    let rows = |col: &str| {
+        let (code, out) = dup_callers(&h, "3", col, None);
+        assert_eq!(code, 0, "{out}");
+        let at = out.find("\"edges\":").unwrap_or_else(|| panic!("{out}"));
+        out[at..].to_string()
+    };
+    assert_eq!(rows("1"), rows("10"));
+}
+
+#[test]
+fn anchor_occurrences_and_module_lines_answer_as_before() {
+    let h = home("anchor-controls");
+    k2_repo(&h);
+    for (line, col, symbol) in [
+        ("3", "10", TARGET),
+        ("8", "3", TARGET),
+        ("12", "3", NESTED),
+        // No definition holds these positions: the module is the answer.
+        ("1", "1", MOD),
+        ("2", "1", MOD),
+    ] {
+        let anchor = k2_anchor(&h, line, col);
+        assert!(names_symbol(&anchor, symbol), "{line}:{col}: {anchor}");
+    }
+}
+
+#[test]
+fn anchor_definition_without_an_occurrence_falls_back_to_syntax() {
+    let h = home("anchor-bare");
+    k2_repo(&h);
+    let (code, out) = dup_callers(&h, "15", "1", None);
+    assert_eq!(code, 0, "{out}");
+    assert!(anchor_of(&out).contains("syntax-fallback"), "{out}");
+    assert!(!names_symbol(anchor_of(&out), MOD), "{out}");
+    let (code, out) = dup_query(&h, "15", "1");
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("no semantic occurrence here"), "{out}");
+}
+
+#[test]
+fn anchor_symbol_selector_matches_only_the_corrected_identity() {
+    let h = home("anchor-symbol");
+    k2_repo(&h);
+    let (code, out) = dup_callers(&h, "3", "1", Some(TARGET));
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = dup_callers(&h, "3", "1", Some(MOD));
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("--symbol disagrees"), "{out}");
+}
+
+#[test]
+fn anchor_semantic_query_at_a_definition_start() {
+    let h = home("anchor-query");
+    k2_repo(&h);
+    let (code, at_start) = dup_query(&h, "3", "1");
+    assert_eq!(code, 0, "{at_start}");
+    let (code, at_name) = dup_query(&h, "3", "10");
+    assert_eq!(code, 0, "{at_name}");
+    assert_eq!(at_start, at_name);
+}
+
+#[test]
+fn anchor_source_edit_keeps_the_previous_refusal() {
+    let h = home("anchor-edited");
+    let dir = k2_repo(&h);
+    std::fs::write(dir.join("src/a.ts"), format!("{K2_SOURCE}// edit\n")).unwrap();
+    let (code, out) = dup_callers(&h, "3", "1", None);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("source-changed"), "{out}");
+}
+
+/// `setup` is ambiguous (K1): its start is that definition by syntax, with the
+/// doubt, never the module of the file.
+#[test]
+fn anchor_start_of_an_ambiguous_definition_is_syntax_with_the_doubt() {
+    let h = home("anchor-doubt");
+    let source = "function setup() {}\n";
+    let dir = repo_with(&h, "sem", &[("src/a.ts", source), ("src/b.ts", source)]);
+    let doc = |rel: &str, module: &str| {
+        document(
+            rel,
+            &[module_occurrence(module, 1), occurrence(DUP, 0x1, 0, 9, 14)],
+            &[symbol_info(module, "m"), symbol_info(DUP, "setup")],
+            false,
+        )
+    };
+    let payload = index_bytes(
+        &dir,
+        &[
+            doc("src/a.ts", MOD),
+            doc("src/b.ts", "scip-test test test-pkg 1.0.0 b/"),
+        ],
+        &[],
+    );
+    let scip = dir.join("index.scip");
+    std::fs::write(&scip, &payload).unwrap();
+    do_index(&h);
+    do_import(&h, &scip.to_string_lossy());
+    let (code, out) = dup_callers(&h, "1", "1", None);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("syntax-fallback") && out.contains("names 2 definitions"),
+        "{out}"
+    );
+}
+
+#[test]
+fn anchor_name_selector_answers_like_the_definition_start() {
+    let h = home("anchor-target");
+    k2_repo(&h);
+    let (code, by_name, err) = run(
+        &h,
+        &[
+            "callers", "--repo", "sem", "--target", "target", "--in", "src/a.ts",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(names_symbol(anchor_of(&by_name), TARGET), "{by_name}");
+}
+
+/// A binding made at a definition start holds the function's identity; one made
+/// on a module line stays the module's and is not claimed by the function.
+#[test]
+fn anchor_knowledge_bind_at_a_definition_start_holds_the_function() {
+    let h = home("anchor-bind");
+    k2_repo(&h);
+    for id in ["fn", "module"] {
+        run_stdin(
+            &h,
+            &["knowledge", "create", "--repo", "sem", "--input", "-"],
+            &format!(
+                r#"{{"id":"{id}","kind":"decision","title":"T","body":"b","status":"active","author":"a","evidence":[]}}"#
+            ),
+        );
+    }
+    for (id, line) in [("fn", "3"), ("module", "1")] {
+        run_stdin(
+            &h,
+            &[
+                "knowledge",
+                "bind",
+                "--repo",
+                "sem",
+                "--path",
+                "src/a.ts",
+                "--line",
+                line,
+                "--col",
+                "1",
+                "--input",
+                "-",
+            ],
+            &format!(
+                r#"{{"record_id":"{id}","record_revision":1,"relation":"documents","author":"f","rationale":"f","provenance":"f"}}"#
+            ),
+        );
+    }
+    let (code, at_function, err) = run(
+        &h,
+        &[
+            "knowledge",
+            "at",
+            "--repo",
+            "sem",
+            "--path",
+            "src/a.ts",
+            "--line",
+            "3",
+            "--col",
+            "10",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(at_function.contains("\"fn\""), "{at_function}");
+    assert!(!at_function.contains("\"module\""), "{at_function}");
+}
+
+/// The same identity from two imports stays an error at a definition start.
+#[test]
+fn anchor_two_imports_at_a_definition_start_stay_ambiguous() {
+    let h = home("anchor-two-imports");
+    let dir = k2_repo(&h);
+    let occurrences = [
+        module_occurrence(MOD, 16),
+        occurrence(TARGET, 0x1, 2, 9, 15),
+    ];
+    let symbols = [symbol_info(MOD, "a"), symbol_info(TARGET, "target")];
+    let payload = index_bytes_with_tool(
+        &dir,
+        "another-cli",
+        &[document("src/a.ts", &occurrences, &symbols, false)],
+        &[],
+    );
+    let scip = dir.join("second.scip");
+    std::fs::write(&scip, &payload).unwrap();
+    do_import(&h, &scip.to_string_lossy());
+    let (code, out) = dup_callers(&h, "3", "1", None);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("same identity from 2 imports"), "{out}");
+}
+
+#[test]
+fn anchor_a_nested_same_named_definition_keeps_its_occurrence() {
+    let h = home("anchor-nested-name");
+    k2_repo(&h);
+    let (code, out) = dup_callers(&h, "17", "1", None);
+    assert_eq!(code, 0, "{out}");
+    assert!(anchor_of(&out).contains("syntax-fallback"), "{out}");
+    assert!(!names_symbol(anchor_of(&out), INNER_SAME), "{out}");
+    let anchor = k2_anchor(&h, "18", "3");
+    assert!(names_symbol(&anchor, INNER_SAME), "{anchor}");
+}
+
+// ---------------------------------------------------------------------------
+// Item 5 K2 correction: only an occurrence on the declaration's own identifier
+// proves a definition, and a semantic query never picks among two answers.
+// ---------------------------------------------------------------------------
+
+// 1-based: `name` 1..4 (a local of the same name on line 2), `caller` 5..7,
+// `outer` 8..10 holds a non-local item named `outer`, `both` 11..14 has an
+// occurrence on its identifier and a local of the same name.
+const SHADOW: &str = "function name() {\n  const name = 1;\n  return name;\n}\nfunction caller() {\n  name();\n}\nfunction outer() {\n  const outer = 2;\n}\nfunction both() {\n  const both = 3;\n  return both;\n}\n";
+const SHADOW_STATIC: &str = "scip-test test test-pkg 1.0.0 a/outer().outer.";
+const BOTH: &str = "scip-test test test-pkg 1.0.0 a/both().";
+
+fn shadow_repo(h: &Path) {
+    let dir = repo_with(h, "sem", &[("src/a.ts", SHADOW)]);
+    let occurrences = [
+        module_occurrence(MOD, 14),
+        occurrence("local 0", 0x1, 1, 8, 12),
+        occurrence("local 0", 0x0, 2, 9, 13),
+        occurrence(USER, 0x1, 4, 9, 15),
+        occurrence(SHADOW_STATIC, 0x1, 8, 8, 13),
+        occurrence(BOTH, 0x1, 10, 9, 13),
+        occurrence("local 1", 0x1, 11, 8, 12),
+    ];
+    let symbols = [
+        symbol_info(MOD, "a"),
+        symbol_info("local 0", "name"),
+        symbol_info(USER, "caller"),
+        symbol_info(SHADOW_STATIC, "outer"),
+        symbol_info(BOTH, "both"),
+        symbol_info("local 1", "both"),
+    ];
+    let payload = index_bytes(
+        &dir,
+        &[document("src/a.ts", &occurrences, &symbols, false)],
+        &[],
+    );
+    let scip = dir.join("index.scip");
+    std::fs::write(&scip, &payload).unwrap();
+    do_index(h);
+    do_import(h, &scip.to_string_lossy());
+}
+
+fn graph_at(h: &Path, command: &str, selector: &[&str]) -> String {
+    let mut args = vec![command, "--repo", "sem"];
+    args.extend_from_slice(selector);
+    let (code, out, err) = run(h, &args);
+    assert_eq!(code, 0, "{command} {selector:?}: {err}");
+    out
+}
+
+#[test]
+fn anchor_a_local_of_the_same_name_is_not_the_definition() {
+    let h = home("anchor-shadow");
+    shadow_repo(&h);
+    // The definition start, its identifier, and the name selector.
+    let selectors: [&[&str]; 3] = [
+        &["--path", "src/a.ts", "--line", "1", "--col", "1"],
+        &["--path", "src/a.ts", "--line", "1", "--col", "10"],
+        &["--target", "name", "--in", "src/a.ts"],
+    ];
+    for selector in selectors {
+        for command in ["callers", "callees", "impact", "trace"] {
+            let out = graph_at(&h, command, selector);
+            assert!(
+                anchor_of(&out).contains("syntax-fallback"),
+                "{command} {selector:?}: {out}"
+            );
+        }
+    }
+    // A non-local item of the same name is no better.
+    let out = graph_at(
+        &h,
+        "callers",
+        &["--path", "src/a.ts", "--line", "8", "--col", "1"],
+    );
+    assert!(anchor_of(&out).contains("syntax-fallback"), "{out}");
+    for (line, col) in [("1", "1"), ("1", "10"), ("8", "1")] {
+        let (code, out) = dup_query(&h, line, col);
+        assert_ne!(code, 0, "{line}:{col}: {out}");
+        assert!(out.contains("no semantic occurrence here"), "{out}");
+    }
+    // The local itself is still answered where it stands.
+    let (code, out) = dup_query(&h, "2", "9");
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn anchor_the_occurrence_on_the_identifier_wins_over_a_local() {
+    let h = home("anchor-shadow-both");
+    shadow_repo(&h);
+    let anchor = k2_anchor(&h, "11", "1");
+    assert!(names_symbol(&anchor, BOTH), "{anchor}");
+}
+
+#[test]
+fn anchor_knowledge_bind_never_stores_a_shadowing_local() {
+    let h = home("anchor-shadow-bind");
+    shadow_repo(&h);
+    run_stdin(
+        &h,
+        &["knowledge", "create", "--repo", "sem", "--input", "-"],
+        r#"{"id":"d1","kind":"decision","title":"T","body":"b","status":"active","author":"a","evidence":[]}"#,
+    );
+    let out = run_stdin(
+        &h,
+        &[
+            "knowledge",
+            "bind",
+            "--repo",
+            "sem",
+            "--path",
+            "src/a.ts",
+            "--line",
+            "1",
+            "--col",
+            "1",
+            "--input",
+            "-",
+        ],
+        r#"{"record_id":"d1","record_revision":1,"relation":"documents","author":"f","rationale":"f","provenance":"f"}"#,
+    );
+    assert!(
+        !out.contains("local 0") && !out.contains("\"semantic\""),
+        "{out}"
+    );
+}
+
+/// Two imports answer at the same place: the query refuses as the graph does.
+#[test]
+fn anchor_semantic_query_refuses_two_answers_at_one_place() {
+    for (tag, second, reason) in [
+        ("anchor-tie-uris", OUTER, "ambiguous anchor identities"),
+        ("anchor-tie-imports", TARGET, "same identity from 2 imports"),
+    ] {
+        let h = home(tag);
+        let dir = repo_with(&h, "sem", &[("src/a.ts", "function target() {\n}\n")]);
+        do_index(&h);
+        for (tool, uri) in [("tool-one", TARGET), ("tool-two", second)] {
+            let occurrences = [module_occurrence(MOD, 2), occurrence(uri, 0x1, 0, 9, 15)];
+            let symbols = [symbol_info(MOD, "m"), symbol_info(uri, "target")];
+            let doc = document("src/a.ts", &occurrences, &symbols, false);
+            let payload = index_bytes_with_tool(&dir, tool, &[doc], &[]);
+            let scip = dir.join(format!("{tool}.scip"));
+            std::fs::write(&scip, &payload).unwrap();
+            do_import(&h, &scip.to_string_lossy());
+        }
+        for col in ["1", "10"] {
+            let (code, out) = dup_query(&h, "1", col);
+            assert_ne!(code, 0, "{tag} col {col}: {out}");
+            assert!(out.contains(reason), "{tag} col {col}: {out}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Item 5 K3: a Rust turbofish call is recorded under the called name, and a
+// type argument never stands for the callee.
+// ---------------------------------------------------------------------------
+
+const FISH: &str = "pub struct Row;\nimpl Row {\n    pub fn get<T, U>(&self) {}\n}\npub struct Tag;\npub fn parse<T>() {}\npub fn caller(row: Row) {\n    row.get::<Tag, i64>();\n    parse::<Tag>();\n    crate::parse::<Tag>();\n}\n";
+const FISH_GET: &str = "scip-test test test-pkg 1.0.0 Row#get().";
+const FISH_PARSE: &str = "scip-test test test-pkg 1.0.0 parse().";
+const FISH_TAG: &str = "scip-test test test-pkg 1.0.0 Tag#";
+const FISH_CALLER: &str = "scip-test test test-pkg 1.0.0 caller().";
+
+/// An occurrence on the first `needle` of 0-based `line` of `FISH`.
+fn fish_at(symbol: &str, roles: u64, line: usize, needle: &str) -> Vec<u8> {
+    let col = FISH.lines().nth(line).unwrap().find(needle).unwrap() as i64;
+    occurrence(symbol, roles, line as i64, col, col + needle.len() as i64)
+}
+
+/// Index `FISH` and import an artifact for it. `named` puts an occurrence on
+/// each called name; `twice` defines `parse` in a second document too.
+fn fish_repo(h: &Path, named: bool, twice: bool) -> PathBuf {
+    let other = "pub fn parse<T>() {}\n";
+    let mut files = vec![("src/lib.rs", FISH)];
+    if twice {
+        files.push(("src/other.rs", other));
+    }
+    let dir = repo_with(h, "sem", &files);
+    let mut occurrences = vec![
+        fish_at(FISH_GET, 0x1, 2, "get"),
+        fish_at(FISH_TAG, 0x1, 4, "Tag"),
+        fish_at(FISH_PARSE, 0x1, 5, "parse"),
+        fish_at(FISH_CALLER, 0x1, 6, "caller"),
+        fish_at(FISH_TAG, 0x0, 7, "Tag"),
+        fish_at(FISH_TAG, 0x0, 8, "Tag"),
+        fish_at(FISH_TAG, 0x0, 9, "Tag"),
+    ];
+    if named {
+        occurrences.push(fish_at(FISH_GET, 0x0, 7, "get"));
+        occurrences.push(fish_at(FISH_PARSE, 0x0, 8, "parse"));
+        occurrences.push(fish_at(FISH_PARSE, 0x0, 9, "parse"));
+    }
+    let symbols = [
+        symbol_info(FISH_GET, "get"),
+        symbol_info(FISH_TAG, "Tag"),
+        symbol_info(FISH_PARSE, "parse"),
+        symbol_info(FISH_CALLER, "caller"),
+    ];
+    let mut docs = vec![document("src/lib.rs", &occurrences, &symbols, false)];
+    if twice {
+        docs.push(document(
+            "src/other.rs",
+            &[occurrence(FISH_PARSE, 0x1, 0, 7, 12)],
+            &[symbol_info(FISH_PARSE, "parse")],
+            false,
+        ));
+    }
+    let scip = dir.join("index.scip");
+    std::fs::write(&scip, index_bytes(&dir, &docs, &[])).unwrap();
+    do_index(h);
+    do_import(h, &scip.to_string_lossy());
+    dir
+}
+
+fn fish_count(h: &Path, filter: &str) -> i64 {
+    db_count(
+        h,
+        "sem",
+        &format!("SELECT COUNT(*) FROM code_edges WHERE {filter}"),
+    )
+}
+
+/// Call sites that carry more than one call row.
+const DOUBLED_SITES: &str = "SELECT COUNT(*) FROM (SELECT 1 FROM code_edges WHERE edge_kind IN ('CALLS','POTENTIAL_CALL') GROUP BY caller_file, caller_sbs, caller_sbe HAVING COUNT(*) > 1)";
+
+/// `callers` of `parse`, anchored on its name.
+fn fish_callers_of_parse(h: &Path) -> String {
+    let (code, out, err) = run(
+        h,
+        &[
+            "callers",
+            "--repo",
+            "sem",
+            "--path",
+            "src/lib.rs",
+            "--line",
+            "6",
+            "--col",
+            "8",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    out
+}
+
+#[test]
+fn turbofish_without_scip_is_listed_under_the_called_name() {
+    let h = home("fish-syntax");
+    repo_with(&h, "sem", &[("src/lib.rs", FISH)]);
+    do_index(&h);
+    let named = |name: &str| {
+        fish_count(
+            &h,
+            &format!("edge_kind = 'POTENTIAL_CALL' AND callee_name = '{name}'"),
+        )
+    };
+    assert_eq!((named("get"), named("parse")), (1, 2));
+    assert_eq!(fish_count(&h, "callee_name LIKE '<%'"), 0);
+    let out = fish_callers_of_parse(&h);
+    assert_eq!(out.matches("POTENTIAL_CALL").count(), 2, "{out}");
+}
+
+#[test]
+fn turbofish_calls_are_proven_by_the_occurrence_on_the_name() {
+    let h = home("fish-scip");
+    fish_repo(&h, true, false);
+    let proven =
+        |uri: &str| fish_count(&h, &format!("edge_kind = 'CALLS' AND callee_uri = '{uri}'"));
+    let check = || {
+        assert_eq!((proven(FISH_GET), proven(FISH_PARSE)), (1, 2));
+        assert_eq!(proven(FISH_TAG), 0, "a type argument is not the callee");
+        assert_eq!(db_count(&h, "sem", DOUBLED_SITES), 0);
+        assert_eq!(
+            fish_count(
+                &h,
+                &format!("edge_kind = 'REFERENCES' AND callee_uri = '{FISH_TAG}'"),
+            ),
+            3
+        );
+        let out = fish_callers_of_parse(&h);
+        assert_eq!(out.matches("\"CALLS\"").count(), 2, "{out}");
+    };
+    check();
+    // K1 carry: the rebuild a parser change forces keeps the checked import.
+    let conn = rusqlite::Connection::open(h.join("index").join("sem.db")).unwrap();
+    conn.execute(
+        "UPDATE snapshots SET parser_version = parser_version - 1",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let out = do_index(&h);
+    assert!(out.contains("parser-changed"), "{out}");
+    assert_eq!(
+        db_count(
+            &h,
+            "sem",
+            "SELECT COUNT(*) FROM meta WHERE key LIKE 'semantic_identity:%'"
+        ),
+        1
+    );
+    check();
+}
+
+#[test]
+fn turbofish_to_a_symbol_defined_twice_stays_a_candidate() {
+    let h = home("fish-twice");
+    fish_repo(&h, true, true);
+    assert_eq!(
+        fish_count(
+            &h,
+            "edge_kind = 'POTENTIAL_CALL' AND unresolved = 'ambiguous:2' AND callee_name = 'parse'"
+        ),
+        2
+    );
+    assert_eq!(fish_count(&h, "edge_kind = 'CALLS'"), 1, "only `get`");
+    assert_eq!(db_count(&h, "sem", DOUBLED_SITES), 0);
+}
+
+#[test]
+fn a_type_argument_never_claims_the_call() {
+    // No occurrence on the called names: the syntax candidates stay as they are.
+    let h = home("fish-unnamed");
+    fish_repo(&h, false, false);
+    assert_eq!(fish_count(&h, "edge_kind = 'CALLS'"), 0);
+    assert_eq!(
+        fish_count(
+            &h,
+            "edge_kind = 'POTENTIAL_CALL' AND provider = 'syntax' AND callee_name IN ('get','parse')"
+        ),
+        3
+    );
+    assert_eq!(fish_count(&h, "edge_kind = 'POTENTIAL_CALL'"), 3);
+}
+
+#[test]
+fn a_type_argument_never_claims_an_outer_call_either() {
+    let h = home("fish-chain");
+    let source =
+        "pub struct Tag;\npub fn make<T>() {}\npub fn caller() {\n    make::<Tag>().finish();\n}\n";
+    let dir = repo_with(&h, "sem", &[("src/lib.rs", source)]);
+    let make = "scip-test test test-pkg 1.0.0 make().";
+    // No occurrence for `finish`.
+    let occurrences = [
+        occurrence(FISH_TAG, 0x1, 0, 11, 14),
+        occurrence(make, 0x1, 1, 7, 11),
+        occurrence(make, 0x0, 3, 4, 8),
+        occurrence(FISH_TAG, 0x0, 3, 11, 14),
+    ];
+    let symbols = [symbol_info(FISH_TAG, "Tag"), symbol_info(make, "make")];
+    let doc = document("src/lib.rs", &occurrences, &symbols, false);
+    let scip = dir.join("index.scip");
+    std::fs::write(&scip, index_bytes(&dir, &[doc], &[])).unwrap();
+    do_index(&h);
+    do_import(&h, &scip.to_string_lossy());
+    assert_eq!(
+        fish_count(
+            &h,
+            "callee_name = 'finish' AND provider = 'syntax' AND edge_kind = 'POTENTIAL_CALL'"
+        ),
+        1
+    );
+    assert_eq!(fish_count(&h, "unresolved = 'target-mismatch'"), 0);
+    assert_eq!(fish_count(&h, "edge_kind = 'REFERENCES'"), 1, "Tag");
+    assert_eq!(db_count(&h, "sem", DOUBLED_SITES), 0);
+}
+
+#[test]
+fn a_spaced_turbofish_keeps_type_arguments_out_of_the_callee() {
+    // Whitespace, a line break included, may stand before the `::`.
+    let h = home("fish-spaced");
+    let source = "pub struct Tag;\npub fn make<T>() {}\npub fn caller() {\n    make ::<Tag>();\n    make\n        ::<Tag>().finish();\n}\n";
+    let dir = repo_with(&h, "sem", &[("src/lib.rs", source)]);
+    let make = "scip-test test test-pkg 1.0.0 make().";
+    // No occurrence for `finish`.
+    let occurrences = [
+        occurrence(FISH_TAG, 0x1, 0, 11, 14),
+        occurrence(make, 0x1, 1, 7, 11),
+        occurrence(make, 0x0, 3, 4, 8),
+        occurrence(FISH_TAG, 0x0, 3, 12, 15),
+        occurrence(make, 0x0, 4, 4, 8),
+        occurrence(FISH_TAG, 0x0, 5, 11, 14),
+    ];
+    let symbols = [symbol_info(FISH_TAG, "Tag"), symbol_info(make, "make")];
+    let doc = document("src/lib.rs", &occurrences, &symbols, false);
+    let scip = dir.join("index.scip");
+    std::fs::write(&scip, index_bytes(&dir, &[doc], &[])).unwrap();
+    do_index(&h);
+    do_import(&h, &scip.to_string_lossy());
+    assert_eq!(fish_count(&h, "unresolved = 'target-mismatch'"), 0);
+    assert_eq!(
+        fish_count(
+            &h,
+            &format!("edge_kind = 'CALLS' AND callee_uri = '{make}'")
+        ),
+        2
+    );
+    assert_eq!(fish_count(&h, "edge_kind = 'REFERENCES'"), 2, "Tag");
+    assert_eq!(
+        fish_count(
+            &h,
+            "callee_name = 'finish' AND provider = 'syntax' AND edge_kind = 'POTENTIAL_CALL'"
+        ),
+        1
+    );
+    assert_eq!(db_count(&h, "sem", DOUBLED_SITES), 0);
+}

@@ -10,6 +10,7 @@
 mod agent_block;
 #[allow(dead_code)] // Task 5 consumes inspection results and plans.
 mod agent_setup;
+mod anchor;
 mod args;
 mod backup;
 mod changes;
@@ -24,6 +25,7 @@ mod edges;
 mod expand;
 mod git;
 mod grep;
+mod identity;
 mod ignore;
 mod index;
 #[cfg(feature = "semantic-knowledge")]

@@ -1352,6 +1352,36 @@ pub(crate) fn import_is_stale(
     Ok(verification == "Stale")
 }
 
+/// The one identity a position's narrowest occurrences name. Two symbols, or one
+/// symbol from two imports, are refused: neither is picked.
+fn one_identity(found: &[&store::SemanticFact]) -> Result<(String, i64), String> {
+    let mut uris = BTreeSet::new();
+    let mut imports = BTreeSet::new();
+    for fact in found {
+        let uri = fact
+            .symbol_uri
+            .as_deref()
+            .ok_or_else(|| "occurrence has no symbol identity: unresolved".to_string())?;
+        uris.insert(uri);
+        imports.insert(fact.import_id);
+    }
+    if uris.len() > 1 {
+        let list: Vec<&str> = uris.into_iter().collect();
+        return Err(format!("ambiguous anchor identities: {}", list.join(", ")));
+    }
+    if imports.len() > 1 {
+        return Err(format!(
+            "ambiguous anchor: same identity from {} imports, resolve with a rebuild",
+            imports.len()
+        ));
+    }
+    uris.into_iter()
+        .next()
+        .zip(imports.into_iter().next())
+        .map(|(uri, import_id)| (uri.to_string(), import_id))
+        .ok_or_else(|| "no semantic occurrence here".to_string())
+}
+
 /// Single-hop semantic query over stored SCIP facts. Go to Definition
 /// resolves the enclosing occurrence to its symbol identity and returns the
 /// Definition-role rows; `--refs` returns the reference-role rows sharing
@@ -1379,26 +1409,44 @@ pub fn semantic_query(
     let line0 = query.line1.saturating_sub(1);
     let col0 = query.col1.saturating_sub(1);
     let facts = store::semantic_facts_at(&tx, snapshot.id, &validated)?;
-    // Narrowest enclosing occurrence wins (nested spans resolve inward).
     // Half-open [start, end): the end edge itself is outside the symbol.
-    let mut anchor: Option<&store::SemanticFact> = None;
-    for fact in &facts {
-        let inside = (fact.start_line, fact.start_col) <= (line0, col0)
-            && (line0, col0) < (fact.end_line, fact.end_col);
-        if !inside {
-            continue;
-        }
-        let width = fact.byte_end.saturating_sub(fact.byte_start);
-        match &anchor {
-            Some(a) if a.byte_end.saturating_sub(a.byte_start) <= width => {}
-            _ => anchor = Some(fact),
-        }
+    let containing: Vec<&store::SemanticFact> = facts
+        .iter()
+        .filter(|fact| {
+            (fact.start_line, fact.start_col) <= (line0, col0)
+                && (line0, col0) < (fact.end_line, fact.end_col)
+        })
+        .collect();
+    let source = crate::semantic::confined_read(&canon, &validated, crate::scan::MAX_FILE_BYTES)
+        .ok()
+        .filter(|raw| {
+            store::file_identity(&tx, snapshot.id, &validated)
+                .ok()
+                .flatten()
+                .is_some_and(|(_, digest)| digest == store::content_digest(raw))
+        });
+    let defs = store::symbols_at(&tx, snapshot.id, &validated)?;
+    let position = source.as_ref().and_then(|source| {
+        Some(crate::anchor::Position {
+            path: &validated,
+            source,
+            offset: byte_offset_of(source, line0, col0)?,
+            defs: &defs,
+        })
+    });
+    let usable = facts.iter().filter(|f| {
+        source
+            .as_ref()
+            .is_some_and(|raw| store::content_digest(raw) == f.file_digest)
+    });
+    let found = crate::anchor::select(containing, usable, position.as_ref());
+    let (uri, _) = one_identity(&found)?;
+    let anchor = found[0];
+    if let Some(why) =
+        crate::identity::at_document(&tx, anchor.import_id, &uri, &facts)?.refusal(&uri)
+    {
+        return Err(format!("{why}: unresolved"));
     }
-    let anchor = anchor.ok_or_else(|| "no semantic occurrence here".to_string())?;
-    let uri = anchor
-        .symbol_uri
-        .clone()
-        .ok_or_else(|| "occurrence has no symbol identity: unresolved".to_string())?;
     let local = uri == "local" || uri.starts_with("local ");
     let mut definitions = Vec::new();
     let mut references = Vec::new();
@@ -1664,8 +1712,9 @@ pub(crate) fn resolve_edge_anchor_classified(
         None
     };
     let mut positions = BTreeMap::new();
-    let mut best_width = usize::MAX;
-    let mut best: Vec<&store::SemanticFact> = Vec::new();
+    let mut containing: Vec<&store::SemanticFact> = Vec::new();
+    // Facts of the current file bytes that may stand for a definition.
+    let mut usable: Vec<&store::SemanticFact> = Vec::new();
     let mut provenance: BTreeMap<i64, Option<String>> = BTreeMap::new();
     for fact in &facts {
         let encoding = match provenance.get(&fact.import_id) {
@@ -1702,19 +1751,28 @@ pub(crate) fn resolve_edge_anchor_classified(
         } else {
             None
         };
-        let inside = offset.is_some_and(|off| fact.byte_start <= off && off < fact.byte_end);
-        if !inside {
-            continue;
+        if current_digest.as_deref() == Some(fact.file_digest.as_str()) {
+            usable.push(fact);
         }
-        let width = fact.byte_end.saturating_sub(fact.byte_start);
-        if width < best_width {
-            best_width = width;
-            best.clear();
-        }
-        if width == best_width {
-            best.push(fact);
+        if offset.is_some_and(|off| fact.byte_start <= off && off < fact.byte_end) {
+            containing.push(fact);
         }
     }
+    // Only source that is still the indexed one says which definition holds
+    // the position; changed source keeps the plain narrowest occurrence.
+    let defs = store::symbols_at(tx, snapshot_id, validated)?;
+    let position = source
+        .as_deref()
+        .filter(|_| indexed.is_some_and(|(_, digest)| current_digest.as_ref() == Some(digest)))
+        .and_then(|source| {
+            Some(crate::anchor::Position {
+                path: validated,
+                source,
+                offset: byte_offset_of(source, line0, col0)?,
+                defs: &defs,
+            })
+        });
+    let mut best = crate::anchor::select(containing, usable, position.as_ref());
     if let Some(want) = symbol {
         if best.is_empty() || !best.iter().any(|f| f.symbol_uri.as_deref() == Some(want)) {
             return Err(GraphQueryError::Anchor(
@@ -1723,78 +1781,63 @@ pub(crate) fn resolve_edge_anchor_classified(
         }
         best.retain(|f| f.symbol_uri.as_deref() == Some(want));
     }
+    // Why the definition at the position is answered by syntax, not by symbol.
+    let mut doubt: Option<String> = None;
     if !best.is_empty() {
-        let mut uris = BTreeSet::new();
-        for fact in &best {
-            match fact.symbol_uri.as_deref() {
-                Some(uri) => {
-                    uris.insert(uri.to_string());
-                }
-                None => {
-                    return Err(GraphQueryError::Anchor(
-                        "occurrence has no symbol identity: unresolved".to_string(),
-                    ));
-                }
+        let (uri, import_id) = one_identity(&best).map_err(GraphQueryError::Anchor)?;
+        let found = crate::identity::at_document(tx, import_id, &uri, &facts)?;
+        if let Some(why) = found.refusal(&uri) {
+            if !best.iter().any(|f| f.roles & 1 != 0) {
+                // The enclosing definition is another symbol: never move to it.
+                let advice = match found {
+                    crate::identity::Identity::Ambiguous(_) => "; anchor at one definition",
+                    _ => "",
+                };
+                return Err(GraphQueryError::Anchor(format!(
+                    "anchor unresolved: {why}{advice}"
+                )));
             }
+            doubt = Some(why);
+        } else {
+            let local = uri == "local" || uri.starts_with("local ");
+            return Ok(EdgeAnchor {
+                kind: AnchorKind::Semantic,
+                path: validated.to_string(),
+                line1: line0 + 1,
+                col1: col0 + 1,
+                symbol_uri: Some(uri),
+                import_id: Some(import_id),
+                doc: if local {
+                    Some(validated.to_string())
+                } else {
+                    None
+                },
+                display: best[0].display_name.clone(),
+                candidate_display: best[0]
+                    .display_name
+                    .clone()
+                    .filter(|name| !name.is_empty())
+                    .or_else(|| {
+                        let fact = best[0];
+                        if current_digest.as_deref() != Some(fact.file_digest.as_str()) {
+                            return None;
+                        }
+                        let bytes = source.as_ref()?.get(fact.byte_start..fact.byte_end)?;
+                        let name = std::str::from_utf8(bytes).ok()?;
+                        (!name.is_empty()
+                            && name
+                                .chars()
+                                .all(|c| c.is_alphanumeric() || c == '_' || c == '$'))
+                        .then(|| name.to_owned())
+                    }),
+                span_bytes: Some((best[0].byte_start, best[0].byte_end)),
+                precision: best[0].precision.clone(),
+                uncertainty: None,
+                data_member: false,
+            });
         }
-        if uris.len() > 1 {
-            let mut list: Vec<&str> = uris.iter().map(String::as_str).collect();
-            list.sort();
-            return Err(GraphQueryError::Anchor(format!(
-                "ambiguous anchor identities: {}",
-                list.join(", ")
-            )));
-        }
-        let uri = uris.into_iter().next().unwrap_or_default();
-        let mut imports = BTreeSet::new();
-        for fact in &best {
-            imports.insert(fact.import_id);
-        }
-        if imports.len() > 1 {
-            return Err(GraphQueryError::Anchor(format!(
-                "ambiguous anchor: same identity from {} imports, resolve with a rebuild",
-                imports.len()
-            )));
-        }
-        let import_id = best[0].import_id;
-        let local = uri == "local" || uri.starts_with("local ");
-        return Ok(EdgeAnchor {
-            kind: AnchorKind::Semantic,
-            path: validated.to_string(),
-            line1: line0 + 1,
-            col1: col0 + 1,
-            symbol_uri: Some(uri),
-            import_id: Some(import_id),
-            doc: if local {
-                Some(validated.to_string())
-            } else {
-                None
-            },
-            display: best[0].display_name.clone(),
-            candidate_display: best[0]
-                .display_name
-                .clone()
-                .filter(|name| !name.is_empty())
-                .or_else(|| {
-                    let fact = best[0];
-                    if current_digest.as_deref() != Some(fact.file_digest.as_str()) {
-                        return None;
-                    }
-                    let bytes = source.as_ref()?.get(fact.byte_start..fact.byte_end)?;
-                    let name = std::str::from_utf8(bytes).ok()?;
-                    (!name.is_empty()
-                        && name
-                            .chars()
-                            .all(|c| c.is_alphanumeric() || c == '_' || c == '$'))
-                    .then(|| name.to_owned())
-                }),
-            span_bytes: Some((best[0].byte_start, best[0].byte_end)),
-            precision: best[0].precision.clone(),
-            uncertainty: None,
-            data_member: false,
-        });
     }
-    if symbol.is_some() {
+    if symbol.is_some() && doubt.is_none() {
         return Err(GraphQueryError::Anchor(
             "anchor unresolved: no semantic occurrence here".to_string(),
         ));
@@ -1825,24 +1868,10 @@ pub(crate) fn resolve_edge_anchor_classified(
     let off = byte_offset_of(&source, line0, col0).ok_or_else(|| {
         GraphQueryError::Anchor("anchor unresolved: position outside the source".to_string())
     })?;
-    let mut best_width = usize::MAX;
-    let mut best: Vec<&store::SymbolRow> = Vec::new();
-    let defs = store::symbols_at(tx, snapshot_id, validated)?;
-    for def in &defs {
-        // A data member's symbol spans its NAME only, so it is the narrowest
-        // definition exactly when the position is on that name; anywhere else
-        // in the class body the enclosing definition stays the anchor.
-        if def.byte_start <= off && off < def.byte_end {
-            let width = def.byte_end.saturating_sub(def.byte_start);
-            if width < best_width {
-                best_width = width;
-                best.clear();
-            }
-            if width == best_width {
-                best.push(def);
-            }
-        }
-    }
+    // A data member's symbol spans its NAME only, so it is the narrowest
+    // definition exactly when the position is on that name; anywhere else in
+    // the class body the enclosing definition stays the anchor.
+    let best = crate::anchor::definitions_at(&defs, off);
     let mut keys = BTreeSet::new();
     for def in &best {
         keys.insert((
@@ -1863,6 +1892,7 @@ pub(crate) fn resolve_edge_anchor_classified(
         .ok_or_else(|| GraphQueryError::Anchor("no anchor here".to_string()))?;
     let data_member = def.kind == "field";
     let uncertainty = match (&def.name, data_member) {
+        _ if doubt.is_some() => format!("syntax anchor: {}", doubt.unwrap_or_default()),
         (Some(name), true) => format!(
             "syntax-only anchor: data member '{name}' has no call edges; its name occurrences are listed by search --occurrences"
         ),
@@ -3350,6 +3380,7 @@ pub(crate) fn graph_query_tx_classified(
     impact: bool,
     candidates: bool,
 ) -> Result<TraceQueryOut, GraphQueryError> {
+    let _parse_once = crate::anchor::ParseOnce::hold();
     let snapshot = store::latest_snapshot(tx)?.ok_or("no snapshot: index the repository first")?;
     // `pinned` is a test seam that runs with the snapshot already pinned. Its
     // duration is not query work, so it must not consume the traversal budget.
@@ -7264,6 +7295,7 @@ mod tests {
         let live = super::live_state_for(&conn, &snapshot).unwrap();
         let (file_id, digest) =
             store::file_id_map(&conn, snapshot.id).unwrap()["pkg/mod.py"].clone();
+        crate::identity::record(&conn, "python-alias-target", &Default::default()).unwrap();
         let import_id = store::insert_semantic_import(
             &conn,
             &store::SemanticImport {
@@ -7392,6 +7424,7 @@ mod tests {
     #[test]
     fn edge_anchor_semantic_picks_narrowest() {
         let (conn, snap, dir) = anchor_harness();
+        crate::identity::record(&conn, "a1b2", &Default::default()).unwrap();
         let imp = store::insert_semantic_import(
             &conn,
             &store::SemanticImport {
@@ -7450,6 +7483,7 @@ mod tests {
     #[test]
     fn edge_anchor_ambiguous_distinct_uris() {
         let (conn, snap, dir) = anchor_harness();
+        crate::identity::record(&conn, "a1b2", &Default::default()).unwrap();
         let imp = store::insert_semantic_import(
             &conn,
             &store::SemanticImport {
@@ -7616,6 +7650,7 @@ mod tests {
         let snapshot = store::latest_snapshot(&conn).unwrap().unwrap();
         let live = super::live_state_for(&conn, &snapshot).unwrap();
         let (file_id, digest) = store::file_id_map(&conn, snapshot.id).unwrap()["a.py"].clone();
+        crate::identity::record(&conn, "trace-pin-artifact", &Default::default()).unwrap();
         let import_id = store::insert_semantic_import(
             &conn,
             &store::SemanticImport {

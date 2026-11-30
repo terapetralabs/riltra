@@ -20,6 +20,66 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
   within each, files outside tests first; then the previous order (prefix matches before other
   substring matches, each by path and position). The set of results, `total` and the shape of the
   answer are unchanged. A reader that relied on path order sees different pages.
+- **Re-import SCIP indexes after upgrading.** Graph queries on an index built by an older binary
+  are refused until `riltra index` runs again. After that, an import made by an older binary
+  proves nothing: no `CALLS` and no `Exact` references come from it (`identity-unchecked`) until
+  `riltra semantic import` runs again, which for a large repository can take minutes.
+
+### Fixed
+
+- A Rust turbofish call (`row.get::<_, i64>(0)`, `parse::<u32>()`) was recorded under its type
+  argument list, so `callers` of `get` or `parse` did not list it and a SCIP import could not
+  prove it; a reference to a type inside the arguments could instead stand as the callee. The
+  call is now recorded under the called name, and a type argument is only a reference. Candidate
+  lists for functions named like a common generic method (`get`, `collect`, `parse`) get longer,
+  mostly with calls a SCIP import labels `external`; a plain `f::<T>()` is no longer reported as
+  `dynamic`. The parser version changed, so the next `riltra index` rebuilds in full and keeps
+  the SCIP imports it already checked.
+- A SCIP symbol string that names more than one definition (some producers give same-named items
+  in different crates of one package the same string) is no longer treated as one symbol. Calls to
+  it were reported as `CALLS` with precision `Exact`, also from callers of the other definition.
+  Now the call stays a `POTENTIAL_CALL` with the reason `ambiguous:N`, references to it are
+  `Heuristic`, an ambiguous owner keeps its syntax identity, an anchor on such a definition is
+  answered by syntax, and an anchor on a reference to it and `semantic query` are refused. The
+  list is counted over the whole imported file, so reindexing a changed file cannot make a symbol
+  look unique again. Knowledge bindings that stored such a symbol stay stored but no longer match.
+  Known limits of the syntax answer are listed in the
+  [capabilities guide](docs/guide/capabilities.md#known-limitations): candidates come from the
+  file and its importers only (not, for example, from `#[path]` modules), and on a large
+  repository `impact` can run out of time before it lists them.
+- With a SCIP import whose producer gives a module a definition as wide as its file, an anchor at
+  the start of a definition (the position `search` returns and a name selector uses) answered for
+  the module. It now answers for the definition: by its own identity when exactly one definition
+  occurrence stands on the identifier it declares, else by syntax (`semantic query` refuses). This
+  applies to `callers`, `callees`, `trace`, `impact`, `context`, `packet`, `knowledge bind`,
+  `docs scan`/`ingest` and `semantic query`; stored edges are unchanged. A `--symbol` naming the module at such a position is refused. A knowledge binding
+  made there by an older binary holds the module identity and no longer matches the definition;
+  it can be bound again with the steps in the next entry.
+- A definition's identity is no longer taken from another item that only shares its name. When the
+  producer recorded no occurrence on a definition's identifier, `docs scan`/`ingest` (in 0.3.0 as
+  well) took a local variable or nested item of the same name inside it. **Bindings already written
+  that way stay stored and are not migrated.** To check and re-bind one:
+  1. `riltra knowledge export --repo <name>`. In the `code_binding` lines with `anchor_kind`
+     `semantic`, compare `symbol_uri` with the definition at that position (bindings made by
+     `docs ingest` have a `provenance` starting with `docs-ingest:`). Note `path`, `cursor_line`,
+     `cursor_col`, `record_id`, `record_revision`, `relation`, `author`, `rationale` and
+     `provenance`. The export has no binding id.
+  2. `riltra knowledge at --repo <name> --path <path> --line <cursor_line> --col <cursor_col>`,
+     and take the `binding_id` of the binding with that record, relation and symbol.
+  3. `riltra knowledge unbind --repo <name> --binding <binding_id> --input -`, with
+     `{"author":"…","reason":"…"}` on standard input.
+  4. `riltra knowledge bind --repo <name> --path <path> --line <line> --col <col> --input -` at
+     the definition's current position, with this object on standard input (`N` is the exported
+     revision), then check the `symbol_uri` it returns:
+     `{"record_id":"…","record_revision":N,"relation":"…","author":"…","rationale":"…","provenance":"…"}`
+
+  Limits: `knowledge at` also finds a binding by its stored position, so a status of `linked`
+  does not show that the stored symbol is still the definition there. `bind` refuses the same
+  record revision and relation on the same span of unchanged source as `duplicate code binding`,
+  even after `unbind`. The steps were tested on a binding that held a module identity; they are
+  not tested for the same-name or ambiguous-symbol cases and may not restore those bindings.
+- `semantic query` no longer answers from the first of several occurrences at one place. Two
+  symbols there, or one symbol from two imports, are refused as the graph commands refuse them.
 
 ## [0.3.0] - 2026-11-26
 

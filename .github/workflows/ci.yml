@@ -188,65 +188,24 @@ jobs:
             printf 'Runner image: %s %s\n' "$ImageOS" "$ImageVersion"
           fi
       - name: Restore semantic Cargo dependencies
-        id: semantic-cache
-        if: >-
-          ${{ steps.cache-image.outputs.id != '' && github.event_name == 'push' &&
-          github.repository == 'terapetralabs/riltra' &&
-          github.ref == 'refs/heads/chore/ci-cargo-cache' }}
+        if: ${{ steps.cache-image.outputs.id != '' && github.repository == 'terapetralabs/riltra' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          prefix-key: riltra-semantic-exp-46356971252
-          # Restore the original experiment archive while testing the inventory check.
+          prefix-key: riltra-semantic-v1
+          # Put lockfile and build configuration in the restore prefix as well.
           key: >-
-            ${{ matrix.runner }}-${{ steps.cache-image.outputs.id }}-010ae0e23b723451557d8c0e384792a06c24f8066c92348d70cb4e7dc72612c2
+            ${{ matrix.runner }}-${{ steps.cache-image.outputs.id }}-${{
+            hashFiles('Cargo.lock', '**/Cargo.toml', '**/.cargo/config',
+            '**/.cargo/config.toml', '.github/workflows/ci.yml') }}
           env-vars: PROTOC SDKROOT DEVELOPER_DIR MACOSX_DEPLOYMENT_TARGET VCTools WindowsSDK INCLUDE LIB AR LD PKG_CONFIG ORT
           cache-targets: "true"
           cache-all-crates: "false"
           cache-workspace-crates: "false"
           cache-bin: "false"
           cache-on-failure: "false"
-          save-if: "false"
-      - name: Inspect restored dependency cache
-        if: steps.semantic-cache.outputs.cache-hit == 'true'
-        shell: pwsh
-        run: |
-          $profiles = @(Get-ChildItem -LiteralPath target -Force)
-          Write-Output "Restored target root: $($profiles.Name -join ', ')"
-          $unexpected = $profiles | Where-Object {
-            $_.Name -notin @('CACHEDIR.TAG', 'debug', 'tmp') -or
-              $_.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)
-          }
-          if ($unexpected) { throw "Unexpected top-level entries: $($unexpected.Name -join ', ')" }
-          if ((Test-Path -LiteralPath target/tmp) -and
-              ((-not (Test-Path -LiteralPath target/tmp -PathType Container)) -or
-                (Get-ChildItem -LiteralPath target/tmp -Force | Select-Object -First 1))) {
-            throw 'Restored target/tmp must be an empty directory'
-          }
-          $profile = @(Get-ChildItem -LiteralPath target/debug -Force)
-          $unexpected = $profile | Where-Object {
-            -not $_.PSIsContainer -or $_.Name -notin @('deps', 'build', '.fingerprint') -or
-              $_.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)
-          }
-          if ($unexpected) { throw "Unexpected Cargo profile entries: $($unexpected.Name -join ', ')" }
-          $files = @(Get-ChildItem -LiteralPath target/debug -Recurse -Force -File)
-          if (-not ($files | Where-Object { $_.Extension -eq '.rlib' } | Select-Object -First 1)) {
-            throw 'Restored cache contains no compiled Rust dependencies'
-          }
-          $unexpected = $files | Where-Object {
-            $relative = [IO.Path]::GetRelativePath((Get-Location).Path, $_.FullName).Replace('\', '/')
-            $buildScript = $relative -match '^target/debug/build/[^/]+/([0-9a-f]+/out/)?build[_-]script[_-](build|main)(-[0-9a-f]+)?(\.exe)?$'
-            $unixExecutable = -not $IsWindows -and ([int][IO.File]::GetUnixFileMode($_.FullName) -band 73) -ne 0
-            $relative -match '(^|/)(lib)?riltra([.-]|$)|(^|/)(protoc|gitleaks|cargo-audit)(\.exe)?$' -or
-              $_.Name -match '\.(onnx|safetensors|gguf|db|sqlite3?|zip|tar|zst)$' -or
-              (-not $buildScript -and ($_.Extension -eq '.exe' -or
-                ($unixExecutable -and $_.Name -notmatch '\.(so(\..+)?|dylib)$')))
-          }
-          if ($unexpected) {
-            $unexpected | Select-Object -First 20 | ForEach-Object { Write-Output $_.FullName }
-            throw 'Restored target contains unexpected files'
-          }
-          $profile | ForEach-Object { Write-Output "Restored profile directory: $($_.Name)" }
-          Write-Output "Inspected $($files.Count) restored target files before Cargo fetch or build"
+          save-if: >-
+            ${{ github.event_name == 'push' && github.repository == 'terapetralabs/riltra' &&
+            github.ref == 'refs/heads/master' && github.ref_protected }}
       - name: Fetch locked sources for offline optional dependency audit
         run: cargo fetch --locked
       # Step limits sit above the slowest observed green run (24 min, macOS Intel)

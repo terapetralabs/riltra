@@ -234,14 +234,17 @@ jobs:
           }
           $unexpected = $files | Where-Object {
             $relative = [IO.Path]::GetRelativePath((Get-Location).Path, $_.FullName).Replace('\', '/')
-            $buildScript = $relative -match '^target/debug/build/[^/]+/build[_-]script[_-]'
+            $buildScript = $relative -match '^target/debug/build/[^/]+/([0-9a-f]+/out/)?build[_-]script[_-](build|main)(-[0-9a-f]+)?(\.exe)?$'
             $unixExecutable = -not $IsWindows -and ([int][IO.File]::GetUnixFileMode($_.FullName) -band 73) -ne 0
             $relative -match '(^|/)(lib)?riltra([.-]|$)|(^|/)(protoc|gitleaks|cargo-audit)(\.exe)?$' -or
               $_.Name -match '\.(onnx|safetensors|gguf|db|sqlite3?|zip|tar|zst)$' -or
               (-not $buildScript -and ($_.Extension -eq '.exe' -or
                 ($unixExecutable -and $_.Name -notmatch '\.(so(\..+)?|dylib)$')))
           }
-          if ($unexpected) { throw "Unexpected restored files: $($unexpected.Name -join ', ')" }
+          if ($unexpected) {
+            $unexpected | Select-Object -First 20 | ForEach-Object { Write-Output $_.FullName }
+            throw 'Restored target contains unexpected files'
+          }
           $profile | ForEach-Object { Write-Output "Restored profile directory: $($_.Name)" }
           Write-Output "Inspected $($files.Count) restored target files before Cargo fetch or build"
       - name: Fetch locked sources for offline optional dependency audit

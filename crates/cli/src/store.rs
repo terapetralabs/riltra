@@ -1083,7 +1083,7 @@ pub fn semantic_definitions_for(
     doc: Option<&str>,
     limit: i64,
 ) -> Result<Vec<SemanticFact>, String> {
-    let mut stmt=conn.prepare("SELECT import_id, file_id, rel_path, file_digest, symbol_uri, display_name, roles, start_line, start_col, end_line, end_col, byte_start, byte_end, precision, relationships, external FROM semantic_facts WHERE snapshot_id=?1 AND import_id=?2 AND symbol_uri=?3 AND (roles & 1)!=0 AND (?4 IS NULL OR rel_path=?4) ORDER BY rel_path,byte_start,byte_end,id LIMIT ?5").map_err(|e|e.to_string())?;
+    let mut stmt=conn.prepare("SELECT import_id, file_id, rel_path, file_digest, symbol_uri, display_name, roles, start_line, start_col, end_line, end_col, byte_start, byte_end, precision, relationships, external FROM semantic_facts INDEXED BY idx_semfacts_lookup WHERE snapshot_id=?1 AND import_id=?2 AND symbol_uri=?3 AND (roles & 1)!=0 AND (?4 IS NULL OR rel_path=?4) ORDER BY rel_path,byte_start,byte_end,id LIMIT ?5").map_err(|e|e.to_string())?;
     let rows = stmt
         .query_map(
             params![snapshot_id, import_id, symbol_uri, doc, limit],
@@ -5250,6 +5250,58 @@ pub(crate) mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn semantic_definitions_scope_duplicates_and_limit() {
+        let conn = open_memory().unwrap();
+        conn.execute_batch("INSERT INTO semantic_facts
+            (snapshot_id,import_id,rel_path,file_digest,symbol_uri,roles,start_line,start_col,end_line,end_col,byte_start,byte_end,precision)
+            VALUES (1,1,'a.py','d','global',1,1,1,1,2,1,2,'Exact'),
+                   (1,1,'a.py','d','global',1,1,1,1,2,1,2,'Exact'),
+                   (1,1,'b.py','d','global',1,2,1,2,2,3,4,'Exact'),
+                   (1,1,'a.py','d','global',0,3,1,3,2,5,6,'Exact'),
+                   (1,2,'a.py','d','global',1,1,1,1,2,1,2,'Exact'),
+                   (2,1,'a.py','d','global',1,1,1,1,2,1,2,'Exact'),
+                   (1,1,'a.py','d','local 1',1,1,1,1,2,1,2,'Exact'),
+                   (1,1,'b.py','d','local 1',1,1,1,1,2,1,2,'Exact');").unwrap();
+        let read = |snapshot, import, uri, doc, limit| {
+            super::semantic_definitions_for(&conn, snapshot, import, uri, doc, limit).unwrap()
+        };
+        let global = read(1, 1, "global", None, 20);
+        assert_eq!(global.len(), 3);
+        assert_eq!(global[0], global[1]);
+        assert_eq!(
+            global
+                .iter()
+                .map(|f| f.rel_path.as_str())
+                .collect::<Vec<_>>(),
+            ["a.py", "a.py", "b.py"]
+        );
+        assert_eq!(read(1, 1, "global", None, 1), global[..1]);
+        assert_eq!(read(1, 1, "global", Some("b.py"), 20), global[2..]);
+        assert_eq!(read(1, 2, "global", None, 20).len(), 1);
+        assert_eq!(read(2, 1, "global", None, 20).len(), 1);
+        assert!(read(1, 1, "missing", None, 20).is_empty());
+        assert_eq!(read(1, 1, "local 1", Some("a.py"), 20).len(), 1);
+        assert_eq!(read(1, 1, "local 1", None, 20).len(), 2);
+        let plan = conn.prepare("EXPLAIN QUERY PLAN SELECT * FROM semantic_facts INDEXED BY idx_semfacts_lookup WHERE snapshot_id=?1 AND import_id=?2 AND symbol_uri=?3 AND (roles & 1)!=0 AND (?4 IS NULL OR rel_path=?4) ORDER BY rel_path,byte_start,byte_end,id LIMIT ?5").unwrap()
+            .query_map(rusqlite::params![1,1,"global",Option::<&str>::None,20], |r| r.get::<_,String>(3)).unwrap()
+            .collect::<Result<Vec<_>,_>>().unwrap();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("idx_semfacts_lookup") && line.contains("symbol_uri=?")),
+            "{plan:?}"
+        );
+    }
+
+    #[test]
+    fn semantic_definitions_requires_lookup_index() {
+        let conn = open_memory().unwrap();
+        conn.execute_batch("DROP INDEX idx_semfacts_lookup")
+            .unwrap();
+        let error = super::semantic_definitions_for(&conn, 1, 1, "symbol", None, 10).unwrap_err();
+        assert!(error.contains("idx_semfacts_lookup"), "{error}");
     }
 
     #[test]

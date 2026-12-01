@@ -1122,7 +1122,7 @@ pub(crate) fn owner_bridges(
     snapshot_id: i64,
     endpoint: &EdgeEndpoint,
 ) -> Result<Vec<OwnerBridge>, String> {
-    owner_bridges_checked(conn, snapshot_id, endpoint, None, || false, false)
+    owner_bridges_checked(conn, snapshot_id, endpoint, None, || false, false, None)
 }
 
 /// Expansion's destination mapping: a failed read is an error, never "not mapped".
@@ -1131,7 +1131,27 @@ pub(crate) fn owner_bridges_strict(
     snapshot_id: i64,
     endpoint: &EdgeEndpoint,
 ) -> Result<Vec<OwnerBridge>, String> {
-    owner_bridges_checked(conn, snapshot_id, endpoint, None, || false, true)
+    owner_bridges_checked(conn, snapshot_id, endpoint, None, || false, true, None)
+}
+
+type OwnerLookup<'a> =
+    dyn FnMut(i64, &store::SymbolRow, &str, &str) -> Result<Option<EdgeEndpoint>, String> + 'a;
+
+pub(crate) fn owner_bridges_map(
+    conn: &rusqlite::Connection,
+    snapshot_id: i64,
+    endpoint: &EdgeEndpoint,
+    owner: &mut OwnerLookup<'_>,
+) -> Result<Vec<OwnerBridge>, String> {
+    owner_bridges_checked(
+        conn,
+        snapshot_id,
+        endpoint,
+        None,
+        || false,
+        true,
+        Some(owner),
+    )
 }
 
 /// `strict` selects the mapping read: `false` keeps `owner_scip`'s behaviour
@@ -1143,6 +1163,7 @@ fn owner_bridges_checked(
     limit: Option<usize>,
     expired: impl Fn() -> bool,
     strict: bool,
+    mut cached_owner: Option<&mut OwnerLookup<'_>>,
 ) -> Result<Vec<OwnerBridge>, String> {
     let EdgeEndpoint::Scip {
         import_id,
@@ -1189,7 +1210,9 @@ fn owner_bridges_checked(
         let Some(owner) = owner_of(&symbols, fid, fact.byte_start) else {
             continue;
         };
-        let mapped = if strict {
+        let mapped = if let Some(owner_lookup) = cached_owner.as_mut() {
+            owner_lookup(*import_id, owner, &fact.rel_path, &digest)?
+        } else if strict {
             owner_scip_checked(
                 conn,
                 snapshot_id,
@@ -1366,6 +1389,7 @@ fn trace_bridges(
         Some(TRACE_MAX_NODES),
         || budget.expired(),
         true,
+        None,
     )
 }
 

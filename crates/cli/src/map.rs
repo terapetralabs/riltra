@@ -417,13 +417,41 @@ struct Target {
 }
 
 /// Attributes an edge endpoint to a file (D2), caching the SCIP lookups.
+type OwnerKey = (i64, i64, String, i64, String, Option<String>, usize, usize);
+
 struct Attribution<'a> {
     conn: &'a rusqlite::Connection,
     sid: i64,
     cache: BTreeMap<(i64, String, Option<String>), Option<Target>>,
+    owners: BTreeMap<OwnerKey, Option<EdgeEndpoint>>,
 }
 
 impl Attribution<'_> {
+    fn owner(
+        &mut self,
+        import: i64,
+        owner: &SymbolRow,
+        path: &str,
+        digest: &str,
+    ) -> Result<Option<EdgeEndpoint>, String> {
+        let key = (
+            self.sid,
+            import,
+            path.to_string(),
+            owner.file_id,
+            digest.to_string(),
+            owner.name.clone(),
+            owner.byte_start,
+            owner.byte_end,
+        );
+        if let Some(result) = self.owners.get(&key) {
+            return Ok(result.clone());
+        }
+        let result = edges::owner_scip_checked(self.conn, self.sid, import, owner, path, digest)?;
+        self.owners.insert(key, result.clone());
+        Ok(result)
+    }
+
     fn attribute(&mut self, endpoint: &EdgeEndpoint) -> Result<Option<Target>, String> {
         let (import_id, symbol_uri, doc) = match endpoint {
             EdgeEndpoint::SyntaxDef {
@@ -446,7 +474,12 @@ impl Attribution<'_> {
         if let Some(hit) = self.cache.get(&key) {
             return Ok(hit.clone());
         }
-        let bridges = edges::owner_bridges_strict(self.conn, self.sid, endpoint)?;
+        let conn = self.conn;
+        let sid = self.sid;
+        let bridges =
+            edges::owner_bridges_map(conn, sid, endpoint, &mut |import, owner, path, digest| {
+                self.owner(import, owner, path, digest)
+            })?;
         let target = target_from_bridges(bridges.iter(), key.2.as_ref());
         self.cache.insert(key, target.clone());
         Ok(target)
@@ -887,6 +920,7 @@ fn read_graph(
         conn,
         sid,
         cache: BTreeMap::new(),
+        owners: BTreeMap::new(),
     };
     for row in &rows {
         let from = area_of(&row.caller_path, depth);
@@ -2308,6 +2342,210 @@ mod tests {
     }
 
     #[test]
+    fn owner_cache_reuses_verified_and_missing_results() {
+        let f = scip_bridge_fixture("map-owner-cache");
+        let path = "crates/b/lib.py";
+        let (fid, digest) = store::file_identity(&f.conn, f.sid, path).unwrap().unwrap();
+        let owner = store::symbols_at(&f.conn, f.sid, path)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.name.as_deref() == Some("target"))
+            .unwrap();
+        let import = store::semantic_imports_for(&f.conn, f.sid).unwrap()[0].0;
+        let mut attribution = super::Attribution {
+            conn: &f.conn,
+            sid: f.sid,
+            cache: Default::default(),
+            owners: Default::default(),
+        };
+        let expected =
+            crate::edges::owner_scip_checked(&f.conn, f.sid, import, &owner, path, &digest)
+                .unwrap();
+        assert_eq!(
+            attribution.owner(import, &owner, path, &digest).unwrap(),
+            expected
+        );
+        assert_eq!(
+            attribution.owner(import, &owner, path, &digest).unwrap(),
+            expected
+        );
+        assert_eq!(attribution.owners.len(), 1);
+        assert_eq!(owner.file_id, fid);
+        let mut missing = owner.clone();
+        missing.name = Some("missing".to_string());
+        assert_eq!(
+            attribution.owner(import, &missing, path, &digest).unwrap(),
+            None
+        );
+        assert_eq!(
+            attribution.owner(import, &missing, path, &digest).unwrap(),
+            None
+        );
+        assert_eq!(attribution.owners.len(), 2);
+
+        let mut different_span = owner.clone();
+        different_span.byte_end -= 1;
+        for (other_import, other_owner, other_path, other_digest) in [
+            (import + 1, &owner, path, digest.as_str()),
+            (import, &owner, path, "different-digest"),
+            (import, &different_span, path, digest.as_str()),
+            (import, &owner, "different/path.py", digest.as_str()),
+        ] {
+            let direct = crate::edges::owner_scip_checked(
+                &f.conn,
+                f.sid,
+                other_import,
+                other_owner,
+                other_path,
+                other_digest,
+            )
+            .unwrap();
+            assert_eq!(
+                attribution
+                    .owner(other_import, other_owner, other_path, other_digest)
+                    .unwrap(),
+                direct
+            );
+        }
+        assert_eq!(attribution.owners.len(), 6);
+        f.conn
+            .execute_batch("DROP INDEX idx_semfacts_span")
+            .unwrap();
+        let mut uncached = owner.clone();
+        uncached.name = Some("error".to_string());
+        assert!(attribution.owner(import, &uncached, path, &digest).is_err());
+        assert_eq!(attribution.owners.len(), 6);
+        let mut next_report = super::Attribution {
+            conn: &f.conn,
+            sid: f.sid,
+            cache: Default::default(),
+            owners: Default::default(),
+        };
+        assert!(next_report.owner(import, &owner, path, &digest).is_err());
+    }
+
+    #[test]
+    fn different_endpoints_reuse_ambiguous_owner_check() {
+        let f = scip_bridge_fixture("map-owner-two-endpoints");
+        let path = "crates/b/lib.py";
+        let (_, digest) = store::file_identity(&f.conn, f.sid, path).unwrap().unwrap();
+        let import = store::semantic_imports_for(&f.conn, f.sid).unwrap()[0].0;
+        let first = "scip-test test test-pkg 1.0.0 lib.py/target().";
+        let second = "scip-test test test-pkg 1.0.0 alternate/target().";
+        let fact = edge_fixtures::mk_fact(
+            f.sid,
+            import,
+            path,
+            &digest,
+            Some(second),
+            "target",
+            1,
+            (1, 5, 1, 11),
+            (4, 10),
+            false,
+        );
+        store::insert_semantic_facts(&f.conn, &[fact]).unwrap();
+        let mut attribution = super::Attribution {
+            conn: &f.conn,
+            sid: f.sid,
+            cache: Default::default(),
+            owners: Default::default(),
+        };
+        for uri in [first, second] {
+            let endpoint = EdgeEndpoint::Scip {
+                import_id: import,
+                symbol_uri: uri.to_string(),
+                doc: None,
+            };
+            let expected = crate::edges::owner_bridges_strict(&f.conn, f.sid, &endpoint).unwrap();
+            assert_eq!(
+                attribution.attribute(&endpoint).unwrap(),
+                super::target_from_bridges(expected.iter(), None)
+            );
+        }
+        assert_eq!(attribution.cache.len(), 2);
+        assert_eq!(attribution.owners.len(), 1);
+        assert_eq!(attribution.owners.values().next().unwrap(), &None);
+    }
+
+    #[test]
+    fn owner_cache_local_and_ambiguous_matches_uncached() {
+        let f = scip_bridge_fixture("map-owner-cache-local");
+        let path = "crates/b/lib.py";
+        let (_, digest) = store::file_identity(&f.conn, f.sid, path).unwrap().unwrap();
+        let owner = store::symbols_at(&f.conn, f.sid, path)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.name.as_deref() == Some("target"))
+            .unwrap();
+        let import = store::semantic_imports_for(&f.conn, f.sid).unwrap()[0].0;
+        f.conn
+            .execute(
+                "DELETE FROM semantic_facts WHERE import_id=?1 AND rel_path=?2",
+                rusqlite::params![import, path],
+            )
+            .unwrap();
+        let fact = edge_fixtures::mk_fact(
+            f.sid,
+            import,
+            path,
+            &digest,
+            Some("local 1"),
+            "target",
+            1,
+            (1, 5, 1, 11),
+            (4, 10),
+            false,
+        );
+        store::insert_semantic_facts(&f.conn, &[fact]).unwrap();
+        let verify = |attribution: &mut super::Attribution<'_>| {
+            let direct =
+                crate::edges::owner_scip_checked(&f.conn, f.sid, import, &owner, path, &digest)
+                    .unwrap();
+            assert_eq!(
+                attribution.owner(import, &owner, path, &digest).unwrap(),
+                direct
+            );
+            assert_eq!(
+                attribution.owner(import, &owner, path, &digest).unwrap(),
+                direct
+            );
+            direct
+        };
+        let mut first = super::Attribution {
+            conn: &f.conn,
+            sid: f.sid,
+            cache: Default::default(),
+            owners: Default::default(),
+        };
+        assert!(matches!(
+            verify(&mut first),
+            Some(EdgeEndpoint::Scip { doc: Some(_), .. })
+        ));
+        drop(first);
+        let duplicate = edge_fixtures::mk_fact(
+            f.sid,
+            import,
+            path,
+            &digest,
+            Some("local 1"),
+            "target",
+            1,
+            (2, 5, 2, 11),
+            (18, 24),
+            false,
+        );
+        store::insert_semantic_facts(&f.conn, &[duplicate]).unwrap();
+        let mut second = super::Attribution {
+            conn: &f.conn,
+            sid: f.sid,
+            cache: Default::default(),
+            owners: Default::default(),
+        };
+        assert_eq!(verify(&mut second), None);
+    }
+
+    #[test]
     fn map_scip_callee_attributed_by_bridge() {
         let f = scip_bridge_fixture("map-bridge");
         let v = report(&f, 2);
@@ -2500,6 +2738,38 @@ mod tests {
             json!([{"kind":"build_index","reason":"create an index to see the area map"}])
         );
         assert!(!store::db_path(&home, "r").exists());
+    }
+
+    #[test]
+    fn map_scip_attribution_stays_pinned_after_import_or_rebuild() {
+        for rebuild in [false, true] {
+            let f = scip_bridge_fixture(if rebuild {
+                "map-scip-pin-rebuild"
+            } else {
+                "map-scip-pin-import"
+            });
+            let before = render(&collect(&f.home, "r", &f.home, 2).unwrap()).unwrap();
+            let pinned = collect_with(&f.home, "r", &f.home, 2, Limits::DEFAULT, || {
+                let mut writer = store::open_live(&db_of(&f)).unwrap();
+                let tx = writer.transaction().unwrap();
+                if rebuild {
+                    tx.execute("DELETE FROM code_edges WHERE snapshot_id=?1", [f.sid])
+                        .unwrap();
+                    tx.execute("UPDATE snapshots SET nonce='rebuilt' WHERE id=?1", [f.sid])
+                        .unwrap();
+                } else {
+                    tx.execute("DELETE FROM semantic_facts WHERE snapshot_id=?1", [f.sid])
+                        .unwrap();
+                    store::meta_set(&tx, "semantic_generation", "9").unwrap();
+                }
+                store::mark_graph_proof(&tx, f.sid).unwrap();
+                tx.commit().unwrap();
+            })
+            .unwrap();
+            assert_eq!(render(&pinned).unwrap(), before);
+            let after = render(&collect(&f.home, "r", &f.home, 2).unwrap()).unwrap();
+            assert_ne!(after, before);
+        }
     }
 
     #[test]

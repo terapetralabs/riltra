@@ -153,6 +153,18 @@ fn terminal_text(call: &store::CallRow) -> &str {
     name.get(start..end).unwrap_or("")
 }
 
+fn terminal_targets<'a>(
+    facts: &[&'a store::SemanticFact],
+    start: usize,
+    end: usize,
+) -> BTreeSet<&'a str> {
+    facts
+        .iter()
+        .filter(|fact| fact.roles & 1 == 0 && fact.byte_start < end && start < fact.byte_end)
+        .filter_map(|fact| fact.symbol_uri.as_deref())
+        .collect()
+}
+
 /// A reference inside a Rust turbofish's type arguments (`get::<Tag>`): the
 /// callee goes on with `::` after the called name, which only a generic
 /// function does. Such a reference is about the type, never about that call or
@@ -572,6 +584,10 @@ pub fn upsert_semantic_edges(
             None => fact.file_id.is_none(),
         })
         .collect();
+    let mut facts_by_path: BTreeMap<&str, Vec<&store::SemanticFact>> = BTreeMap::new();
+    for fact in &facts {
+        facts_by_path.entry(&fact.rel_path).or_default().push(fact);
+    }
     // Definitions by URI; locals additionally keyed by document.
     let mut defs: BTreeMap<&str, Vec<&store::SemanticFact>> = BTreeMap::new();
     for fact in &facts {
@@ -689,16 +705,11 @@ pub fn upsert_semantic_edges(
                 continue;
             }
             let terminal = call.tcallee.as_ref().expect("terminal overlap");
-            let targets: BTreeSet<_> = facts
-                .iter()
-                .filter(|candidate| {
-                    candidate.roles & 1 == 0
-                        && candidate.rel_path == path
-                        && candidate.byte_start < terminal.byte_end
-                        && terminal.byte_start < candidate.byte_end
-                })
-                .filter_map(|candidate| candidate.symbol_uri.as_deref())
-                .collect();
+            let targets = terminal_targets(
+                facts_by_path.get(path).map(Vec::as_slice).unwrap_or(&[]),
+                terminal.byte_start,
+                terminal.byte_end,
+            );
             if targets.len() > 1 {
                 out.push(potential_row(
                     (snapshot_id, import_id),
@@ -2239,6 +2250,65 @@ pub fn rederive_after_carry(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_targets_match_full_scan_across_documents_and_boundaries() {
+        let make = |path, uri, roles, bytes| {
+            mk_fact(
+                1,
+                1,
+                path,
+                "digest",
+                uri,
+                "",
+                roles,
+                (0, 0, 0, 0),
+                bytes,
+                false,
+            )
+        };
+        let facts = vec![
+            make("a", Some("global"), 0, (10, 20)),
+            make("a", Some("global"), 0, (10, 20)),
+            make("a", Some("local 1"), 0, (11, 19)),
+            make("b", Some("other"), 0, (10, 20)),
+            make("a", Some("definition"), 1, (10, 20)),
+            make("a", None, 0, (10, 20)),
+            make("a", Some("left"), 0, (0, 10)),
+            make("a", Some("right"), 0, (20, 30)),
+        ];
+        let mut by_path: BTreeMap<&str, Vec<&store::SemanticFact>> = BTreeMap::new();
+        for fact in &facts {
+            by_path.entry(&fact.rel_path).or_default().push(fact);
+        }
+        for (path, start, end) in [
+            ("a", 10, 20),
+            ("b", 10, 20),
+            ("a", 30, 40),
+            ("missing", 10, 20),
+        ] {
+            let expected: BTreeSet<_> = facts
+                .iter()
+                .filter(|fact| {
+                    fact.roles & 1 == 0
+                        && fact.rel_path == path
+                        && fact.byte_start < end
+                        && start < fact.byte_end
+                })
+                .filter_map(|fact| fact.symbol_uri.as_deref())
+                .collect();
+            let actual = terminal_targets(
+                by_path.get(path).map(Vec::as_slice).unwrap_or(&[]),
+                start,
+                end,
+            );
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(
+            terminal_targets(&by_path["a"], 10, 20),
+            BTreeSet::from(["global", "local 1"])
+        );
+    }
 
     #[test]
     fn resolved_syntax_deletion_matches_original_predicate() {

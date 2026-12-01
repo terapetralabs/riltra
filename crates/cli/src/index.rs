@@ -2534,6 +2534,14 @@ struct EdgeRead<'a> {
     linked: BTreeMap<(String, String), BTreeSet<String>>,
 }
 
+// The path scan uses the covering index; EXISTS stops after the first matching fact.
+const PROVIDER_COVERAGE_SQL: &str = "SELECT p.rel_path
+FROM (SELECT DISTINCT rel_path FROM semantic_facts WHERE snapshot_id = ?1) AS p
+WHERE EXISTS (SELECT 1 FROM semantic_facts AS f
+    WHERE f.snapshot_id = ?1 AND f.rel_path = p.rel_path
+      AND f.import_id = ?2 AND f.symbol_uri IS NOT NULL)
+ORDER BY p.rel_path";
+
 impl EdgeRead<'_> {
     fn verdict(&mut self, id: i64) -> Result<String, String> {
         Ok(import_verdict(
@@ -2774,7 +2782,10 @@ impl EdgeRead<'_> {
             if self.verdict(id)? == "Stale" {
                 stale += 1;
             }
-            let mut stmt = self.tx.prepare("SELECT DISTINCT rel_path FROM semantic_facts WHERE snapshot_id = ?1 AND import_id = ?2 AND symbol_uri IS NOT NULL").map_err(|e| e.to_string())?;
+            let mut stmt = self
+                .tx
+                .prepare(PROVIDER_COVERAGE_SQL)
+                .map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map(params![self.snapshot.id, id], |r| r.get::<_, String>(0))
                 .map_err(|e| e.to_string())?;
@@ -5110,6 +5121,59 @@ mod tests {
     };
     use crate::store;
     use crate::testutil::{git_repo, tmpdir};
+
+    #[test]
+    fn provider_coverage_sql_matches_baseline_and_uses_covering_index() {
+        let conn = store::open_memory().unwrap();
+        conn.execute_batch("INSERT INTO semantic_facts (snapshot_id, import_id, rel_path, file_digest, symbol_uri, roles, start_line, start_col, end_line, end_col, byte_start, byte_end, precision) VALUES
+            (1,1,'Provider.rs','a','uri',0,0,0,0,1,0,1,'Exact'),
+            (1,1,'Provider.rs','a','uri',0,0,0,0,1,0,1,'Exact'),
+            (1,1,'provider.rs','b','',0,0,0,0,1,0,1,'Exact'),
+            (1,1,'null.rs','c',NULL,0,0,0,0,1,0,1,'Exact'),
+            (1,2,'other.rs','d','uri',0,0,0,0,1,0,1,'Exact'),
+            (2,1,'snapshot.rs','e','uri',0,0,0,0,1,0,1,'Exact')").unwrap();
+        let baseline = "SELECT DISTINCT rel_path FROM semantic_facts WHERE snapshot_id = ?1 AND import_id = ?2 AND symbol_uri IS NOT NULL ORDER BY rel_path";
+        let query = |sql: &str, snapshot: i64, import: i64| {
+            conn.prepare(sql)
+                .unwrap()
+                .query_map(rusqlite::params![snapshot, import], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        for (snapshot, import) in [(1, 1), (1, 2), (1, 3), (2, 1), (3, 1)] {
+            assert_eq!(
+                query(super::PROVIDER_COVERAGE_SQL, snapshot, import),
+                query(baseline, snapshot, import)
+            );
+        }
+        assert_eq!(
+            query(super::PROVIDER_COVERAGE_SQL, 1, 1),
+            vec!["Provider.rs", "provider.rs"]
+        );
+        let plan = conn
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN {}",
+                super::PROVIDER_COVERAGE_SQL
+            ))
+            .unwrap()
+            .query_map(rusqlite::params![1, 1], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|p| p.contains("COVERING INDEX idx_semfacts_span")),
+            "{plan:?}"
+        );
+        assert!(
+            plan.iter()
+                .any(|p| p.contains("idx_semfacts_span") && p.contains("rel_path=?")),
+            "{plan:?}"
+        );
+    }
 
     fn plain_repo(tag: &str) -> std::path::PathBuf {
         let dir = tmpdir(tag);

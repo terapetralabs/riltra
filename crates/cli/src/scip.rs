@@ -829,6 +829,38 @@ fn process_document(state: &mut ImportState, doc: Document) -> Result<DocOutcome
     })
 }
 
+fn mark_external_facts(
+    conn: &rusqlite::Connection,
+    import_id: i64,
+    defined_global: &BTreeSet<String>,
+) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("SELECT id, symbol_uri FROM semantic_facts WHERE import_id = ?1")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([import_id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut ids = Vec::new();
+    for row in rows {
+        let (id, uri) = row.map_err(|e| e.to_string())?;
+        if let Some(uri) = uri {
+            if !is_local_symbol(&uri) && !defined_global.contains(&uri) {
+                ids.push(id);
+            }
+        }
+    }
+    drop(stmt);
+    let mut update = conn
+        .prepare("UPDATE semantic_facts SET external = 1 WHERE id = ?1")
+        .map_err(|e| e.to_string())?;
+    for id in ids {
+        update.execute([id]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn import_file(
     conn: &rusqlite::Connection,
     snapshot_id: i64,
@@ -952,25 +984,7 @@ pub fn import_file(
     })?;
     // Post-pass: a global symbol never defined by any document is external.
     // Local symbols were already scoped per document at insert time.
-    let distinct: Vec<Option<String>> = conn
-        .prepare("SELECT DISTINCT symbol_uri FROM semantic_facts WHERE import_id = ?1")
-        .map_err(|e| e.to_string())?
-        .query_map([import_id], |row| row.get(0))
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<Option<String>>, _>>()
-        .map_err(|e| e.to_string())?;
-    for uri in distinct.into_iter().flatten() {
-        if uri.starts_with("local ") || uri == "local" {
-            continue;
-        }
-        if !state.defined_global.contains(&uri) {
-            conn.execute(
-                "UPDATE semantic_facts SET external = 1 WHERE import_id = ?1 AND symbol_uri = ?2",
-                rusqlite::params![import_id, uri],
-            )
-            .map_err(|e| e.to_string())?;
-        }
-    }
+    mark_external_facts(conn, import_id, &state.defined_global)?;
     // Fill in producer metadata discovered during the stream.
     let external_json = {
         let mut out = String::from("[");
@@ -1071,6 +1085,52 @@ mod tests {
     use protobuf::{EnumOrUnknown, Message};
 
     const SCHEME_PKG: &str = "scip-test test test-pkg 1.0.0";
+
+    #[test]
+    fn external_classification_matches_original_predicate() {
+        let conn = open_memory().unwrap();
+        for (import_id, uri, external) in [
+            (1, Some("defined"), 0),
+            (1, Some("defined"), 1),
+            (1, Some("unknown"), 0),
+            (1, Some("unknown"), 1),
+            (1, Some("local"), 0),
+            (1, Some("local 1"), 0),
+            (1, Some("locality"), 0),
+            (1, None, 0),
+            (2, Some("unknown"), 0),
+        ] {
+            conn.execute("INSERT INTO semantic_facts (snapshot_id,import_id,rel_path,file_digest,symbol_uri,roles,start_line,start_col,end_line,end_col,byte_start,byte_end,precision,external) VALUES (1,?1,'a','d',?2,0,0,0,0,0,0,0,'Heuristic',?3)", rusqlite::params![import_id,uri,external]).unwrap();
+        }
+        let flags = |conn: &rusqlite::Connection| -> Vec<i64> {
+            conn.prepare("SELECT external FROM semantic_facts ORDER BY id")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let defined = BTreeSet::from(["defined".to_string()]);
+        conn.execute_batch("SAVEPOINT expected").unwrap();
+        let distinct: Vec<Option<String>> = conn
+            .prepare("SELECT DISTINCT symbol_uri FROM semantic_facts WHERE import_id = ?1")
+            .unwrap()
+            .query_map([1], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for uri in distinct.into_iter().flatten() {
+            if uri != "local" && !uri.starts_with("local ") && !defined.contains(&uri) {
+                conn.execute("UPDATE semantic_facts SET external = 1 WHERE import_id = ?1 AND symbol_uri = ?2", rusqlite::params![1, uri]).unwrap();
+            }
+        }
+        let expected = flags(&conn);
+        conn.execute_batch("ROLLBACK TO expected; RELEASE expected")
+            .unwrap();
+        mark_external_facts(&conn, 1, &defined).unwrap();
+        assert_eq!(flags(&conn), expected);
+        assert_eq!(expected, vec![0, 1, 1, 1, 0, 0, 1, 0, 0]);
+    }
 
     fn tool() -> ToolInfo {
         let mut t = ToolInfo::new();

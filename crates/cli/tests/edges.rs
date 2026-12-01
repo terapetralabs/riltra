@@ -2421,6 +2421,32 @@ fn task4_stale_empty_page_keeps_anchor_verdict() {
 }
 
 #[test]
+fn provider_coverage_counts_stale_and_rejects_invalid_provenance() {
+    let h = home("coverage-stale-provenance");
+    scip_imported(&h);
+    let db = rusqlite::Connection::open(h.join("index").join("sem.db")).unwrap();
+    db.execute("UPDATE semantic_facts SET file_digest = 'changed'", [])
+        .unwrap();
+    let stale = query_json(&h, "callers", "lib.py", &[]);
+    assert_eq!(stale["verification"], "Stale");
+    assert_eq!(stale["completeness"]["denominator"]["stale_imports"], 1);
+    assert_eq!(
+        stale["completeness"]["denominator"]["missing_provider_files"],
+        0
+    );
+    db.execute("UPDATE semantic_imports SET artifact_id = ''", [])
+        .unwrap();
+    let rejected = query_json(&h, "callers", "lib.py", &[]);
+    assert_eq!(rejected["completeness"]["denominator"]["stale_imports"], 0);
+    assert!(
+        rejected["completeness"]["denominator"]["missing_provider_files"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+}
+
+#[test]
 fn task4_unicode_terminal_and_unknown_owner_have_no_fabrication() {
     let h = home("unicode-owner");
     let source = "def caller():\n    obj.méthod()\n\nobj.méthod()\n";

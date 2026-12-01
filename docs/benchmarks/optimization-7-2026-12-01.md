@@ -12,6 +12,18 @@ This evidence covers one Windows host, one indexed Riltra corpus, five selected 
 
 Raw output documents and logs remain in the local scratch directories `opt7-benchmark` and `opt7-remediation`. These names do not provide portable archival links.
 
+## Reproduction and final candidate evidence
+
+Candidate `bb6220b5d121a3aa913af0e80e214b767cd08410` passed CI #561, run [46614370139](https://github.com/terapetralabs/riltra/actions/runs/46614370139), with 12 of 12 jobs successful. The run conclusion and successful Ubuntu core-suite step were verified from the Actions job summary. The owner supplied the Ubuntu count of 1,788 passed, zero failed and one ignored, including both added tests. These counts were not independently retrieved from logs in this follow-up.
+
+The indexed corpus was the existing Riltra source snapshot with schema 6, 212 files, 5,484 symbols, 248,908 semantic facts and 217,009 edges. Its database SHA-256 was `a42fdbda9d4e546164fd477a6d52f35f70855ef839b30eb927f241ea895a7d64`. The SCIP artifact SHA-256 was `97f7976d2c20bb2e05a72a0d9368c34fbe4076d5b8d44773f3763594bd787167`. The indexed source was a non-Git export. The five `crates/cli/src/index.rs` anchors were `(19,1)`, `(2135,1)`, `(4027,1)`, `(5550,5)` and `(7125,5)`, in line and column order. The control was `crates/cli/tests/checks.rs` at `(68,4)`.
+
+For reproduction, build baseline and candidate in release mode with the same locked dependencies and bundled SQLite, register the matching source root, and use a read-only copy of the indexed database. Issue packet requests with repo `riltra`, depth 3, limit 20 and max_bytes 32768. Run seven serial pairs per CLI five-anchor, CLI control, and MCP five-anchor case, alternating AB and BA order. Start the two MCP sessions, initialize each, then issue requests without a separate packet warmup. Capture raw JSON, wall and CPU time, memory, exit status, hashes and time-budget labels. Preserve every observation. No specific operating-system cache state is claimed.
+
+The SQL replay used the five selected outbound SCIP endpoint and syntax-alias bindings captured from the corpus. It ran seven alternating pairs for count and page per selector using bundled SQLite 3.54.1, checked returned rows and aggregates, and captured query plans. Its raw results remain in the local scratch artifact `opt7-remediation/sql-pairs.json`. Aggregate median times and remaining instrumentation limits are recorded above.
+
+The owner approved the limited waiver in the task conversation titled “Riltra Optimization 7 — Final disposition”. That instruction is the available approval record. It retains MCP time-dependent determinism as **INCONCLUSIVE**.
+
 ## Release samples
 
 ```jsonl

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! M3 durable store: SQLite canonical storage with versioned schema,
 //! FTS5 lexical search, and snapshot-scoped facts. Symbol rowids are
-//! per-snapshot only — never permanent cross-revision identities.
+//! per-snapshot only â€” never permanent cross-revision identities.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -845,7 +845,7 @@ pub struct SymbolSpan {
     pub byte_end: i64,
 }
 
-/// Path → content digest of every file one snapshot indexed. Files the
+/// Path â†’ content digest of every file one snapshot indexed. Files the
 /// parser does not support have no row, so they are absent here.
 pub fn indexed_file_digests(
     conn: &Connection,
@@ -1455,7 +1455,7 @@ pub fn finish_snapshot(conn: &Connection, id: i64, post: &str, status: &str) -> 
 /// the semantic writer-generation counter. Recorded when staging starts;
 /// promotion aborts unless both still match, so a `semantic import` that
 /// commits mid-build is never silently wiped by a stale staging copy.
-/// Extends the M4 nonce-guard pattern — no lock files, no new framework.
+/// Extends the M4 nonce-guard pattern â€” no lock files, no new framework.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PromoteBase {
     pub nonce: String,
@@ -1578,7 +1578,7 @@ pub struct CopiedTotals {
 /// Copy one files row from the attached `src` database into this one.
 /// Returns the new rowid, or `None` when no source row matches id, path,
 /// AND digest (vanished row or a concurrent rebuild reusing rowids for
-/// different content) — callers then ingest the file from current source
+/// different content) â€” callers then ingest the file from current source
 /// instead of reusing. The triple predicate is what makes reuse unable to
 /// mix two revisions: a rowid alone is recycled by every rebuild. Single
 /// `INSERT..SELECT` plus `changes()`: atomic, no TOCTOU.
@@ -1610,7 +1610,7 @@ pub fn copy_file_row(
     Ok(Some(staging.last_insert_rowid()))
 }
 
-/// Session-local old→new file id map for bulk fact copies. A `TEMP` table:
+/// Session-local oldâ†’new file id map for bulk fact copies. A `TEMP` table:
 /// invisible to other connections, gone when this one closes, no schema
 /// migration. Per-file child `SELECT`s cannot use the `file_id` column
 /// efficiently (no index by design), so the map turns thousands of filtered
@@ -1639,7 +1639,7 @@ pub fn record_file_map(staging: &Connection, old_id: i64, new_id: i64) -> Result
 /// the matching `insert_*` functions. `concept_fts` is NOT copied here: it is
 /// rebuilt from the staging snapshot's own symbols at the end of every build
 /// (a later round), because symbol ids are new in staging.
-/// Rejected alternative: per-file filtered child copies — one full snapshot
+/// Rejected alternative: per-file filtered child copies â€” one full snapshot
 /// scan per file without a `file_id` index (quadratic at MMSP scale).
 pub fn copy_mapped_facts(
     staging: &Connection,
@@ -1702,14 +1702,14 @@ pub struct CarriedTotals {
 
 /// Carry semantic imports + per-file-verified facts from the attached `src`
 /// (live) database into the staging snapshot. A fact is copied only when
-/// the new snapshot holds a `files` row with the SAME path AND digest —
+/// the new snapshot holds a `files` row with the SAME path AND digest â€”
 /// the triple-predicate discipline of `copy_file_row`, applied by join.
 /// Facts with `file_id IS NULL` (unindexed documents) have no row to join:
 /// they carry only when `disk_digest` reproduces their stored digest from
 /// raw source bytes, and stay NULL (never fabricated, never linked).
 /// Anything else drops explicitly. Import rows are always rebound to the
 /// new snapshot (new `snapshot_id` and fresh `source_revision`) with the
-/// ORIGINAL `content_identity` kept: carry preserves locatability only —
+/// ORIGINAL `content_identity` kept: carry preserves locatability only â€”
 /// `verify_live` still reports `Stale` at query time whenever the bytes
 /// moved. Never upgrades verification.
 pub fn carry_semantic_facts(
@@ -2205,7 +2205,7 @@ fn read_endpoint(
     }
 }
 
-/// Store one graph edge. Unknown endpoints stay `None` — never fabricated.
+/// Store one graph edge. Unknown endpoints stay `None` â€” never fabricated.
 pub fn insert_edge(conn: &Connection, edge: &EdgeRow) -> Result<i64, String> {
     let from = endpoint_parts(&edge.caller);
     let to = endpoint_parts(&edge.callee);
@@ -2334,13 +2334,15 @@ impl EdgeSelection<'_> {
             ),
             Value::Text(serde_json::to_string(self.candidate_aliases).expect("candidate aliases")),
         ];
+        let exact = format!("{p}_kind = ?2 AND {p}_import_id IS ?3 AND {p}_uri IS ?4 AND {p}_doc IS ?5 AND {p}_path IS ?6 AND {p}_bs IS ?7 AND {p}_be IS ?8");
+        let alias = "caller_kind = 'syntax' AND (provider = 'syntax' OR callee_import_id = ?3 OR CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.import') END = ?3) AND EXISTS (SELECT 1 FROM json_each(?11) a WHERE caller_path = json_extract(a.value, '$[0]') AND caller_bs = json_extract(a.value, '$[1]') AND caller_be = json_extract(a.value, '$[2]'))";
         if exact_only
             && self.candidate_name.is_none()
             && self.candidate_paths.is_empty()
             && self.candidate_aliases.is_empty()
             && self.syntax_aliases.is_empty()
         {
-            return (format!("snapshot_id = ?1 AND {p}_kind = ?2 AND {p}_import_id IS ?3 AND {p}_uri IS ?4 AND {p}_doc IS ?5 AND {p}_path IS ?6 AND {p}_bs IS ?7 AND {p}_be IS ?8"), values);
+            return (format!("snapshot_id = ?1 AND {exact}"), values);
         }
         if !self.inbound
             && matches!(self.endpoint, EdgeEndpoint::Scip { .. })
@@ -2349,12 +2351,13 @@ impl EdgeSelection<'_> {
             && self.candidate_paths.is_empty()
             && self.candidate_aliases.is_empty()
         {
-            let predicate = "?12 IS NOT NULL AND id IN (SELECT id FROM code_edges WHERE snapshot_id = ?1 AND caller_kind = ?2 AND caller_import_id IS ?3 AND caller_uri IS ?4 AND caller_doc IS ?5 AND caller_path IS ?6 AND caller_bs IS ?7 AND caller_be IS ?8 UNION ALL SELECT id FROM code_edges WHERE snapshot_id = ?1 AND caller_kind = 'syntax' AND (provider = 'syntax' OR callee_import_id = ?3 OR CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.import') END = ?3) AND EXISTS (SELECT 1 FROM json_each(?11) a WHERE caller_path = json_extract(a.value, '$[0]') AND caller_bs = json_extract(a.value, '$[1]') AND caller_be = json_extract(a.value, '$[2]')))";
-            return (predicate.to_string(), values);
+            // Keep parameter 12 present for callers binding the full selection.
+            let predicate = format!("?12 IS NOT NULL AND id IN (SELECT id FROM code_edges WHERE snapshot_id = ?1 AND {exact} UNION ALL SELECT id FROM code_edges WHERE snapshot_id = ?1 AND {alias})");
+            return (predicate, values);
         }
         // A syntax endpoint has no import (?3). Rows whose callee symbol the identity
         // check doubts must still be listed there, or the call would vanish.
-        let predicate = format!("snapshot_id = ?1 AND (({p}_kind = ?2 AND {p}_import_id IS ?3 AND {p}_uri IS ?4 AND {p}_doc IS ?5 AND {p}_path IS ?6 AND {p}_bs IS ?7 AND {p}_be IS ?8) OR (edge_kind = 'POTENTIAL_CALL' AND callee_kind = 'unknown' AND (callee_name = ?9 OR EXISTS (SELECT 1 FROM json_each(?12) a WHERE caller_file = json_extract(a.value, '$[0]') AND callee_name = json_extract(a.value, '$[1]'))) AND (provider = 'syntax' OR CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.import') END = ?3 OR (?3 IS NULL AND CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.doubted') END = 1)) AND caller_file IN (SELECT value FROM json_each(?10))) OR (caller_kind = 'syntax' AND (provider = 'syntax' OR callee_import_id = ?3 OR CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.import') END = ?3) AND EXISTS (SELECT 1 FROM json_each(?11) a WHERE caller_path = json_extract(a.value, '$[0]') AND caller_bs = json_extract(a.value, '$[1]') AND caller_be = json_extract(a.value, '$[2]'))))");
+        let predicate = format!("snapshot_id = ?1 AND (({exact}) OR (edge_kind = 'POTENTIAL_CALL' AND callee_kind = 'unknown' AND (callee_name = ?9 OR EXISTS (SELECT 1 FROM json_each(?12) a WHERE caller_file = json_extract(a.value, '$[0]') AND callee_name = json_extract(a.value, '$[1]'))) AND (provider = 'syntax' OR CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.import') END = ?3 OR (?3 IS NULL AND CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.doubted') END = 1)) AND caller_file IN (SELECT value FROM json_each(?10))) OR ({alias}))");
         (predicate, values)
     }
 }
@@ -2634,7 +2637,7 @@ pub fn files_of(conn: &Connection, snapshot_id: i64) -> Result<Vec<FileRow>, Str
         .map_err(|e| e.to_string())
 }
 
-/// Path → (file rowid, content digest) for one snapshot. The id map lets
+/// Path â†’ (file rowid, content digest) for one snapshot. The id map lets
 /// incremental reuse locate old facts without touching `FileRow`.
 pub fn file_id_map(
     conn: &Connection,
@@ -3599,13 +3602,14 @@ pub(crate) mod tests {
         .unwrap();
         insert_symbol(&conn, snap, &sample_symbol(f1, "PatchMatch::Run")).unwrap();
         insert_symbol(&conn, snap, &sample_symbol(f2, "Batch_atch")).unwrap();
-        insert_symbol(&conn, snap, &sample_symbol(f2, "üñî_atch")).unwrap();
+        insert_symbol(&conn, snap, &sample_symbol(f2, "Ã¼Ã±Ã®_atch")).unwrap();
         insert_symbol(&conn, snap, &sample_symbol(f2, "unrelated")).unwrap();
 
         let (total, hits) = search_symbols(&conn, snap, "atch", 10, 0).unwrap();
         assert_eq!(total, 3, "substring must match all three names: {hits:?}");
         assert!(
-            hits.iter().any(|h| h.name.as_deref() == Some("üñî_atch")),
+            hits.iter()
+                .any(|h| h.name.as_deref() == Some("Ã¼Ã±Ã®_atch")),
             "unicode names must survive storage: {hits:?}"
         );
     }
@@ -4360,7 +4364,7 @@ pub(crate) mod tests {
             latest_snapshot(&live).unwrap().unwrap().nonce,
             "test-nonce-1"
         );
-        // Order 2: stage from the new base (import included) → succeeds.
+        // Order 2: stage from the new base (import included) â†’ succeeds.
         let staging2_path = dir.join("s2.db");
         {
             let staging = open_live(&staging2_path).unwrap();
@@ -4447,7 +4451,7 @@ pub(crate) mod tests {
         // file_id NULL facts have no syntax row to join: the carry-over
         // verifies them against raw source digests (stubbed here, wired to
         // disk by the build). Matching bytes carry with file_id still NULL;
-        // changed bytes drop explicitly — never silently, never linked.
+        // changed bytes drop explicitly â€” never silently, never linked.
         let dir = tmpdir("store-carry-null");
         let live_path = dir.join("live.db");
         let live = open_live(&live_path).unwrap();
@@ -5154,7 +5158,7 @@ pub(crate) mod tests {
                 }
             }
         }
-        let general = "snapshot_id = ?1 AND ((caller_kind = ?2 AND caller_import_id IS ?3 AND caller_uri IS ?4 AND caller_doc IS ?5 AND caller_path IS ?6 AND caller_bs IS ?7 AND caller_be IS ?8) OR (edge_kind = 'POTENTIAL_CALL' AND callee_kind = 'unknown' AND (callee_name = ?9 OR EXISTS (SELECT 1 FROM json_each(?12) a WHERE caller_file = json_extract(a.value, '$[0]') AND callee_name = json_extract(a.value, '$[1]'))) AND (provider = 'syntax' OR CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.import') END = ?3 OR (?3 IS NULL AND CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.doubted') END = 1)) AND caller_file IN (SELECT value FROM json_each(?10))) OR (caller_kind = 'syntax' AND (provider = 'syntax' OR callee_import_id = ?3 OR CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.import') END = ?3) AND EXISTS (SELECT 1 FROM json_each(?11) a WHERE caller_path = json_extract(a.value, '$[0]') AND caller_bs = json_extract(a.value, '$[1]') AND caller_be = json_extract(a.value, '$[2]'))))";
+
         for endpoint in [&global, &local] {
             for snapshot_id in [1, 2, 3] {
                 let selection = super::EdgeSelection {
@@ -5166,6 +5170,11 @@ pub(crate) mod tests {
                     candidate_aliases: &[],
                     syntax_aliases: &aliases,
                 };
+                let general_selection = super::EdgeSelection {
+                    candidate_paths: &["general-predicate-test".into()],
+                    ..selection
+                };
+                let (general, _) = general_selection.sql(false);
                 let (special, values) = selection.sql(false);
                 assert!(special.contains("UNION ALL"));
                 assert_eq!(selection.sql(true).0, special);
@@ -5181,7 +5190,7 @@ pub(crate) mod tests {
                 };
                 assert_eq!(
                     six(super::selected_edge_counts(&conn, &selection).unwrap()),
-                    six(super::edge_counts(&conn, "code_edges", general, values.clone()).unwrap())
+                    six(super::edge_counts(&conn, "code_edges", &general, values.clone()).unwrap())
                 );
                 let caller_sql = format!("SELECT DISTINCT caller_file, edge_kind FROM code_edges WHERE {general} ORDER BY caller_file, edge_kind");
                 let callers = conn
@@ -5213,7 +5222,7 @@ pub(crate) mod tests {
                         .collect::<rusqlite::Result<Vec<_>>>()
                         .unwrap()
                     };
-                    let expected = run(general);
+                    let expected = run(&general);
                     assert_eq!(run(&special), expected);
                     assert_eq!(
                         super::selected_edge_page(&conn, &selection, limit, offset)
@@ -5224,6 +5233,83 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn scip_outbound_alias_plan_uses_both_outbound_index_searches() {
+        let conn = open_memory().unwrap();
+        let scip = scip_endpoint("symbol");
+        let alias = syntax_endpoint("a.rs", 10);
+        let selection = super::EdgeSelection {
+            snapshot_id: 1,
+            endpoint: &scip,
+            inbound: false,
+            candidate_name: None,
+            candidate_paths: &[],
+            candidate_aliases: &[],
+            syntax_aliases: std::slice::from_ref(&alias),
+        };
+        let (predicate, values) = selection.sql(false);
+        for projection in [
+            "COUNT(*)",
+            super::EDGE_COLS,
+            "DISTINCT caller_file, edge_kind",
+        ] {
+            let query =
+                format!("EXPLAIN QUERY PLAN SELECT {projection} FROM code_edges WHERE {predicate}");
+            let mut stmt = conn.prepare(&query).unwrap();
+            assert_eq!(stmt.parameter_count(), 12);
+            let plan = stmt
+                .query_map(rusqlite::params_from_iter(&values), |row| {
+                    row.get::<_, String>(3)
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            let searches: Vec<_> = plan
+                .iter()
+                .filter(|line| {
+                    line.contains("SEARCH code_edges USING") && line.contains("idx_edges_out")
+                })
+                .collect();
+            assert_eq!(searches.len(), 2, "{plan:?}");
+            assert!(
+                searches
+                    .iter()
+                    .all(|line| line.contains("snapshot_id=?") && line.contains("caller_kind=?")),
+                "{plan:?}"
+            );
+            assert!(
+                searches.iter().any(
+                    |line| line.contains("caller_import_id=?") && line.contains("caller_uri=?")
+                ),
+                "{plan:?}"
+            );
+        }
+        let (predicate, mut values) = selection.sql(true);
+        values.extend([20.into(), 0.into()]);
+        let sql = format!(
+            "SELECT {} FROM code_edges WHERE {predicate} ORDER BY {} LIMIT ?13 OFFSET ?14",
+            super::EDGE_COLS,
+            super::EDGE_ORDER
+        );
+        let mut stmt = conn.prepare(&sql).unwrap();
+        assert_eq!(stmt.parameter_count(), 14);
+        assert_eq!(
+            stmt.query_map(rusqlite::params_from_iter(&values), super::read_edge)
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(
+            super::selected_edge_counts(&conn, &selection)
+                .unwrap()
+                .total,
+            0
+        );
+        assert!(super::selected_edge_callers(&conn, &selection)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

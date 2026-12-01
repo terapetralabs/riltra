@@ -167,7 +167,8 @@ jobs:
             *) echo "unsupported protoc runner: $RUNNER_OS" >&2; exit 1 ;;
           esac
           archive="$RUNNER_TEMP/$asset"
-          curl -fsSL --retry 3 "https://github.com/protocolbuffers/protobuf/releases/download/v33.5/$asset" -o "$archive"
+          curl -fsSL --retry 3 --retry-all-errors --retry-max-time 180 --connect-timeout 15 --max-time 60 \
+            "https://github.com/protocolbuffers/protobuf/releases/download/v33.5/$asset" -o "$archive"
           if [[ "$RUNNER_OS" == macOS ]]; then
             actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
           else

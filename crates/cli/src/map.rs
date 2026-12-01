@@ -2411,6 +2411,16 @@ mod tests {
         f.conn
             .execute_batch("DROP INDEX idx_semfacts_span")
             .unwrap();
+        // A missing index makes a repeated database query fail, including for None.
+        assert!(expected.is_some());
+        assert_eq!(
+            attribution.owner(import, &owner, path, &digest).unwrap(),
+            expected
+        );
+        assert_eq!(
+            attribution.owner(import, &missing, path, &digest).unwrap(),
+            None
+        );
         let mut uncached = owner.clone();
         uncached.name = Some("error".to_string());
         assert!(attribution.owner(import, &uncached, path, &digest).is_err());

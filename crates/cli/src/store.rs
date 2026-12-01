@@ -1083,6 +1083,7 @@ pub fn semantic_definitions_for(
     doc: Option<&str>,
     limit: i64,
 ) -> Result<Vec<SemanticFact>, String> {
+    // On the measured Riltra corpus the default plan scanned the snapshot; this index constrains the URI.
     let mut stmt=conn.prepare("SELECT import_id, file_id, rel_path, file_digest, symbol_uri, display_name, roles, start_line, start_col, end_line, end_col, byte_start, byte_end, precision, relationships, external FROM semantic_facts INDEXED BY idx_semfacts_lookup WHERE snapshot_id=?1 AND import_id=?2 AND symbol_uri=?3 AND (roles & 1)!=0 AND (?4 IS NULL OR rel_path=?4) ORDER BY rel_path,byte_start,byte_end,id LIMIT ?5").map_err(|e|e.to_string())?;
     let rows = stmt
         .query_map(

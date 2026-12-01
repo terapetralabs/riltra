@@ -2342,6 +2342,16 @@ impl EdgeSelection<'_> {
         {
             return (format!("snapshot_id = ?1 AND {p}_kind = ?2 AND {p}_import_id IS ?3 AND {p}_uri IS ?4 AND {p}_doc IS ?5 AND {p}_path IS ?6 AND {p}_bs IS ?7 AND {p}_be IS ?8"), values);
         }
+        if !self.inbound
+            && matches!(self.endpoint, EdgeEndpoint::Scip { .. })
+            && !self.syntax_aliases.is_empty()
+            && self.candidate_name.is_none()
+            && self.candidate_paths.is_empty()
+            && self.candidate_aliases.is_empty()
+        {
+            let predicate = "?12 IS NOT NULL AND id IN (SELECT id FROM code_edges WHERE snapshot_id = ?1 AND caller_kind = ?2 AND caller_import_id IS ?3 AND caller_uri IS ?4 AND caller_doc IS ?5 AND caller_path IS ?6 AND caller_bs IS ?7 AND caller_be IS ?8 UNION ALL SELECT id FROM code_edges WHERE snapshot_id = ?1 AND caller_kind = 'syntax' AND (provider = 'syntax' OR callee_import_id = ?3 OR CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.import') END = ?3) AND EXISTS (SELECT 1 FROM json_each(?11) a WHERE caller_path = json_extract(a.value, '$[0]') AND caller_bs = json_extract(a.value, '$[1]') AND caller_be = json_extract(a.value, '$[2]')))";
+            return (predicate.to_string(), values);
+        }
         // A syntax endpoint has no import (?3). Rows whose callee symbol the identity
         // check doubts must still be listed there, or the call would vanish.
         let predicate = format!("snapshot_id = ?1 AND (({p}_kind = ?2 AND {p}_import_id IS ?3 AND {p}_uri IS ?4 AND {p}_doc IS ?5 AND {p}_path IS ?6 AND {p}_bs IS ?7 AND {p}_be IS ?8) OR (edge_kind = 'POTENTIAL_CALL' AND callee_kind = 'unknown' AND (callee_name = ?9 OR EXISTS (SELECT 1 FROM json_each(?12) a WHERE caller_file = json_extract(a.value, '$[0]') AND callee_name = json_extract(a.value, '$[1]'))) AND (provider = 'syntax' OR CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.import') END = ?3 OR (?3 IS NULL AND CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.doubted') END = 1)) AND caller_file IN (SELECT value FROM json_each(?10))) OR (caller_kind = 'syntax' AND (provider = 'syntax' OR callee_import_id = ?3 OR CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.import') END = ?3) AND EXISTS (SELECT 1 FROM json_each(?11) a WHERE caller_path = json_extract(a.value, '$[0]') AND caller_bs = json_extract(a.value, '$[1]') AND caller_be = json_extract(a.value, '$[2]'))))");
@@ -5078,6 +5088,189 @@ pub(crate) mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn scip_outbound_alias_matches_general_predicate() {
+        let conn = open_memory().unwrap();
+        let global = scip_endpoint("symbol");
+        let local = EdgeEndpoint::Scip {
+            import_id: 1,
+            symbol_uri: "symbol".into(),
+            doc: Some("a.rs".into()),
+        };
+        let other_document = EdgeEndpoint::Scip {
+            import_id: 1,
+            symbol_uri: "symbol".into(),
+            doc: Some("other.rs".into()),
+        };
+        let other_import = EdgeEndpoint::Scip {
+            import_id: 2,
+            symbol_uri: "symbol".into(),
+            doc: None,
+        };
+        let aliases = [
+            syntax_endpoint("a.rs", 10),
+            syntax_endpoint("a.rs", 10),
+            syntax_endpoint("b.rs", 20),
+        ];
+        for caller in [
+            &global,
+            &local,
+            &aliases[0],
+            &aliases[2],
+            &other_document,
+            &other_import,
+            &syntax_endpoint("a.rs", 11),
+            &syntax_endpoint("other.rs", 10),
+        ] {
+            for (provider, evidence, callee) in [
+                ("syntax", "bad json", None),
+                ("scip", r#"{"import":1}"#, Some(scip_endpoint("callee"))),
+                ("scip", r#"{"import":2}"#, Some(scip_endpoint("callee"))),
+                ("scip", r#"{"import":1}"#, Some(other_import.clone())),
+                ("scip", "bad json", Some(other_import.clone())),
+                ("scip", "bad json", Some(scip_endpoint("callee"))),
+                ("scip", r#"{"import":"1"}"#, None),
+            ] {
+                for (edge_kind, unresolved) in [
+                    ("CALLS", None),
+                    ("REFERENCES", None),
+                    ("POTENTIAL_CALL", Some("dynamic")),
+                    ("POTENTIAL_CALL", Some("ambiguous:2")),
+                ] {
+                    let mut edge = stored_edge(
+                        Some(caller.clone()),
+                        callee.clone(),
+                        edge_kind,
+                        "Exact",
+                        unresolved,
+                    );
+                    edge.provider = provider.into();
+                    edge.evidence = evidence.into();
+                    insert_edge(&conn, &edge).unwrap();
+                    edge.snapshot_id = 2;
+                    insert_edge(&conn, &edge).unwrap();
+                }
+            }
+        }
+        let general = "snapshot_id = ?1 AND ((caller_kind = ?2 AND caller_import_id IS ?3 AND caller_uri IS ?4 AND caller_doc IS ?5 AND caller_path IS ?6 AND caller_bs IS ?7 AND caller_be IS ?8) OR (edge_kind = 'POTENTIAL_CALL' AND callee_kind = 'unknown' AND (callee_name = ?9 OR EXISTS (SELECT 1 FROM json_each(?12) a WHERE caller_file = json_extract(a.value, '$[0]') AND callee_name = json_extract(a.value, '$[1]'))) AND (provider = 'syntax' OR CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.import') END = ?3 OR (?3 IS NULL AND CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.doubted') END = 1)) AND caller_file IN (SELECT value FROM json_each(?10))) OR (caller_kind = 'syntax' AND (provider = 'syntax' OR callee_import_id = ?3 OR CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.import') END = ?3) AND EXISTS (SELECT 1 FROM json_each(?11) a WHERE caller_path = json_extract(a.value, '$[0]') AND caller_bs = json_extract(a.value, '$[1]') AND caller_be = json_extract(a.value, '$[2]'))))";
+        for endpoint in [&global, &local] {
+            for snapshot_id in [1, 2, 3] {
+                let selection = super::EdgeSelection {
+                    snapshot_id,
+                    endpoint,
+                    inbound: false,
+                    candidate_name: None,
+                    candidate_paths: &[],
+                    candidate_aliases: &[],
+                    syntax_aliases: &aliases,
+                };
+                let (special, values) = selection.sql(false);
+                assert!(special.contains("UNION ALL"));
+                assert_eq!(selection.sql(true).0, special);
+                let six = |counts: super::EdgeCounts| {
+                    [
+                        counts.total,
+                        counts.unresolved_owner,
+                        counts.unresolved_target,
+                        counts.dynamic_calls,
+                        counts.ambiguous_calls,
+                        counts.unresolved,
+                    ]
+                };
+                assert_eq!(
+                    six(super::selected_edge_counts(&conn, &selection).unwrap()),
+                    six(super::edge_counts(&conn, "code_edges", general, values.clone()).unwrap())
+                );
+                let caller_sql = format!("SELECT DISTINCT caller_file, edge_kind FROM code_edges WHERE {general} ORDER BY caller_file, edge_kind");
+                let callers = conn
+                    .prepare(&caller_sql)
+                    .unwrap()
+                    .query_map(rusqlite::params_from_iter(&values), |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap();
+                assert_eq!(
+                    super::selected_edge_callers(&conn, &selection).unwrap(),
+                    callers
+                );
+                for (limit, offset) in [(1, 0), (3, 1), (1000, 0), (1, 1000)] {
+                    let run = |predicate: &str| {
+                        let sql = format!("SELECT {} FROM code_edges WHERE {predicate} ORDER BY {} LIMIT ?13 OFFSET ?14", super::EDGE_COLS, super::EDGE_ORDER);
+                        let mut params = values.clone();
+                        params.extend([rusqlite::types::Value::Integer(limit), offset.into()]);
+                        let mut stmt = conn.prepare(&sql).unwrap();
+                        let columns = stmt.column_count();
+                        stmt.query_map(rusqlite::params_from_iter(params), |row| {
+                            (0..columns)
+                                .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                                .collect::<rusqlite::Result<Vec<_>>>()
+                        })
+                        .unwrap()
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                        .unwrap()
+                    };
+                    let expected = run(general);
+                    assert_eq!(run(&special), expected);
+                    assert_eq!(
+                        super::selected_edge_page(&conn, &selection, limit, offset)
+                            .unwrap()
+                            .len(),
+                        expected.len()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scip_outbound_alias_selection_keeps_ineligible_queries_on_existing_paths() {
+        let scip = scip_endpoint("symbol");
+        let syntax = syntax_endpoint("a.rs", 10);
+        let selection = super::EdgeSelection {
+            snapshot_id: 1,
+            endpoint: &scip,
+            inbound: false,
+            candidate_name: None,
+            candidate_paths: &[],
+            candidate_aliases: &[],
+            syntax_aliases: std::slice::from_ref(&syntax),
+        };
+        for ineligible in [
+            super::EdgeSelection {
+                inbound: true,
+                ..selection
+            },
+            super::EdgeSelection {
+                endpoint: &syntax,
+                ..selection
+            },
+            super::EdgeSelection {
+                candidate_name: Some("target"),
+                ..selection
+            },
+            super::EdgeSelection {
+                candidate_paths: &["caller.py".into()],
+                ..selection
+            },
+            super::EdgeSelection {
+                candidate_aliases: &[("caller.py".into(), "target".into())],
+                ..selection
+            },
+        ] {
+            let (general, _) = ineligible.sql(false);
+            assert!(general.contains("POTENTIAL_CALL"));
+            assert_eq!(ineligible.sql(true).0, general);
+        }
+        let no_alias = super::EdgeSelection {
+            syntax_aliases: &[],
+            ..selection
+        };
+        assert!(no_alias.sql(false).0.contains("POTENTIAL_CALL"));
+        assert_eq!(no_alias.sql(true).0, "snapshot_id = ?1 AND caller_kind = ?2 AND caller_import_id IS ?3 AND caller_uri IS ?4 AND caller_doc IS ?5 AND caller_path IS ?6 AND caller_bs IS ?7 AND caller_be IS ?8");
     }
 
     #[test]

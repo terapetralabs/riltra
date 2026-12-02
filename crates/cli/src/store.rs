@@ -359,7 +359,8 @@ CREATE INDEX IF NOT EXISTS idx_semfacts_span ON semantic_facts(snapshot_id, rel_
 /// get them inside their migration transaction; databases already at the
 /// current version get them from `ensure_additive_indexes` on live open.
 const ADDITIVE_INDEXES_SQL: &str =
-    "CREATE INDEX IF NOT EXISTS idx_files_snapshot_path ON files(snapshot_id, path);";
+    "CREATE INDEX IF NOT EXISTS idx_files_snapshot_path ON files(snapshot_id, path);
+     CREATE INDEX IF NOT EXISTS idx_semfacts_freshness ON semantic_facts(snapshot_id, import_id, rel_path, start_line, id, file_digest);";
 
 fn ensure_additive_indexes(conn: &Connection) -> Result<(), String> {
     let present: i64 = conn
@@ -369,7 +370,14 @@ fn ensure_additive_indexes(conn: &Connection) -> Result<(), String> {
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
-    if present == 0 {
+    let freshness_present: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_semfacts_freshness'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if present == 0 || freshness_present == 0 {
         conn.execute_batch(ADDITIVE_INDEXES_SQL)
             .map_err(|e| format!("cannot create file path index: {e}"))?;
     }
@@ -3043,6 +3051,81 @@ pub(crate) mod tests {
             plan.iter()
                 .any(|detail| detail.contains("idx_files_snapshot_path")),
             "{plan:?}"
+        );
+    }
+
+    #[test]
+    fn freshness_index_is_added_only_by_writers_on_schema_six() {
+        let dir = tmpdir("store-freshness-index");
+        let path = dir.join("index.db");
+        drop(open_live(&path).unwrap());
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("DROP INDEX IF EXISTS idx_semfacts_freshness;")
+            .unwrap();
+        drop(conn);
+        let read = match open_read(&path) {
+            IndexRead::Ready(conn) => conn,
+            _ => panic!("schema 6 database must be readable"),
+        };
+        assert_eq!(
+            read.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name='idx_semfacts_freshness'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        drop(read);
+        let live = open_live(&path).unwrap();
+        assert_eq!(
+            live.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
+                .unwrap(),
+            6
+        );
+        let columns: Vec<String> = live
+            .prepare("SELECT name FROM pragma_index_info('idx_semfacts_freshness') ORDER BY seqno")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            columns,
+            [
+                "snapshot_id",
+                "import_id",
+                "rel_path",
+                "start_line",
+                "id",
+                "file_digest"
+            ]
+        );
+        let stage_path = dir.join("stage.db");
+        let stage = open_live(&stage_path).unwrap();
+        assert_eq!(
+            stage
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE name='idx_semfacts_freshness'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        let id = insert_snapshot(&stage, &sample_snapshot()).unwrap();
+        finish_snapshot(&stage, id, "post", "fresh").unwrap();
+        let base = live_base(&live).unwrap();
+        drop(stage);
+        promote_staging(&live, &stage_path, &base).unwrap();
+        assert_eq!(
+            live.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name='idx_semfacts_freshness'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
         );
     }
 

@@ -932,6 +932,11 @@ pub(crate) fn canonical_repo_root(root: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("cannot resolve root: {e}"))
 }
 
+#[cfg(test)]
+thread_local! {
+    static SOURCE_VERIFICATION_TRACE: std::cell::RefCell<Option<Vec<(String, String)>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Per-import semantic source check: every file an import's facts cover
 /// must still digest-match raw source bytes. M4 freshness only sees files
 /// with syntax rows, so unindexed (`file_id IS NULL`) documents need this
@@ -947,7 +952,7 @@ fn import_source_changed(
     canon_root: &Path,
 ) -> Result<bool, String> {
     let mut statement = conn
-        .prepare("SELECT DISTINCT rel_path, file_digest FROM semantic_facts WHERE snapshot_id = ?1 AND import_id = ?2")
+        .prepare("SELECT DISTINCT rel_path, file_digest FROM semantic_facts WHERE snapshot_id = ?1 AND import_id = ?2 ORDER BY rel_path, start_line, id")
         .map_err(|e| e.to_string())?;
     let rows = statement
         .query_map(params![snapshot_id, import_id], |row| {
@@ -956,6 +961,12 @@ fn import_source_changed(
         .map_err(|e| e.to_string())?;
     for row in rows {
         let (rel, digest) = row.map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        SOURCE_VERIFICATION_TRACE.with(|trace| {
+            if let Some(trace) = trace.borrow_mut().as_mut() {
+                trace.push((rel.clone(), digest.clone()));
+            }
+        });
         match crate::semantic::confined_read(canon_root, &rel, crate::scan::MAX_FILE_BYTES) {
             Ok(bytes) if store::content_digest(&bytes) == digest => {}
             _ => return Ok(true),
@@ -5123,6 +5134,92 @@ mod tests {
     use crate::testutil::{git_repo, tmpdir};
 
     #[test]
+    fn import_source_verification_preserves_order_and_stops_on_drift() {
+        let conn = store::open_memory().unwrap();
+        let root = tmpdir("semantic-source-order");
+        std::fs::write(root.join("a.rs"), b"fresh").unwrap();
+        let root = root.canonicalize().unwrap();
+        let digest = store::content_digest(b"fresh");
+        let insert = |digest: &dyn rusqlite::ToSql, line: i64| {
+            conn.execute("INSERT INTO semantic_facts(snapshot_id,import_id,rel_path,file_digest,roles,start_line,start_col,end_line,end_col,byte_start,byte_end,precision) VALUES(1,1,'a.rs',?1,0,?2,0,?2,1,0,1,'Exact')", rusqlite::params![digest, line]).unwrap();
+        };
+        insert(&digest, 1);
+        insert(&digest, 1);
+        super::SOURCE_VERIFICATION_TRACE.with(|trace| *trace.borrow_mut() = Some(Vec::new()));
+        assert!(!super::import_source_changed(&conn, 1, 1, &root).unwrap());
+        super::SOURCE_VERIFICATION_TRACE.with(|trace| {
+            assert_eq!(
+                trace.borrow_mut().take().unwrap(),
+                [("a.rs".to_string(), digest.clone())]
+            );
+        });
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let locked = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(root.join("a.rs"))
+                .unwrap();
+            assert!(super::import_source_changed(&conn, 1, 1, &root).unwrap());
+            drop(locked);
+        }
+        conn.execute("INSERT INTO semantic_facts(snapshot_id,import_id,rel_path,file_digest,roles,start_line,start_col,end_line,end_col,byte_start,byte_end,precision) VALUES(1,1,'a.rs',x'ff',0,2,0,2,1,0,1,'Exact')", []).unwrap();
+        assert!(super::import_source_changed(&conn, 1, 1, &root).is_err());
+        insert(&"wrong", 1);
+        super::SOURCE_VERIFICATION_TRACE.with(|trace| *trace.borrow_mut() = Some(Vec::new()));
+        assert!(super::import_source_changed(&conn, 1, 1, &root).unwrap());
+        super::SOURCE_VERIFICATION_TRACE.with(|trace| {
+            assert_eq!(
+                trace.borrow_mut().take().unwrap(),
+                [
+                    ("a.rs".to_string(), digest.clone()),
+                    ("a.rs".to_string(), "wrong".to_string())
+                ]
+            );
+        });
+        conn.execute_batch("DROP INDEX idx_semfacts_freshness")
+            .unwrap();
+        super::SOURCE_VERIFICATION_TRACE.with(|trace| *trace.borrow_mut() = Some(Vec::new()));
+        assert!(super::import_source_changed(&conn, 1, 1, &root).unwrap());
+        super::SOURCE_VERIFICATION_TRACE.with(|trace| {
+            assert_eq!(
+                trace.borrow_mut().take().unwrap(),
+                [
+                    ("a.rs".to_string(), digest.clone()),
+                    ("a.rs".to_string(), "wrong".to_string())
+                ]
+            );
+        });
+        conn.execute(
+            "DELETE FROM semantic_facts WHERE file_digest != ?1",
+            [&digest],
+        )
+        .unwrap();
+        assert!(!super::import_source_changed(&conn, 1, 1, &root).unwrap());
+        std::fs::remove_file(root.join("a.rs")).unwrap();
+        assert!(super::import_source_changed(&conn, 1, 1, &root).unwrap());
+        std::fs::create_dir(root.join("a.rs")).unwrap();
+        assert!(super::import_source_changed(&conn, 1, 1, &root).unwrap());
+        unsafe extern "C" fn interrupt(_: *mut std::ffi::c_void) -> std::ffi::c_int {
+            1
+        }
+        unsafe {
+            rusqlite::ffi::sqlite3_progress_handler(
+                conn.handle(),
+                1,
+                Some(interrupt),
+                std::ptr::null_mut(),
+            )
+        };
+        let interrupted = super::import_source_changed(&conn, 1, 1, &root);
+        unsafe {
+            rusqlite::ffi::sqlite3_progress_handler(conn.handle(), 0, None, std::ptr::null_mut())
+        };
+        assert!(interrupted.is_err());
+    }
+
+    #[test]
     fn provider_coverage_sql_matches_baseline_and_uses_covering_index() {
         let conn = store::open_memory().unwrap();
         conn.execute_batch("INSERT INTO semantic_facts (snapshot_id, import_id, rel_path, file_digest, symbol_uri, roles, start_line, start_col, end_line, end_col, byte_start, byte_end, precision) VALUES
@@ -5169,8 +5266,25 @@ mod tests {
             "{plan:?}"
         );
         assert!(
+            plan.iter().any(|p| {
+                p.starts_with("SEARCH f ")
+                    && (p.contains("USING INDEX idx_semfacts_span (snapshot_id=? AND rel_path=?)")
+                        || p.contains("USING INDEX idx_semfacts_freshness (snapshot_id=? AND import_id=? AND rel_path=?)"))
+            }),
+            "{plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|p| p.starts_with("SCAN semantic_facts") || p.starts_with("SCAN f")),
+            "{plan:?}"
+        );
+        assert_eq!(
             plan.iter()
-                .any(|p| p.contains("idx_semfacts_span") && p.contains("rel_path=?")),
+                .filter(|p| p.contains("USE TEMP B-TREE"))
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["USE TEMP B-TREE FOR ORDER BY"],
             "{plan:?}"
         );
     }

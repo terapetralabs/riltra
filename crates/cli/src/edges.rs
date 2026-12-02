@@ -10,6 +10,12 @@ use crate::identity::{Identity, ImportIdentity};
 use crate::store::{self, EdgeEndpoint, EdgeRow};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+thread_local! {
+    // Counts bridge attempts and underlying lookup attempts; injected failures occur before SQL.
+    static OWNER_LOOKUP_TEST: std::cell::RefCell<Option<(usize, usize, bool)>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Edge taxonomy. `CALLS` is the strict proven subset; everything else
 /// carries its own evidence and never upgrades silently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -411,6 +417,23 @@ fn factory_candidate(
     }
 }
 
+// Path and digest are derived from file ID today, but retain the complete validated
+// lookup contract until measured overhead or a changed contract warrants review.
+fn owner_key(
+    owner: &store::SymbolRow,
+    path: &str,
+    digest: &str,
+) -> (String, i64, String, Option<String>, usize, usize) {
+    (
+        path.to_string(),
+        owner.file_id,
+        digest.to_string(),
+        owner.name.clone(),
+        owner.byte_start,
+        owner.byte_end,
+    )
+}
+
 /// Syntax-only derivation: `IMPORTS` verbatim + honest `POTENTIAL_CALL`
 /// candidates. Never proves `CALLS`. Reads only; the caller stores the rows.
 pub fn derive_syntax_edges(
@@ -638,6 +661,45 @@ pub fn upsert_semantic_edges(
             }
         }
     }
+    // shortcut: scoped to this snapshot/import with complete inputs; cache matches and
+    // misses, not errors. Hits skip reads and may miss new faults; revisit if the
+    // lifetime expands or lookup inputs can change during derivation.
+    let mut owners: BTreeMap<_, Option<EdgeEndpoint>> = BTreeMap::new();
+    let mut memo_owner = |owner: &store::SymbolRow, path: &str, digest: &str| {
+        #[cfg(test)]
+        OWNER_LOOKUP_TEST.with(|trace| {
+            if let Some(trace) = trace.borrow_mut().as_mut() {
+                trace.0 += 1;
+            }
+        });
+        let key = owner_key(owner, path, digest);
+        if let Some(result) = owners.get(&key) {
+            return result.clone();
+        }
+        #[cfg(test)]
+        let injected_error = OWNER_LOOKUP_TEST.with(|trace| {
+            if let Some(t) = trace.borrow_mut().as_mut() {
+                t.1 += 1;
+                return std::mem::take(&mut t.2);
+            }
+            false
+        });
+        #[cfg(test)]
+        let lookup = if injected_error {
+            Err("injected owner lookup error".to_string())
+        } else {
+            owner_scip_checked(conn, snapshot_id, import_id, owner, path, digest)
+        };
+        #[cfg(not(test))]
+        let lookup = owner_scip_checked(conn, snapshot_id, import_id, owner, path, digest);
+        match lookup {
+            Ok(result) => {
+                owners.insert(key, result.clone());
+                result
+            }
+            Err(_) => None,
+        }
+    };
     let mut stats = EdgeStats::default();
     let mut resolved: BTreeSet<(i64, usize, usize)> = BTreeSet::new();
     let mut terminal_sites = BTreeSet::new();
@@ -775,12 +837,11 @@ pub fn upsert_semantic_edges(
                         .then(|| alias.target.rel_path.clone()),
                 };
                 let file_digest = digest_of.get(&o.file_id).copied().unwrap_or("");
-                let caller = owner_scip(conn, snapshot_id, import_id, o, path, file_digest)
-                    .unwrap_or(EdgeEndpoint::SyntaxDef {
-                        path: path.to_string(),
-                        byte_start: o.byte_start,
-                        byte_end: o.byte_end,
-                    });
+                let caller = memo_owner(o, path, file_digest).unwrap_or(EdgeEndpoint::SyntaxDef {
+                    path: path.to_string(),
+                    byte_start: o.byte_start,
+                    byte_end: o.byte_end,
+                });
                 let ref_start = alias.target.byte_start;
                 let ref_end = alias.target.byte_end;
                 out.push(EdgeRow {
@@ -826,8 +887,8 @@ pub fn upsert_semantic_edges(
                     // fact is file-bound in this import, else its
                     // snapshot-local syntax identity.
                     let file_digest = digest_of.get(&o.file_id).copied().unwrap_or("");
-                    let caller = owner_scip(conn, snapshot_id, import_id, o, path, file_digest)
-                        .unwrap_or(EdgeEndpoint::SyntaxDef {
+                    let caller =
+                        memo_owner(o, path, file_digest).unwrap_or(EdgeEndpoint::SyntaxDef {
                             path: path.to_string(),
                             byte_start: o.byte_start,
                             byte_end: o.byte_end,
@@ -3259,6 +3320,360 @@ pub(crate) mod tests {
         assert_eq!((stats.calls, stats.potential, stats.references), (1, 0, 1));
     }
 
+    struct OwnerLookupTestGuard;
+
+    impl Drop for OwnerLookupTestGuard {
+        fn drop(&mut self) {
+            OWNER_LOOKUP_TEST.with(|trace| *trace.borrow_mut() = None);
+        }
+    }
+
+    #[test]
+    fn opt10_distinct_files_and_imports_and_identity_changes_are_isolated() {
+        let _guard = OwnerLookupTestGuard;
+        let conn = mem_db();
+        let snap = mk_snap(&conn);
+        let src = b"def target():\n    pass\n\ndef caller():\n    target()\n    target()\n";
+        let text = std::str::from_utf8(src).unwrap();
+        let def_target = text.find("target").unwrap();
+        let def_caller = text.find("caller").unwrap();
+        let target = "scip-test test pkg 1 target().";
+        let caller = "scip-test test pkg 1 caller().";
+        for path in ["first.py", "second.py"] {
+            ingest_py(&conn, snap, path, src);
+        }
+        let imports = [mk_import(&conn, snap, "one"), mk_import(&conn, snap, "two")];
+        for imp in imports {
+            let mut facts = Vec::new();
+            for path in ["first.py", "second.py"] {
+                facts.push(source_fact(
+                    snap,
+                    imp,
+                    path,
+                    src,
+                    target,
+                    "target",
+                    1,
+                    (def_target, def_target + 6),
+                ));
+                facts.push(source_fact(
+                    snap,
+                    imp,
+                    path,
+                    src,
+                    caller,
+                    "caller",
+                    1,
+                    (def_caller, def_caller + 6),
+                ));
+                for (start, _) in text.match_indices("target()").skip(1) {
+                    facts.push(source_fact(
+                        snap,
+                        imp,
+                        path,
+                        src,
+                        target,
+                        "target",
+                        0,
+                        (start, start + 6),
+                    ));
+                }
+            }
+            store::insert_semantic_facts(&conn, &facts).unwrap();
+            OWNER_LOOKUP_TEST.with(|t| *t.borrow_mut() = Some((0, 0, false)));
+            upsert_semantic_edges(&conn, snap, imp).unwrap();
+            assert_eq!(
+                OWNER_LOOKUP_TEST.with(|t| t.borrow_mut().take().unwrap()),
+                (4, 2, false)
+            );
+            let n: i64 = conn.query_row("SELECT count(*) FROM code_edges WHERE edge_kind='CALLS' AND caller_import_id=?1", [imp], |r| r.get(0)).unwrap();
+            assert_eq!(n, 4);
+        }
+        crate::identity::record(&conn, "a", &BTreeMap::from([(caller.to_string(), 2)])).unwrap();
+        conn.execute("DELETE FROM code_edges", []).unwrap();
+        OWNER_LOOKUP_TEST.with(|t| *t.borrow_mut() = Some((0, 0, false)));
+        upsert_semantic_edges(&conn, snap, imports[0]).unwrap();
+        assert_eq!(
+            OWNER_LOOKUP_TEST.with(|t| t.borrow_mut().take().unwrap()),
+            (4, 2, false)
+        );
+        let n: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM code_edges WHERE edge_kind='CALLS' AND caller_kind='scip'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+    #[test]
+    fn opt10_new_snapshot_does_not_reuse_owner_mapping() {
+        let _guard = OwnerLookupTestGuard;
+        let conn = mem_db();
+        let src = b"def target():\n    pass\n\ndef caller():\n    target()\n    target()\n";
+        let text = std::str::from_utf8(src).unwrap();
+        let target = "scip-test test pkg 1 target().";
+        let caller = "scip-test test pkg 1 caller().";
+        for _ in 0..2 {
+            let snap = mk_snap(&conn);
+            ingest_py(&conn, snap, "memo.py", src);
+            let imp = mk_import(&conn, snap, "scip-import");
+            let dt = text.find("target").unwrap();
+            let dc = text.find("caller").unwrap();
+            let mut facts = vec![
+                source_fact(snap, imp, "memo.py", src, target, "target", 1, (dt, dt + 6)),
+                source_fact(snap, imp, "memo.py", src, caller, "caller", 1, (dc, dc + 6)),
+            ];
+            for (start, _) in text.match_indices("target()").skip(1) {
+                facts.push(source_fact(
+                    snap,
+                    imp,
+                    "memo.py",
+                    src,
+                    target,
+                    "target",
+                    0,
+                    (start, start + 6),
+                ));
+            }
+            store::insert_semantic_facts(&conn, &facts).unwrap();
+            OWNER_LOOKUP_TEST.with(|t| *t.borrow_mut() = Some((0, 0, false)));
+            upsert_semantic_edges(&conn, snap, imp).unwrap();
+            assert_eq!(
+                OWNER_LOOKUP_TEST.with(|t| t.borrow_mut().take().unwrap()),
+                (2, 1, false)
+            );
+            let count: i64 = conn.query_row("SELECT count(*) FROM code_edges WHERE snapshot_id=?1 AND caller_import_id=?2 AND edge_kind='CALLS'", [snap,imp], |r| r.get(0)).unwrap();
+            assert_eq!(count, 2);
+        }
+    }
+    #[test]
+    fn opt10_complete_lookup_key_separates_each_input() {
+        let conn = mem_db();
+        let snap = mk_snap(&conn);
+        let src = b"def caller():\n    pass\n";
+        ingest_py(&conn, snap, "memo.py", src);
+        let symbols = store::symbols_at(&conn, snap, "memo.py").unwrap();
+        let owner = symbols
+            .iter()
+            .find(|s| s.name.as_deref() == Some("caller"))
+            .unwrap();
+        let base = owner_key(owner, "memo.py", "digest");
+        let mut keys = BTreeSet::from([base.clone()]);
+        keys.insert(owner_key(owner, "other.py", "digest"));
+        keys.insert(owner_key(owner, "memo.py", "other-digest"));
+        let mut changed = owner.clone();
+        changed.file_id += 1;
+        keys.insert(owner_key(&changed, "memo.py", "digest"));
+        let mut changed = owner.clone();
+        changed.name = Some("other".into());
+        keys.insert(owner_key(&changed, "memo.py", "digest"));
+        let mut changed = owner.clone();
+        changed.name = None;
+        keys.insert(owner_key(&changed, "memo.py", "digest"));
+        let mut changed = owner.clone();
+        changed.name = Some(String::new());
+        keys.insert(owner_key(&changed, "memo.py", "digest"));
+        let mut changed = owner.clone();
+        changed.byte_start += 1;
+        keys.insert(owner_key(&changed, "memo.py", "digest"));
+        let mut changed = owner.clone();
+        changed.byte_end += 1;
+        keys.insert(owner_key(&changed, "memo.py", "digest"));
+        assert_eq!(keys.len(), 9);
+        assert_eq!(base, owner_key(owner, "memo.py", "digest"));
+    }
+    #[test]
+    fn opt10_direct_and_alias_share_owner_mapping() {
+        let _guard = OwnerLookupTestGuard;
+        let conn = mem_db();
+        let snap = mk_snap(&conn);
+        let src = b"fn target() {}\nfn caller() { target(); let f = target; f(); }\n";
+        let text = std::str::from_utf8(src).unwrap();
+        let path = "src/lib.rs";
+        ingest_source(&conn, snap, path, src, crate::syntax::Language::Rust);
+        let imp = mk_import(&conn, snap, "scip-import");
+        let target = "rust-analyzer cargo p 0.1.0 target().";
+        let caller = "rust-analyzer cargo p 0.1.0 caller().";
+        let target_spans: Vec<usize> = text.match_indices("target").map(|(n, _)| n).collect();
+        let caller_start = text.find("caller").unwrap();
+        let binding = text.find("f =").unwrap();
+        let local_use = text.find("f();").unwrap();
+        let facts = vec![
+            source_fact(
+                snap,
+                imp,
+                path,
+                src,
+                target,
+                "target",
+                1,
+                (target_spans[0], target_spans[0] + 6),
+            ),
+            source_fact(
+                snap,
+                imp,
+                path,
+                src,
+                caller,
+                "caller",
+                1,
+                (caller_start, caller_start + 6),
+            ),
+            source_fact(
+                snap,
+                imp,
+                path,
+                src,
+                target,
+                "target",
+                0,
+                (target_spans[1], target_spans[1] + 6),
+            ),
+            source_fact(
+                snap,
+                imp,
+                path,
+                src,
+                "local 0",
+                "f",
+                1,
+                (binding, binding + 1),
+            ),
+            source_fact(
+                snap,
+                imp,
+                path,
+                src,
+                target,
+                "target",
+                0,
+                (target_spans[2], target_spans[2] + 6),
+            ),
+            source_fact(
+                snap,
+                imp,
+                path,
+                src,
+                "local 0",
+                "f",
+                0,
+                (local_use, local_use + 1),
+            ),
+        ];
+        store::insert_semantic_facts(&conn, &facts).unwrap();
+        OWNER_LOOKUP_TEST.with(|t| *t.borrow_mut() = Some((0, 0, false)));
+        let stats = upsert_semantic_edges(&conn, snap, imp).unwrap();
+        assert_eq!(stats.calls, 2);
+        assert_eq!(
+            OWNER_LOOKUP_TEST.with(|t| t.borrow_mut().take().unwrap()),
+            (2, 1, false)
+        );
+        let calls: Vec<(String, String)> = conn.prepare("SELECT caller_kind,evidence FROM code_edges WHERE edge_kind='CALLS' ORDER BY caller_sbs")
+            .unwrap().query_map([], |r| Ok((r.get(0)?,r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|(kind, _)| kind == "scip"));
+        assert!(calls
+            .iter()
+            .any(|(_, evidence)| evidence.contains("\"alias\"")));
+    }
+    #[test]
+    fn opt10_memo_retries_errors_and_caches_positive_and_negative() {
+        let _guard = OwnerLookupTestGuard;
+        let conn = mem_db();
+        let snap = mk_snap(&conn);
+        let src =
+            b"def target():\n    pass\n\ndef caller():\n    target()\n    target()\n    target()\n";
+        ingest_py(&conn, snap, "memo.py", src);
+        let imp = mk_import(&conn, snap, "scip-import");
+        let target = "scip-test test pkg 1 target().";
+        let caller = "scip-test test pkg 1 caller().";
+        let text = std::str::from_utf8(src).unwrap();
+        let def_target = text.find("target").unwrap();
+        let def_caller = text.find("caller").unwrap();
+        let mut facts = vec![
+            source_fact(
+                snap,
+                imp,
+                "memo.py",
+                src,
+                target,
+                "target",
+                1,
+                (def_target, def_target + 6),
+            ),
+            source_fact(
+                snap,
+                imp,
+                "memo.py",
+                src,
+                caller,
+                "caller",
+                1,
+                (def_caller, def_caller + 6),
+            ),
+        ];
+        for (start, _) in text.match_indices("target()").skip(1) {
+            facts.push(source_fact(
+                snap,
+                imp,
+                "memo.py",
+                src,
+                target,
+                "target",
+                0,
+                (start, start + 6),
+            ));
+        }
+        store::insert_semantic_facts(&conn, &facts).unwrap();
+        OWNER_LOOKUP_TEST.with(|t| *t.borrow_mut() = Some((0, 0, true)));
+        upsert_semantic_edges(&conn, snap, imp).unwrap();
+        let first = OWNER_LOOKUP_TEST.with(|t| t.borrow_mut().take().unwrap());
+        assert_eq!(first, (3, 2, false));
+        let callers: Vec<String> = conn
+            .prepare(
+                "SELECT caller_kind FROM code_edges WHERE edge_kind='CALLS' ORDER BY caller_sbs",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(callers, ["syntax", "scip", "scip"]);
+        conn.execute("DELETE FROM semantic_facts WHERE symbol_uri=?1", [caller])
+            .unwrap();
+        conn.execute("DELETE FROM code_edges", []).unwrap();
+        OWNER_LOOKUP_TEST.with(|t| *t.borrow_mut() = Some((0, 0, false)));
+        upsert_semantic_edges(&conn, snap, imp).unwrap();
+        let second = OWNER_LOOKUP_TEST.with(|t| t.borrow_mut().take().unwrap());
+        assert_eq!(second, (3, 1, false));
+        let callers: Vec<String> = conn
+            .prepare(
+                "SELECT caller_kind FROM code_edges WHERE edge_kind='CALLS' ORDER BY caller_sbs",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(callers, ["syntax", "syntax", "syntax"]);
+        store::insert_semantic_facts(&conn, &[facts[1].clone()]).unwrap();
+        conn.execute("DELETE FROM code_edges", []).unwrap();
+        OWNER_LOOKUP_TEST.with(|t| *t.borrow_mut() = Some((0, 0, false)));
+        upsert_semantic_edges(&conn, snap, imp).unwrap();
+        assert_eq!(
+            OWNER_LOOKUP_TEST.with(|t| t.borrow_mut().take().unwrap()),
+            (3, 1, false)
+        );
+        let mapped: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM code_edges WHERE edge_kind='CALLS' AND caller_kind='scip'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(mapped, 3);
+    }
     #[test]
     fn edges_derive_scip_overlap_proves_calls_strictly() {
         let conn = mem_db();

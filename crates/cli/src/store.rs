@@ -5652,14 +5652,17 @@ pub(crate) mod tests {
                     .unwrap()
                     .collect::<Result<Vec<_>, _>>()
                     .unwrap();
-                assert!(
-                    plan.iter().any(|line| line.contains("idx_edges_in")
+                let exact = plan.iter().position(|line| {
+                    line.contains("idx_edges_in")
                         && line.contains("callee_kind=?")
-                        && line.contains("callee_import_id=?")),
-                    "{plan:?}"
-                );
-                assert!(plan.iter().any(|line| line.contains("idx_edges_in")
-                    && line.contains("callee_kind=?")), "{plan:?}");
+                        && line.contains("callee_import_id=?")
+                });
+                let candidate = plan.iter().enumerate().any(|(index, line)| {
+                    Some(index) != exact
+                        && line.contains("idx_edges_in")
+                        && line.contains("callee_kind=?")
+                });
+                assert!(exact.is_some() && candidate, "{plan:?}");
             } else if !syntax_aliases.is_empty() {
                 assert_eq!(
                     selection.sql_with_caller_split(false, true),
@@ -5701,18 +5704,23 @@ pub(crate) mod tests {
         let syntax = syntax_endpoint("target.py", 20);
         let global = scip_endpoint("global");
         let caller = syntax_endpoint("caller.py", 10);
-        for endpoint in [&local, &other_doc, &other_import, &syntax, &global] {
-            let edge = stored_edge(
+        for (index, endpoint) in [&local, &other_doc, &other_import, &syntax, &global]
+            .into_iter()
+            .enumerate()
+        {
+            let mut edge = stored_edge(
                 Some(caller.clone()),
                 Some(endpoint.clone()),
                 "CALLS",
                 "Exact",
                 None,
             );
+            edge.caller_path = format!("caller-{index}-snapshot-1.py");
             insert_edge(&conn, &edge).unwrap();
             insert_edge(&conn, &edge).unwrap();
             let mut other_snapshot = edge;
             other_snapshot.snapshot_id = 2;
+            other_snapshot.caller_path = format!("caller-{index}-snapshot-2.py");
             insert_edge(&conn, &other_snapshot).unwrap();
         }
         let mut unknown = stored_edge(Some(caller), None, "POTENTIAL_CALL", "Heuristic", None);
@@ -5721,7 +5729,10 @@ pub(crate) mod tests {
         insert_edge(&conn, &unknown).unwrap();
         let paths = vec!["caller.py".to_string()];
         let aliases = vec![("caller.py".to_string(), "alias".to_string())];
-        for endpoint in [&local, &other_doc, &other_import, &syntax, &global] {
+        for (index, endpoint) in [&local, &other_doc, &other_import, &syntax, &global]
+            .into_iter()
+            .enumerate()
+        {
             for snapshot_id in [1, 2, 3] {
                 let selection = super::EdgeSelection {
                     snapshot_id,
@@ -5742,6 +5753,17 @@ pub(crate) mod tests {
                     super::selected_edge_callers(&conn, &selection).unwrap(),
                     expected
                 );
+                let mut scoped = Vec::new();
+                if snapshot_id < 3 {
+                    scoped.push((
+                        format!("caller-{index}-snapshot-{snapshot_id}.py"),
+                        "CALLS".to_string(),
+                    ));
+                }
+                if snapshot_id == 1 {
+                    scoped.push(("caller.py".to_string(), "POTENTIAL_CALL".to_string()));
+                }
+                assert_eq!(expected, scoped);
             }
         }
     }

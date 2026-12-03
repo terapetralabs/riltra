@@ -8670,6 +8670,89 @@ fn mcp_grep_companions_match_cli_bytes() {
 }
 
 #[test]
+fn mcp_grep_test_file_has_semantic_caller_companion() {
+    let h = home("grep-semantic-caller");
+    let dir = home("grep-semantic-caller-repo");
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::write(
+        dir.join("tests/target.py"),
+        b"def tested():\n    return 2 # FIND_TESTED\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("app.py"),
+        b"from tests.target import tested\n\ndef client():\n    return tested()\n",
+    )
+    .unwrap();
+    indexed_repo(&h, &dir, "r");
+    let target = "scip-python python test 1 tests/target/tested().";
+    let client = "scip-python python test 1 app/client().";
+    let mut md = Vec::new();
+    str_field(
+        3,
+        &format!("file://{}", dir.to_string_lossy().replace('\\', "/")),
+        &mut md,
+    );
+    varint_field(4, 1, &mut md);
+    let mut payload = Vec::new();
+    len_field(1, &md, &mut payload);
+    len_field(
+        2,
+        &test_document(
+            "tests/target.py",
+            &[occurrence(target, 1, 0, 4, 10)],
+            &[(target, "tested")],
+        ),
+        &mut payload,
+    );
+    len_field(
+        2,
+        &test_document(
+            "app.py",
+            &[
+                occurrence(client, 1, 2, 4, 10),
+                occurrence(target, 0, 3, 11, 17),
+            ],
+            &[(client, "client")],
+        ),
+        &mut payload,
+    );
+    let scip = h.join("index.scip");
+    std::fs::write(&scip, payload).unwrap();
+    let (code, _, err) = run_cli(
+        &h,
+        &[
+            "semantic",
+            "import",
+            "--repo",
+            "r",
+            "--scip",
+            &scip.to_string_lossy(),
+        ],
+    );
+    assert_eq!(code, 0, "import: {err}");
+    let (code, cli, err) = run_cli(&h, &["grep", "--repo", "r", "--pattern", "FIND_TESTED"]);
+    assert_eq!(code, 0, "grep: {err}");
+    assert!(
+        cli.contains(r#""path":"app.py","why":"caller","basis":"CALLS","via":"tested""#),
+        "{cli}"
+    );
+    let mut s = ready(&h);
+    let result = call_tool(
+        &mut s,
+        2,
+        "riltra_code_grep",
+        &json!({"repo":"r","pattern":"FIND_TESTED"}),
+    );
+    assert!(!is_error(&result), "{result}");
+    assert_eq!(
+        result["content"][0]["text"].as_str().unwrap(),
+        cli.trim_end_matches('\n')
+    );
+    assert_eq!(s.finish().0, 0);
+}
+
+#[test]
 fn mcp_grep_companions_without_index_only_name_pairs() {
     let h = home("grep-mcp-companions-noindex");
     let dir = grep_repo_dir("grep-mcp-companions-noindex-repo");

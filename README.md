@@ -126,6 +126,8 @@ five files of the answer only (at most three per kind; test files excluded).
 
 #### Compact text answers (opt-in)
 
+This mode is available on master, beginning after the published `0.3.0` release.
+
 `riltra mcp --compact` answers a successful `riltra_code_grep` with one block of
 plain text and **no `structuredContent`**, so the client shows the model that
 text instead of the JSON document. Errors stay structured, every other tool and
@@ -218,13 +220,14 @@ parser.
 
 ## Known limitations
 
-Syntax-only graph results are candidates, not resolved relationships. A SCIP
-symbol that names more than one definition proves nothing: its calls stay
-candidates (`ambiguous:N`). An import made before this check existed proves
-nothing either (`identity-unchecked`) until you run `riltra index` and then
-`riltra semantic import` again. Other
-coverage limits and unsupported cases are listed in the [capabilities
-guide](docs/guide/capabilities.md#known-limitations).
+Syntax-only graph results are candidates, not resolved relationships. On
+unreleased master, a SCIP symbol that names more than one definition leaves
+its calls as candidates (`ambiguous:N`). When upgrading from published `0.3.0`
+to a build with this check, run `riltra index` and then `riltra semantic import`
+again. Until reimport, older imports are marked `identity-unchecked` and
+cannot supply semantic proof.
+See the [capabilities guide](docs/guide/capabilities.md#known-limitations) for
+other coverage limits and unsupported cases.
 
 ## Stability (pre-1.0)
 

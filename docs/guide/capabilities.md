@@ -933,8 +933,9 @@ and client configuration. For the core and provider security details, read the
 - Without semantic evidence, `callers` matches names within related files,
   `trace` cannot follow a resolved target, and impact remains
   `UNKNOWN`/partial when evidence does not establish coverage.
-- A SCIP symbol that names more than one definition proves nothing. An anchor
-  on one of those definitions is answered by syntax and lists candidates from
+- On unreleased master, a SCIP symbol that names more than one definition
+  proves nothing. This check was added after the published `0.3.0` release.
+  An anchor on one of those definitions is answered by syntax and lists candidates from
   that file and the files found to import it. Calls from other files are not
   listed even when they reach that definition, for example from Rust modules
   pulled in with `#[path]`. On a large repository with SCIP imports, `impact`
@@ -949,7 +950,7 @@ and client configuration. For the core and provider security details, read the
   parsing.
 - `search --occurrences` is an exact-name census, not proof that a symbol is
   bound or unused.
-- macOS CI covers the x64 runner pool; macOS ARM64 is not covered.
+- The required macOS CI matrix uses x64; a separate workflow covers macOS ARM64.
 - `riltra watch` polls the source; it does not use OS file events. An edit that
   keeps the same length and lands inside one mtime tick can be missed until the
   next change, a HEAD or branch change, or a manual `riltra index`. See
@@ -957,7 +958,7 @@ and client configuration. For the core and provider security details, read the
 
 ## Compatibility
 
-The published `0.1.x` CLI exit codes, JSON key order, and MCP tool names are
+The published `0.3.x` CLI exit codes, JSON key order, and MCP tool names are
 covered by the compatibility notes in the [README](../../README.md#stability-pre-10).
 The on-disk index schema is versioned; an unsupported schema is refused rather
 than silently read as current.

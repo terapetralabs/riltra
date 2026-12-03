@@ -24,9 +24,15 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
   are refused until `riltra index` runs again. After that, an import made by an older binary
   proves nothing: no `CALLS` and no `Exact` references come from it (`identity-unchecked`) until
   `riltra semantic import` runs again, which for a large repository can take minutes.
+- Code-index writers can add a SCIP source-verification index to schema-6 databases. This can
+  increase database and write-ahead log storage. Read-only MCP requests can use the existing
+  schema-6 layout without creating the index.
 
 ### Fixed
 
+- Search now reports an error when a matching candidate cannot be read instead
+  of silently omitting it. If the full-text query itself is unavailable, the
+  substring pass can still answer.
 - A Rust turbofish call (`row.get::<_, i64>(0)`, `parse::<u32>()`) was recorded under its type
   argument list, so `callers` of `get` or `parse` did not list it and a SCIP import could not
   prove it; a reference to a type inside the arguments could instead stand as the callee. The

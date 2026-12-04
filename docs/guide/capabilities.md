@@ -31,6 +31,12 @@ or network behavior. Neither provider is enabled by default. To see which
 guided producers and language-server settings are present, see [semantic
 provider setup](#semantic-provider-setup-read-only).
 
+On unreleased master, a stored SCIP `semantic query` uses one-based lines and
+UTF-8 byte columns in decoded source. It refuses a changed, missing, or
+unreadable anchor file; reindex and reimport SCIP as needed. Changes elsewhere
+can instead leave the anchor queryable while its verification reports `Stale`.
+The configured language-server query has its own position-unit contract.
+
 ## Search, relationships, and freshness
 
 The durable code index stores syntax facts and source digests. Symbol search

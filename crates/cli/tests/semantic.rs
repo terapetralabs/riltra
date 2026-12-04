@@ -301,6 +301,15 @@ fn symbol_info(symbol: &str, display: &str) -> Vec<u8> {
 }
 
 fn document(rel: &str, occs: &[Vec<u8>], symbols: &[Vec<u8>], utf16: bool) -> Vec<u8> {
+    document_with_encoding(rel, occs, symbols, if utf16 { 2 } else { 1 })
+}
+
+fn document_with_encoding(
+    rel: &str,
+    occs: &[Vec<u8>],
+    symbols: &[Vec<u8>],
+    encoding: u64,
+) -> Vec<u8> {
     let mut d = Vec::new();
     str_field(1, rel, &mut d);
     for o in occs {
@@ -309,7 +318,7 @@ fn document(rel: &str, occs: &[Vec<u8>], symbols: &[Vec<u8>], utf16: bool) -> Ve
     for s in symbols {
         len_field(3, s, &mut d);
     }
-    varint_field(6, if utf16 { 2 } else { 1 }, &mut d);
+    varint_field(6, encoding, &mut d);
     d
 }
 
@@ -332,6 +341,16 @@ fn index_bytes_with_tool(
     docs: &[Vec<u8>],
     externals: &[Vec<u8>],
 ) -> Vec<u8> {
+    index_bytes_with_text_encoding(root, tool, docs, externals, 1)
+}
+
+fn index_bytes_with_text_encoding(
+    root: &std::path::Path,
+    tool: &str,
+    docs: &[Vec<u8>],
+    externals: &[Vec<u8>],
+    encoding: u64,
+) -> Vec<u8> {
     let mut md = Vec::new();
     len_field(2, &tool_info(tool, "1.0"), &mut md);
     str_field(
@@ -339,7 +358,7 @@ fn index_bytes_with_tool(
         &format!("file://{}", root.to_string_lossy().replace('\\', "/")),
         &mut md,
     );
-    varint_field(4, 1, &mut md); // UTF8 text encoding
+    varint_field(4, encoding, &mut md);
     let mut out = Vec::new();
     len_field(1, &md, &mut out);
     for d in docs {
@@ -412,6 +431,229 @@ fn num(json: &str, key: &str) -> i64 {
 }
 
 const FOO: &str = "scip-test test test-pkg 1.0.0 src/a.ts/foo().";
+
+#[test]
+fn semantic_query_uses_byte_columns_for_utf16_occurrences() {
+    let h = home("utf16-coordinate");
+    let source = "/* éééééééééééé */ fn first() { } fn second_one() { }\n";
+    let dir = repo_with(&h, "sem", &[("src/a.rs", source)]);
+    let first = "scip-test test pkg 1.0.0 a/first().";
+    let second = "scip-test test pkg 1.0.0 a/second_one().";
+    let doc = document(
+        "src/a.rs",
+        &[
+            occurrence(first, 1, 0, 22, 27),
+            occurrence(second, 1, 0, 37, 47),
+        ],
+        &[
+            symbol_info(first, "first"),
+            symbol_info(second, "second_one"),
+        ],
+        true,
+    );
+    let scip = dir.join("index.scip");
+    std::fs::write(&scip, index_bytes(&dir, &[doc], &[])).unwrap();
+    do_index(&h);
+    do_import(&h, &scip.to_string_lossy());
+    let (code, out, err) = run(
+        &h,
+        &[
+            "semantic", "query", "--repo", "sem", "--path", "src/a.rs", "--line", "1", "--col",
+            "38",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains(first), "expected {first}, got {out}");
+    assert!(!out.contains(second), "unexpected identity: {out}");
+}
+
+#[test]
+fn semantic_query_unicode_encodings_boundaries_and_refs() {
+    let source = "/* é😀 */ fn first() {} first();\n";
+    let symbol = "scip-test test pkg 1.0.0 a/first().";
+    for (tag, units, text_encoding) in [("u16", 2, 1), ("u32", 3, 1), ("file16", 2, 2)] {
+        let h = home(tag);
+        let dir = repo_with(&h, "sem", &[("src/a.rs", source)]);
+        if text_encoding == 2 {
+            let bytes: Vec<u8> = [0xff, 0xfe]
+                .into_iter()
+                .chain(source.encode_utf16().flat_map(u16::to_le_bytes))
+                .collect();
+            std::fs::write(dir.join("src/a.rs"), bytes).unwrap();
+        }
+        let first = source.find("first").unwrap();
+        let second = source.rfind("first").unwrap();
+        let column = |offset: usize| -> i64 {
+            if units == 2 {
+                source[..offset].encode_utf16().count() as i64
+            } else {
+                source[..offset].chars().count() as i64
+            }
+        };
+        let doc = document_with_encoding(
+            "src/a.rs",
+            &[
+                occurrence(symbol, 1, 0, column(first), column(first) + 5),
+                occurrence(symbol, 0, 0, column(second), column(second) + 5),
+            ],
+            &[symbol_info(symbol, "first")],
+            units,
+        );
+        let scip = dir.join("index.scip");
+        std::fs::write(
+            &scip,
+            index_bytes_with_text_encoding(&dir, "scip-test-cli", &[doc], &[], text_encoding),
+        )
+        .unwrap();
+        do_index(&h);
+        do_import(&h, &scip.to_string_lossy());
+        if text_encoding == 2 {
+            let conn = rusqlite::Connection::open(h.join("index/sem.db")).unwrap();
+            let (unbound, digests): (i64, i64) = conn.query_row("SELECT count(*), count(DISTINCT file_digest) FROM semantic_facts WHERE rel_path='src/a.rs' AND file_id IS NULL", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert_eq!((unbound, digests), (2, 1));
+            let indexed: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM files WHERE path='src/a.rs'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(indexed, 0);
+        }
+        for (byte_col, refs, success) in [
+            (first + 1, false, true),
+            (first + 5, false, true),
+            (first + 6, false, false),
+            (second + 1, true, true),
+            (source.find('é').unwrap() + 2, false, false),
+        ] {
+            let col = byte_col.to_string();
+            let mut args = vec![
+                "semantic", "query", "--repo", "sem", "--path", "src/a.rs", "--line", "1", "--col",
+                &col,
+            ];
+            if refs {
+                args.push("--refs");
+            }
+            let (code, out, err) = run(&h, &args);
+            if success {
+                assert_eq!(code, 0, "{tag} col {col}: {err}");
+                let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+                let key = if refs { "references" } else { "definitions" };
+                assert_eq!(json[key][0]["symbol_uri"], symbol, "{tag}: {out}");
+            } else {
+                assert_ne!(code, 0, "{tag} col {col}: {out}");
+            }
+        }
+        if text_encoding == 2 {
+            let mut raw = std::fs::read(dir.join("src/a.rs")).unwrap();
+            raw.extend_from_slice(&[b' ', 0]);
+            std::fs::write(dir.join("src/a.rs"), raw).unwrap();
+            let col = (first + 1).to_string();
+            let (code, _, err) = run(
+                &h,
+                &[
+                    "semantic", "query", "--repo", "sem", "--path", "src/a.rs", "--line", "1",
+                    "--col", &col,
+                ],
+            );
+            assert_ne!(code, 0);
+            assert!(err.contains("anchor source changed"), "{err}");
+        }
+    }
+}
+
+#[test]
+fn semantic_query_refuses_changed_missing_and_unreadable_anchor() {
+    let h = home("anchor-source-refusal");
+    let (dir, scip) = ab_repo(&h);
+    do_index(&h);
+    do_import(&h, &scip);
+    let path = dir.join("src/a.ts");
+    let args = [
+        "semantic", "query", "--repo", "sem", "--path", "src/a.ts", "--line", "1", "--col", "17",
+    ];
+    std::fs::write(&path, "export function bar() {}\n").unwrap();
+    let (code, _, err) = run(&h, &args);
+    assert_ne!(code, 0);
+    assert!(err.contains("anchor source changed"), "{err}");
+    std::fs::remove_file(&path).unwrap();
+    let (code, _, err) = run(&h, &args);
+    assert_ne!(code, 0, "{err}");
+    std::fs::create_dir(&path).unwrap();
+    let (code, _, err) = run(&h, &args);
+    assert_ne!(code, 0, "{err}");
+}
+
+#[test]
+fn semantic_query_rejects_inconsistent_bindings_and_storage_errors() {
+    let h = home("anchor-binding");
+    let (dir, scip) = ab_repo(&h);
+    do_index(&h);
+    do_import(&h, &scip);
+    let args = [
+        "semantic", "query", "--repo", "sem", "--path", "src/a.ts", "--line", "1", "--col", "17",
+    ];
+    let conn = rusqlite::Connection::open(h.join("index/sem.db")).unwrap();
+    let id: i64 = conn
+        .query_row("SELECT id FROM files WHERE path='src/a.ts'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    conn.execute(
+        "UPDATE semantic_facts SET file_id=NULL WHERE rel_path='src/a.ts'",
+        [],
+    )
+    .unwrap();
+    let (code, _, err) = run(&h, &args);
+    assert_ne!(code, 0);
+    assert!(err.contains("inconsistent semantic file binding"), "{err}");
+    conn.execute(
+        "UPDATE semantic_facts SET file_id=?1 WHERE rel_path='src/a.ts'",
+        [id],
+    )
+    .unwrap();
+    conn.execute("UPDATE files SET digest='wrong' WHERE id=?1", [id])
+        .unwrap();
+    let (code, _, err) = run(&h, &args);
+    assert_ne!(code, 0);
+    assert!(err.contains("anchor source changed"), "{err}");
+    drop(conn);
+    let _ = dir;
+
+    let h = home("semantic-only-binding");
+    let (dir, scip) = null_repo(&h);
+    do_index(&h);
+    do_import(&h, &scip);
+    let (code, out, err) = null_query(&h);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("notes.other/thing"), "{out}");
+    let conn = rusqlite::Connection::open(h.join("index/sem.db")).unwrap();
+    conn.execute(
+        "UPDATE semantic_facts SET file_id=999999 WHERE rel_path='notes.other'",
+        [],
+    )
+    .unwrap();
+    let (code, _, err) = null_query(&h);
+    assert_ne!(code, 0);
+    assert!(err.contains("inconsistent semantic file binding"), "{err}");
+    conn.execute(
+        "UPDATE semantic_facts SET file_id=NULL, file_digest='wrong' WHERE rel_path='notes.other'",
+        [],
+    )
+    .unwrap();
+    let (code, _, err) = null_query(&h);
+    assert_ne!(code, 0);
+    assert!(err.contains("anchor source changed"), "{err}");
+    conn.execute("ALTER TABLE files RENAME TO unavailable_files", [])
+        .unwrap();
+    let (code, _, err) = null_query(&h);
+    assert_ne!(code, 0);
+    assert!(err.contains("files"), "{err}");
+    assert!(!err.contains("no semantic occurrence"), "{err}");
+    drop(conn);
+    let _ = dir;
+}
 
 fn ab_repo(home: &Path) -> (PathBuf, String) {
     ab_repo_with_tool(home, "scip-test-cli")
@@ -1225,9 +1467,9 @@ fn cli_null_fact_edit_before_reindex_reports_stale() {
         out.contains("\"verification\":\"Stale\""),
         "edited NULL file: {out}"
     );
-    let (code, out, _) = null_query(&h);
-    assert_eq!(code, 0);
-    assert!(out.contains("\"verification\":\"Stale\""), "{out}");
+    let (code, _, err) = null_query(&h);
+    assert_ne!(code, 0);
+    assert!(err.contains("anchor source changed"), "{err}");
 }
 
 #[test]

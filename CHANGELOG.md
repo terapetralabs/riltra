@@ -30,6 +30,11 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ### Fixed
 
+- Stored SCIP `semantic query` now interprets input columns as UTF-8 byte
+  columns in decoded source, regardless of the producer's occurrence encoding.
+  It refuses changed, missing, or unreadable anchor source rather than selecting
+  from mismatched stored positions. Unrelated repository changes can still make
+  an otherwise valid answer `Stale`.
 - Search now reports an error when a matching candidate cannot be read instead
   of silently omitting it. If the full-text query itself is unavailable, the
   substring pass can still answer.

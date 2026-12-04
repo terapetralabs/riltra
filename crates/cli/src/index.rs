@@ -1420,37 +1420,63 @@ pub fn semantic_query(
     let line0 = query.line1.saturating_sub(1);
     let col0 = query.col1.saturating_sub(1);
     let facts = store::semantic_facts_at(&tx, snapshot.id, &validated)?;
-    // Half-open [start, end): the end edge itself is outside the symbol.
-    let containing: Vec<&store::SemanticFact> = facts
-        .iter()
-        .filter(|fact| {
-            (fact.start_line, fact.start_col) <= (line0, col0)
-                && (line0, col0) < (fact.end_line, fact.end_col)
-        })
-        .collect();
     let source = crate::semantic::confined_read(&canon, &validated, crate::scan::MAX_FILE_BYTES)
-        .ok()
-        .filter(|raw| {
-            store::file_identity(&tx, snapshot.id, &validated)
-                .ok()
-                .flatten()
-                .is_some_and(|(_, digest)| digest == store::content_digest(raw))
-        });
+        .map_err(|e| format!("anchor source unavailable: {e}"))?;
+    let digest = store::content_digest(&source);
+    let indexed = store::file_identity(&tx, snapshot.id, &validated)?;
+    if indexed
+        .as_ref()
+        .is_some_and(|(_, indexed_digest)| *indexed_digest != digest)
+        || facts.iter().any(|fact| fact.file_digest != digest)
+    {
+        return Err("anchor source changed: reindex and reimport SCIP before querying".to_string());
+    }
+    if facts
+        .iter()
+        .any(|fact| fact.file_id != indexed.as_ref().map(|(id, _)| *id))
+    {
+        return Err("inconsistent semantic file binding: reindex and reimport SCIP".to_string());
+    }
+    let mut offsets = BTreeMap::new();
+    let mut encodings = BTreeMap::new();
+    let mut containing = Vec::new();
+    for fact in &facts {
+        let encoding = if let Some(encoding) = encodings.get(&fact.import_id) {
+            encoding
+        } else {
+            let (_, import) = store::semantic_import_by_id(&tx, fact.import_id)?
+                .ok_or_else(|| "semantic import vanished".to_string())?;
+            if import.snapshot_id != snapshot.id {
+                return Err("inconsistent semantic import snapshot".to_string());
+            }
+            encodings
+                .entry(fact.import_id)
+                .or_insert(import.text_encoding)
+        };
+        let offset = match offsets.get(encoding) {
+            Some(offset) => *offset,
+            None => {
+                let offset = crate::scip::query_byte_offset(&source, encoding, line0, col0)
+                    .map_err(|e| format!("invalid anchor position: {e}"))?;
+                offsets.insert(encoding.clone(), offset);
+                offset
+            }
+        };
+        if fact.byte_start <= offset && offset < fact.byte_end {
+            containing.push(fact);
+        }
+    }
     let defs = store::symbols_at(&tx, snapshot.id, &validated)?;
-    let position = source.as_ref().and_then(|source| {
-        Some(crate::anchor::Position {
+    let position = offsets
+        .get("UTF8")
+        .filter(|_| offsets.len() == 1)
+        .map(|offset| crate::anchor::Position {
             path: &validated,
-            source,
-            offset: byte_offset_of(source, line0, col0)?,
+            source: &source,
+            offset: *offset,
             defs: &defs,
-        })
-    });
-    let usable = facts.iter().filter(|f| {
-        source
-            .as_ref()
-            .is_some_and(|raw| store::content_digest(raw) == f.file_digest)
-    });
-    let found = crate::anchor::select(containing, usable, position.as_ref());
+        });
+    let found = crate::anchor::select(containing, facts.iter(), position.as_ref());
     let (uri, _) = one_identity(&found)?;
     let anchor = found[0];
     if let Some(why) =

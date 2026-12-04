@@ -24,6 +24,8 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
   are refused until `riltra index` runs again. After that, an import made by an older binary
   proves nothing: no `CALLS` and no `Exact` references come from it (`identity-unchecked`) until
   `riltra semantic import` runs again, which for a large repository can take minutes.
+  An upgrade from the published v0.3.0 binary to this master passed on a small Windows x64
+  fixture; this does not establish compatibility for every repository or complete graph coverage.
 - Code-index writers can add a SCIP source-verification index to schema-6 databases. This can
   increase database and write-ahead log storage. Read-only MCP requests can use the existing
   schema-6 layout without creating the index.
@@ -68,8 +70,10 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
   it can be bound again with the steps in the next entry.
 - A definition's identity is no longer taken from another item that only shares its name. When the
   producer recorded no occurrence on a definition's identifier, `docs scan`/`ingest` (in 0.3.0 as
-  well) took a local variable or nested item of the same name inside it. **Bindings already written
-  that way stay stored and are not migrated.** To check and re-bind one:
+  well) took a local variable or nested item of the same name inside it. **Legacy bindings stay
+  stored and are not automatically migrated or rebound.** Before recovery, keep a knowledge backup;
+  binding exports are tied to the canonical repository path and name. See
+  [code binding compatibility](docs/riltra-binding-compatibility.md). To check and re-bind one:
   1. `riltra knowledge export --repo <name>`. In the `code_binding` lines with `anchor_kind`
      `semantic`, compare `symbol_uri` with the definition at that position (bindings made by
      `docs ingest` have a `provenance` starting with `docs-ingest:`). Note `path`, `cursor_line`,
@@ -81,14 +85,17 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
      `{"author":"…","reason":"…"}` on standard input.
   4. `riltra knowledge bind --repo <name> --path <path> --line <line> --col <col> --input -` at
      the definition's current position, with this object on standard input (`N` is the exported
-     revision), then check the `symbol_uri` it returns:
+     revision), then inspect the returned binding identity, anchor kind and precision:
      `{"record_id":"…","record_revision":N,"relation":"…","author":"…","rationale":"…","provenance":"…"}`
 
-  Limits: `knowledge at` also finds a binding by its stored position, so a status of `linked`
-  does not show that the stored symbol is still the definition there. `bind` refuses the same
-  record revision and relation on the same span of unchanged source as `duplicate code binding`,
-  even after `unbind`. The steps were tested on a binding that held a module identity; they are
-  not tested for the same-name or ambiguous-symbol cases and may not restore those bindings.
+  Limits: `knowledge at` also finds a binding by its stored position, so `linked` alone does not
+  establish a correct semantic identity. Inspect each binding's symbol identity, anchor kind,
+  precision and retracted status. `bind` refuses the same record revision and relation on the
+  same span of unchanged source as `duplicate code binding`, even after `unbind`.
+  Recovery of a module-identity binding has historical evidence. In the Windows x64 upgrade
+  fixture, recovery also succeeded for a same-name local binding and an ambiguous-symbol binding:
+  both replacements used heuristic syntax-fallback anchors with null symbol URIs and different byte
+  spans from the originals. Recovery is not guaranteed for every legacy binding.
 - `semantic query` no longer answers from the first of several occurrences at one place. Two
   symbols there, or one symbol from two imports, are refused as the graph commands refuse them.
 

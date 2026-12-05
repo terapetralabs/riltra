@@ -65,7 +65,7 @@ languages, evidence labels, provider boundaries, and known limits.
 
 ## Quick start
 
-The [`0.3.0` release](https://github.com/terapetralabs/riltra/releases/tag/v0.3.0)
+Each [published release](https://github.com/terapetralabs/riltra/releases)
 provides native archives for Windows x64, Linux x64, and macOS Intel x64 with
 SHA-256 checksums. The default package does not include the optional
 semantic-knowledge feature. See [release/INSTALL.md](release/INSTALL.md) for install and
@@ -126,7 +126,7 @@ five files of the answer only (at most three per kind; test files excluded).
 
 #### Compact text answers (opt-in)
 
-This mode is available on master, beginning after the published `0.3.0` release.
+This mode was added in `0.4.0`; it is not in `0.3.0`.
 
 `riltra mcp --compact` answers a successful `riltra_code_grep` with one block of
 plain text and **no `structuredContent`**, so the client shows the model that
@@ -220,10 +220,10 @@ parser.
 
 ## Known limitations
 
-Syntax-only graph results are candidates, not resolved relationships. On
-unreleased master, a SCIP symbol that names more than one definition leaves
-its calls as candidates (`ambiguous:N`). When upgrading from published `0.3.0`
-to a build with this check, run `riltra index` and then `riltra semantic import`
+Syntax-only graph results are candidates, not resolved relationships. Since
+`0.4.0`, a SCIP symbol that names more than one definition leaves
+its calls as candidates (`ambiguous:N`). When upgrading from `0.3.0` or earlier,
+run `riltra index` and then `riltra semantic import`
 again. Until reimport, older imports are marked `identity-unchecked` and
 cannot supply semantic proof.
 See the [capabilities guide](docs/guide/capabilities.md#known-limitations) for
@@ -231,25 +231,25 @@ other coverage limits and unsupported cases.
 
 ## Stability (pre-1.0)
 
-Within `0.3.x`, CLI exit codes (`0` success, `2` usage error, `3` repository or
+Within `0.4.x`, CLI exit codes (`0` success, `2` usage error, `3` repository or
 data error), JSON key order, and MCP tool names are stable. New JSON keys are
 opt-in or appended; changes to existing keys are released in a minor version
 and described in the release notes. The on-disk index schema is versioned: an
 older schema is reported as stale or `schema_outdated` and rebuilt with
 `riltra index`, never silently reused. Since `0.3.0`, `riltra mcp` lists nine
 core tools by default and `riltra mcp --all-tools` lists all of them; no
-existing tool was renamed or removed. These are compatibility commitments for the `0.3.x` line
+existing tool was renamed or removed. These are compatibility commitments for the `0.4.x` line
 only. They are not API guarantees for a 1.0 release, and this
 release makes no claim about measured results on real projects.
 
-Platform support for the `0.3.0` archives is Windows x64, Linux x64, and macOS
-Intel x64. The optional semantic-knowledge feature is not part of the default
+Official release archives cover Windows x64, Linux x64, and macOS Intel x64.
+macOS ARM64 is not an official distribution target. The optional semantic-knowledge feature is not part of the default
 package.
 
 ## Project status
 
-Riltra is pre-1.0 software. `0.3.0` is a release, not a pre-release. `0.1.0`
-was published as a pre-release. Check the [release notes](https://github.com/terapetralabs/riltra/releases)
+Riltra is pre-1.0 software. Releases from `0.2.0` on are normal releases, not
+pre-releases; `0.1.0` was published as a pre-release. Check the [release notes](https://github.com/terapetralabs/riltra/releases)
 for the published versions and their limits.
 
 ## Documentation

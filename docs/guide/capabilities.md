@@ -31,7 +31,7 @@ or network behavior. Neither provider is enabled by default. To see which
 guided producers and language-server settings are present, see [semantic
 provider setup](#semantic-provider-setup-read-only).
 
-On unreleased master, a stored SCIP `semantic query` uses one-based lines and
+Since `0.4.0`, a stored SCIP `semantic query` uses one-based lines and
 UTF-8 byte columns in decoded source. It refuses a changed, missing, or
 unreadable anchor file; reindex and reimport SCIP as needed. Changes elsewhere
 can instead leave the anchor queryable while its verification reports `Stale`.
@@ -103,7 +103,7 @@ itself, so that definition was skipped. No caller lookup is attempted without an
 index, for a stale file, for a hit outside any definition, or beyond the first
 five files; those add no reason. A storage failure is an error, not a gap.
 
-Test files are not companions in 0.3.0.
+Test files are not companions.
 
 `query --repo <name> --text <text> [--limit <n>]` (MCP `riltra_code_query`) is
 lexical concept search: it ranks indexed definitions for a free text by the
@@ -939,8 +939,8 @@ and client configuration. For the core and provider security details, read the
 - Without semantic evidence, `callers` matches names within related files,
   `trace` cannot follow a resolved target, and impact remains
   `UNKNOWN`/partial when evidence does not establish coverage.
-- On unreleased master, a SCIP symbol that names more than one definition
-  proves nothing. This check was added after the published `0.3.0` release.
+- Since `0.4.0`, a SCIP symbol that names more than one definition
+  proves nothing. This check was added after `0.3.0`.
   An anchor on one of those definitions is answered by syntax and lists candidates from
   that file and the files found to import it. Calls from other files are not
   listed even when they reach that definition, for example from Rust modules
@@ -964,7 +964,7 @@ and client configuration. For the core and provider security details, read the
 
 ## Compatibility
 
-The published `0.3.x` CLI exit codes, JSON key order, and MCP tool names are
+The `0.4.x` CLI exit codes, JSON key order, and MCP tool names are
 covered by the compatibility notes in the [README](../../README.md#stability-pre-10).
 The on-disk index schema is versioned; an unsupported schema is refused rather
 than silently read as current.

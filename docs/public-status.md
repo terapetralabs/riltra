@@ -1,6 +1,7 @@
 # Public project status
 
-Riltra `0.3.0` is a published pre-1.0 release, local-first CLI and MCP server.
+Riltra is a pre-1.0, local-first CLI and MCP server. The latest published
+release is listed on the [releases page](https://github.com/terapetralabs/riltra/releases).
 The [README](../README.md) covers installation and agent setup. The
 [capabilities guide](guide/capabilities.md) lists supported languages, evidence
 labels, provider boundaries, and known limitations. Archive installation and

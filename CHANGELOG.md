@@ -1,8 +1,10 @@
 # Changelog
 
-All notable changes to Riltra are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, the [stability notes](README.md#stability-pre-10) say what stays fixed within `0.3.x`.
+All notable changes to Riltra are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, the [stability notes](README.md#stability-pre-10) say what stays fixed within `0.4.x`.
 
 ## [Unreleased]
+
+## [0.4.0] - 2026-12-05
 
 ### Added
 
@@ -24,11 +26,20 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
   are refused until `riltra index` runs again. After that, an import made by an older binary
   proves nothing: no `CALLS` and no `Exact` references come from it (`identity-unchecked`) until
   `riltra semantic import` runs again, which for a large repository can take minutes.
-  An upgrade from the published v0.3.0 binary to this master passed on a small Windows x64
-  fixture; this does not establish compatibility for every repository or complete graph coverage.
+  An upgrade from the published v0.3.0 binary to the master that preceded the 0.4.0 version
+  change passed on a small Windows x64 fixture. The released 0.4.0 binary was not part of that
+  test, and it does not establish compatibility for every repository or complete graph coverage.
+- The parser version changed from 14 to 15, so the first `riltra index` after upgrading rebuilds
+  in full. The code-index schema stays 6.
 - Code-index writers can add a SCIP source-verification index to schema-6 databases. This can
   increase database and write-ahead log storage. Read-only MCP requests can use the existing
   schema-6 layout without creating the index.
+- Internal optimizations, with no intended change to documented behavior and no performance
+  claim: snapshot edge queries and resolved syntax edge deletion, SCIP import (terminal
+  resolution, external classification, outbound alias selection), SCIP source verification,
+  memoized caller identities for semantic queries, provider coverage path collection, map
+  attribution, and caller-companion selection for `grep`. Output is not claimed to be identical
+  to 0.3.0; the changes listed under Changed and Fixed are the intended differences.
 
 ### Fixed
 

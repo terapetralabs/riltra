@@ -1,8 +1,8 @@
 # Release candidate packaging
 
 How a Riltra release candidate is built, checked and verified. Nothing here
-publishes a release, creates a tag or signs anything: publishing a release, such
-as the `v0.3.0` release (earlier, `v0.2.1`, `v0.2.0` and the `v0.1.0` pre-release), is a separate maintainer action.
+publishes a release, creates a tag or signs anything: publishing a release
+(for example `v0.3.0`, `v0.2.1`, `v0.2.0` and the `v0.1.0` pre-release), is a separate maintainer action.
 
 ## What the workflow does
 

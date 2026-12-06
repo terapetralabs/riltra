@@ -7,5 +7,17 @@ version = "0.4.0"
 edition = "2021"
 license = "Apache-2.0"
 
+# Dev builds (and test builds, which inherit dev) keep line tables (readable
+# backtraces) but drop full debug info, and dependencies carry none: this keeps
+# target/ small. Incremental caches are a large part of target/, so they are
+# switched off on purpose; the cost is a slower rebuild after each edit.
+# Release is unchanged.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 panic = "abort"

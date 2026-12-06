@@ -3225,6 +3225,8 @@ fn port_import_rejections_are_classified_and_atomic() {
         ),
     );
     let (code, _, err) = import(&h, "krepo", &long);
+    // Best-effort cleanup before the asserts, so a failing assert leaves nothing behind.
+    let _ = std::fs::remove_file(&long);
     assert_eq!(code, 2, "long line: {err}");
     assert!(err.contains("line"), "long line: {err}");
     let huge = h.join("huge.jsonl");
@@ -3232,6 +3234,9 @@ fn port_import_rejections_are_classified_and_atomic() {
     fh.set_len(256 * 1024 * 1024 + 1).unwrap();
     drop(fh);
     let (code, _, err) = import(&h, "krepo", &huge);
+    // Best-effort cleanup before the asserts: a failing assert must not leave
+    // 256 MiB in the temp dir, and an OS-level delete failure is not a test failure.
+    let _ = std::fs::remove_file(&huge);
     assert_eq!(code, 2, "huge file: {err}");
     assert!(err.contains("too large"), "huge file: {err}");
 

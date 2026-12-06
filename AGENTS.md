@@ -46,12 +46,12 @@ On a fresh checkout, run `cargo fetch --locked` before `cargo test`: the depende
 
 Rust build output and test leftovers are the main disk cost of working here. Keep them small:
 
-- Use one shared target directory for all checkouts and worktrees: set the user-level `CARGO_TARGET_DIR` to a path outside the repository. Scripts that must write build output to a fixed place (such as a dogfood or release build) set `CARGO_TARGET_DIR` themselves.
+- Use one shared target directory for all checkouts and worktrees: set the user-level `CARGO_TARGET_DIR` to a path outside the repository. Scripts that must write build output to a fixed place (such as a dogfood build) set `CARGO_TARGET_DIR` themselves; `release/package.sh` looks for the binary under `CARGO_TARGET_DIR` when it is set.
 - Do not create a git worktree or copy of the repository per experiment variant; reuse at most two.
 - Dev and test profiles in the root `Cargo.toml` limit debug info; do not raise it without a reason. `[profile.release]` stays as is.
 - Tests must remove large files they create (for example the 256 MiB file in `tests/knowledge.rs`) before they end.
 - Point `RILTRA_HOME` at a scratch directory for manual runs, and delete its `index/` databases when the experiment ends. Keep only reports, manifests and scripts as evidence; index databases are rebuildable with `riltra index`.
-- Clean `%TEMP%\riltra-*` and old `target/` output periodically (`cargo clean` for a single checkout).
+- Clean `%TEMP%\riltra-*` and old `target/` output periodically (with a shared target directory `cargo clean` removes the artifacts of every checkout that uses it).
 
 ## Coding Style & Testing
 

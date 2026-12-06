@@ -7,7 +7,8 @@
 #
 # Usage: release/package.sh <platform> <zip|tar.gz> [binary]
 #   platform  part of the file name, e.g. windows-x64, linux-x64, macos-x64
-#   binary    defaults to target/release/riltra (or riltra.exe)
+#   binary    defaults to release/riltra (or riltra.exe) under $CARGO_TARGET_DIR,
+#             else under target/
 #
 # Output in dist/: riltra-<version>-<platform>.<ext> and its .sha256. The
 # archive holds one directory with the binary, LICENSE, NOTICE,
@@ -19,7 +20,7 @@ platform="${1:?usage: release/package.sh <platform> <zip|tar.gz> [binary]}"
 ext="${2:?usage: release/package.sh <platform> <zip|tar.gz> [binary]}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 
-bin="${3:-$root/target/release/riltra}"
+bin="${3:-${CARGO_TARGET_DIR:-$root/target}/release/riltra}"
 [ -x "$bin" ] || bin="$bin.exe"
 [ -x "$bin" ] || { echo "package: no release binary (run cargo build --release --locked)" >&2; exit 2; }
 

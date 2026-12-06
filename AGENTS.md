@@ -42,6 +42,17 @@ CI checks Windows, Linux, and macOS. Set `RILTRA_HOME` to a scratch directory wh
 
 On a fresh checkout, run `cargo fetch --locked` before `cargo test`: the dependency-audit integration tests invoke nested `cargo tree --offline` commands and need the locked registry sources cached, including platform-specific packages. This fetch is build/test tooling only; Riltra's core runtime remains offline. Repeat the fetch before running those tests with Cargo offline mode if the cache is incomplete.
 
+## Build & Storage Hygiene
+
+Rust build output and test leftovers are the main disk cost of working here. Keep them small:
+
+- Use one shared target directory for all checkouts and worktrees: set the user-level `CARGO_TARGET_DIR` to a path outside the repository. Scripts that must write build output to a fixed place (such as a dogfood or release build) set `CARGO_TARGET_DIR` themselves.
+- Do not create a git worktree or copy of the repository per experiment variant; reuse at most two.
+- Dev and test profiles in the root `Cargo.toml` limit debug info; do not raise it without a reason. `[profile.release]` stays as is.
+- Tests must remove large files they create (for example the 256 MiB file in `tests/knowledge.rs`) before they end.
+- Point `RILTRA_HOME` at a scratch directory for manual runs, and delete its `index/` databases when the experiment ends. Keep only reports, manifests and scripts as evidence; index databases are rebuildable with `riltra index`.
+- Clean `%TEMP%\riltra-*` and old `target/` output periodically (`cargo clean` for a single checkout).
+
 ## Coding Style & Testing
 
 Follow Rust 2021 conventions and rustfmt: four-space indentation, `snake_case` functions and modules, and `CamelCase` types. Add `// SPDX-License-Identifier: Apache-2.0` to new source files. Keep unit tests inline and integration tests in the relevant `crates/cli/tests/*.rs` target; use descriptive test names. Tests use Rust's built-in test framework and isolated temporary homes. Update fixtures and goldens deliberately, reviewing byte-exact output changes. No numeric coverage threshold is specified.

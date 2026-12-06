@@ -7,5 +7,18 @@ version = "0.4.0"
 edition = "2021"
 license = "Apache-2.0"
 
+# Dev and test builds keep line tables (readable backtraces) but drop full
+# debug info, and dependencies carry none: this keeps target/ small.
+# Release is unchanged.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.test]
+debug = "line-tables-only"
+
 [profile.release]
 panic = "abort"

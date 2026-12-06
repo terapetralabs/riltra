@@ -3234,6 +3234,8 @@ fn port_import_rejections_are_classified_and_atomic() {
     let (code, _, err) = import(&h, "krepo", &huge);
     assert_eq!(code, 2, "huge file: {err}");
     assert!(err.contains("too large"), "huge file: {err}");
+    // Do not leave the 256 MiB file behind in the temp dir.
+    std::fs::remove_file(&huge).unwrap();
 
     // Nothing above changed the store: same bytes, same generation, same head
     // revision content.

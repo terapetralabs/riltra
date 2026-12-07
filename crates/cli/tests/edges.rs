@@ -1397,6 +1397,50 @@ fn cli_callees_finds_scip_callees() {
 }
 
 #[test]
+fn cli_java_receiver_calls_use_the_terminal_name_as_candidates() {
+    let h = home("java-receiver-candidates");
+    repo_with(
+        &h,
+        "sem",
+        &[("SameName.java", "class A {\n    int run() { return 1; }\n}\nclass B {\n    int run() { return 2; }\n}\nclass Use {\n    int useA(A a) { return a.run(); }\n    int useB(B b) { return b.run(); }\n    int other(A a) { return a.skip(); }\n}\n")],
+    );
+    do_index(&h);
+    for command in ["callers", "impact"] {
+        let (code, out, err) = run(
+            &h,
+            &[
+                command,
+                "--repo",
+                "sem",
+                "--path",
+                "SameName.java",
+                "--line",
+                "2",
+                "--col",
+                "9",
+            ],
+        );
+        assert_eq!(code, 0, "{err}");
+        let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let edges: Vec<&serde_json::Value> = if command == "impact" {
+            doc["paths"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| &p["edges"][0])
+                .collect()
+        } else {
+            doc["edges"].as_array().unwrap().iter().collect()
+        };
+        assert_eq!(edges.len(), 2, "{out}");
+        for edge in edges {
+            assert_eq!(edge["kind"], "POTENTIAL_CALL", "{out}");
+            assert_eq!(edge["callee_name"], "run", "{out}");
+            assert_eq!(edge["candidates"], 2, "{out}");
+        }
+    }
+}
+#[test]
 fn cli_java_calls_have_owners_in_methods_and_constructors() {
     let h = home("java-owner");
     repo_with(

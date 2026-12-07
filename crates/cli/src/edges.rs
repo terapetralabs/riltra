@@ -139,9 +139,9 @@ fn call_owner<'a>(
 }
 
 /// Called name of a call: the part of the callee text that the stored
-/// terminal span covers, empty when the call has no terminal. Reading the
-/// stored span keeps graph names in step with the syntax facts instead of
-/// splitting the text a second time.
+/// terminal span covers, empty when the call has no terminal. Java call text
+/// can include a receiver before the callee span, so align the span to the
+/// end of the stored text before reading it.
 fn terminal_text(call: &store::CallRow) -> &str {
     let (Some(name), Some(callee), Some(terminal)) = (
         call.name.as_deref(),
@@ -156,7 +156,16 @@ fn terminal_text(call: &store::CallRow) -> &str {
     ) else {
         return "";
     };
-    name.get(start..end).unwrap_or("")
+    let Some(prefix) = callee
+        .byte_end
+        .checked_sub(callee.byte_start)
+        .and_then(|len| name.len().checked_sub(len))
+    else {
+        return "";
+    };
+    name.get(prefix..)
+        .and_then(|text| text.get(start..end))
+        .unwrap_or("")
 }
 
 fn terminal_targets<'a>(

@@ -163,7 +163,7 @@ CLI behaviour:
 - `--max-builds <n>` (1 or more) stops after `n` successful builds and exits `0`. Failed builds do not count.
 - `--max-wait-ms <n>` (`1000` to `600000`) caps how long continuous changes can delay a build. When it is not given, the cap is the larger of `10000` and the debounce. A value below `--debounce-ms` is a usage error (exit `2`).
 - A repository that was never indexed, or whose index is stale, is built right after start.
-- Each event is one single-line JSON object on stdout: `started`, `built`, `failed`, `busy` or `stopped`. A `busy` event means the writer lock was held; the change stays pending and is retried after another debounce period. Diagnostics go to stderr.
+- Each event is one single-line JSON object on stdout: `started`, `built`, `failed`, `busy` or `stopped`. A `busy` event marks the first attempt in a retry series whose writer lock was held; the change stays pending and is retried after another debounce period, and `busy` is reported again only after a later build has finished with `built` or `failed`. The watcher reports an episode only when it makes a build attempt. Diagnostics go to stderr.
 - Exit codes: `0` when `--max-builds` is reached, `2` for usage errors, `3` for a repository, data or storage error. If an event cannot be written (for example, stdout is closed), watch exits `3`.
 
 ## Selected-anchor packets

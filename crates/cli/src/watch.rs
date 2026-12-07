@@ -268,6 +268,8 @@ pub fn run(
     let mut first_pending = pending.then_some(start);
     let mut failures: u32 = 0;
     let mut builds: u64 = 0;
+    // #85: one busy event per retry series; a finished build (built or failed) ends it.
+    let mut busy_announced = false;
     loop {
         if deps.should_stop() || opts.max_builds == Some(builds) {
             return Ok(());
@@ -304,10 +306,14 @@ pub fn run(
                 builds += 1;
                 failures = 0;
                 pending = false;
+                busy_announced = false;
             }
             // C9: a busy retry waits a full debounce again; it never retries on every poll.
             Err(e) if e.starts_with("index-busy:") => {
-                emit(&Event::Busy);
+                if !busy_announced {
+                    emit(&Event::Busy);
+                    busy_announced = true;
+                }
                 quiet_since = deps.now_ms();
             }
             // C5: a failed build waits for a new change before the next attempt.
@@ -315,6 +321,7 @@ pub fn run(
                 emit(&Event::Failed { reason });
                 failures += 1;
                 pending = false;
+                busy_announced = false;
             }
         }
         // A change that landed during the build differs from `before`, so the next poll sets pending.
@@ -931,8 +938,48 @@ mod loop_tests {
         };
         let (result, names) = drive(&opts, &mut fake);
         assert!(result.is_ok());
-        assert_eq!(names, vec!["started", "busy", "busy", "busy", "built"]);
+        // #85: one busy per observed retry series, not one per attempt.
+        assert_eq!(names, vec!["started", "busy", "built"]);
         assert_eq!(fake.builds, vec![500, 1000, 1500, 2000]);
+    }
+
+    #[test]
+    fn busy_is_reported_again_after_a_built_episode() {
+        // Two busy attempts per series, then a build succeeds; a later source change
+        // starts a new series that reports busy again.
+        let mut fake =
+            Fake::new("stale", "C").script(&["A", "A", "A", "B", "B", "C", "C", "C", "C"]);
+        fake.build_results = VecDeque::from(vec![
+            Err(busy()),
+            Err(busy()),
+            Ok(summary()),
+            Err(busy()),
+            Err(busy()),
+            Ok(summary()),
+        ]);
+        let (result, names) = drive(&Options::default(), &mut fake);
+        assert!(result.is_ok());
+        assert_eq!(names, vec!["started", "busy", "built", "busy", "built"]);
+        assert_eq!(fake.builds, vec![1000, 2000, 4000, 6000, 7000, 8000]);
+    }
+
+    #[test]
+    fn busy_is_reported_again_after_a_failed_build() {
+        // A busy series is ended by a non-busy failure; the next source change starts a
+        // new series that reports busy again.
+        let mut fake = Fake::new("stale", "B").script(&["A", "A", "A", "A", "B", "B", "B", "B"]);
+        fake.build_results = VecDeque::from(vec![
+            Err(busy()),
+            Err(busy()),
+            Err("boom".to_string()),
+            Err(busy()),
+            Err(busy()),
+            Ok(summary()),
+        ]);
+        let (result, names) = drive(&Options::default(), &mut fake);
+        assert!(result.is_ok());
+        assert_eq!(names, vec!["started", "busy", "failed", "busy", "built"]);
+        assert_eq!(fake.builds, vec![1000, 2000, 3000, 7000, 9000, 11000]);
     }
 
     #[test]

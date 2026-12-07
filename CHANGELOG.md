@@ -4,6 +4,11 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- MCP graph and context queries now classify ambiguous anchor errors as
+  `invalid_input` rather than `store_error`, restoring the existing error contract.
+
 ## [0.4.0] - 2026-12-05
 
 ### Added

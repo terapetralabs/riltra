@@ -2263,6 +2263,84 @@ fn test_document(path: &str, occurrences: &[Vec<u8>], symbols: &[(&str, &str)]) 
     doc
 }
 
+#[test]
+fn invalid_scip_ranges_do_not_prove_graph_calls() {
+    let h = home("fh3-invalid-range-graph");
+    let source = "def f0():\n    f1()\n    f2()\n\ndef f1():\n    pass\n\ndef f2():\n    pass\n";
+    let dir = repo_with(&h, "sem", &[("graph.py", source)]);
+    do_index(&h);
+    let f0 = "scip-test test test-pkg 1.0.0 graph.py/f0().";
+    let f1 = "scip-test test test-pkg 1.0.0 graph.py/f1().";
+    let f2 = "scip-test test test-pkg 1.0.0 graph.py/f2().";
+    let doc = test_document(
+        "graph.py",
+        &[
+            occurrence(f0, 1, 0, 4, 6),
+            occurrence(f1, 1, 4, 4, 6),
+            occurrence(f2, 1, 7, 4, 6),
+            occurrence(f1, 0, 1, 4, 6),
+            occurrence(f2, 0, 2, 6, 4),
+        ],
+        &[(f0, "f0"), (f1, "f1"), (f2, "f2")],
+    );
+    import_documents(&h, &dir, "fh3-ranges", &[doc]);
+    let db = rusqlite::Connection::open(h.join("index/sem.db")).unwrap();
+    let rejected: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM semantic_facts WHERE symbol_uri = ?1 AND (roles & 1) = 0",
+            [f2],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rejected, 0, "invalid reference must not be stored");
+    drop(db);
+    let query = |command: &str, line: &str| {
+        let (code, out, err) = run(
+            &h,
+            &[
+                command, "--repo", "sem", "--path", "graph.py", "--line", line, "--col", "6",
+            ],
+        );
+        assert_eq!(code, 0, "{out} {err}");
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()
+    };
+    let callers = query("callers", "5");
+    assert_eq!(callers["anchor"]["endpoint"]["symbol_uri"], f1);
+    assert!(
+        callers["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "CALLS" && e["precision"] == "Exact"),
+        "{callers}"
+    );
+    let callees = query("callees", "1");
+    let edges = callees["edges"].as_array().unwrap();
+    assert!(
+        edges
+            .iter()
+            .any(|e| e["kind"] == "CALLS" && e["callee"]["symbol_uri"] == f1),
+        "{callees}"
+    );
+    assert!(
+        edges.iter().any(|e| e["kind"] == "POTENTIAL_CALL"
+            && e["callee_name"] == "f2"
+            && e["evidence"]["terminal_span"] == serde_json::json!([23, 25])),
+        "{callees}"
+    );
+    assert!(
+        !edges.iter().any(|e| e["kind"] == "CALLS"
+            && e["evidence"]["terminal_span"] == serde_json::json!([23, 25])),
+        "{callees}"
+    );
+    let impact = query("impact", "8");
+    assert_unknown_impact(&impact);
+    assert!(
+        !impact.to_string().contains("\"kind\":\"CALLS\""),
+        "{impact}"
+    );
+}
+
 fn import_documents(h: &Path, dir: &Path, tool_name: &str, docs: &[Vec<u8>]) {
     import_documents_encoded(h, dir, tool_name, docs, 1);
 }

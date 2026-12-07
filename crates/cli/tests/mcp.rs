@@ -3284,6 +3284,79 @@ fn graph_doc(s: &mut Session, id: i64, tool: &str, args: &Value) -> Value {
     doc(&res)
 }
 
+#[test]
+fn same_import_ambiguous_identity_is_refused_by_mcp_graph() {
+    let h = home("fh3-ambiguous");
+    let r = home("fh3-ambiguous-repo");
+    std::fs::write(r.join("graph.py"), "def target():\n    pass\n").unwrap();
+    indexed_repo(&h, &r, "g");
+    let a = "scip-test test test-pkg 1.0.0 graph.py/target().";
+    let b = "scip-test test test-pkg 1.0.0 graph.py/other().";
+    let mut tool = Vec::new();
+    str_field(1, "fh3", &mut tool);
+    let mut md = Vec::new();
+    len_field(2, &tool, &mut md);
+    str_field(
+        3,
+        &format!("file://{}", r.to_string_lossy().replace('\\', "/")),
+        &mut md,
+    );
+    varint_field(4, 1, &mut md);
+    let mut payload = Vec::new();
+    len_field(1, &md, &mut payload);
+    len_field(
+        2,
+        &test_document(
+            "graph.py",
+            &[occurrence(a, 1, 0, 4, 10), occurrence(b, 1, 0, 4, 10)],
+            &[(a, "target"), (b, "target")],
+        ),
+        &mut payload,
+    );
+    let scip = h.join("ambiguous.scip");
+    std::fs::write(&scip, payload).unwrap();
+    let (code, _, err) = run_cli(
+        &h,
+        &[
+            "semantic",
+            "import",
+            "--repo",
+            "g",
+            "--scip",
+            &scip.to_string_lossy(),
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let db = h.join("index/g.db");
+    let before = std::fs::read(&db).unwrap();
+    let (code, _, err) = run_cli(
+        &h,
+        &[
+            "callers", "--repo", "g", "--path", "graph.py", "--line", "1", "--col", "6",
+        ],
+    );
+    assert_ne!(code, 0);
+    assert!(err.contains("ambiguous anchor identities"), "{err}");
+    let mut s = ready(&h);
+    let result = call_tool(
+        &mut s,
+        2,
+        "riltra_code_callers",
+        &json!({"repo":"g", "path":"graph.py", "line":1, "col":6}),
+    );
+    assert!(is_error(&result), "{result}");
+    let error = doc(&result);
+    assert_eq!(error["kind"], "invalid_input", "{error}");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("ambiguous anchor identities"),
+        "{error}"
+    );
+    assert!(err.contains(message), "CLI: {err}; MCP: {error}");
+    assert_eq!(s.finish().0, 0);
+    assert_eq!(std::fs::read(db).unwrap(), before);
+}
+
 /// MCP graph document must equal the parsed CLI document for the same input
 /// and repository state (design gate §3 parity rule).
 fn assert_graph_parity(cfg: &Path, got: &Value, cli: &[&str]) {

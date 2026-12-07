@@ -2493,6 +2493,100 @@ fn identity_a_failed_import_leaves_no_list() {
     );
 }
 
+#[test]
+fn failed_import_preserves_existing_semantic_graph() {
+    let h = home("identity-failed-existing");
+    let (_dir, scip) = dup_repo(&h);
+    do_index(&h);
+    do_import(&h, &scip);
+    let state = || {
+        let conn = rusqlite::Connection::open(h.join("index/sem.db")).unwrap();
+        ["semantic_imports", "semantic_facts", "code_edges", "meta"].map(|table| {
+            let mut stmt = conn
+                .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+                .unwrap();
+            let columns = stmt.column_count();
+            stmt.query_map([], |row| {
+                (0..columns)
+                    .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+        })
+    };
+    let before = state();
+    let graph_before = dup_callers(&h, "1", "17", None);
+    assert_eq!(graph_before.0, 0, "{}", graph_before.1);
+    assert!(
+        graph_before.1.contains("POTENTIAL_CALL"),
+        "{}",
+        graph_before.1
+    );
+    let mut bad = std::fs::read(&scip).unwrap();
+    len_field(
+        2,
+        &document(
+            "src/b.ts",
+            &[],
+            &[symbol_info(DUP, "setup"), symbol_info(DUP, "other")],
+            false,
+        ),
+        &mut bad,
+    );
+    let path = h.join("bad-existing.scip");
+    std::fs::write(&path, bad).unwrap();
+    let (code, _, err) = run(
+        &h,
+        &[
+            "semantic",
+            "import",
+            "--repo",
+            "sem",
+            "--scip",
+            &path.to_string_lossy(),
+        ],
+    );
+    assert_ne!(code, 0);
+    assert!(err.contains("conflicting duplicate symbol"), "{err}");
+    assert_eq!(state(), before);
+    assert_eq!(dup_callers(&h, "1", "17", None), graph_before);
+
+    let conn = rusqlite::Connection::open(h.join("index/sem.db")).unwrap();
+    conn.execute_batch("CREATE TRIGGER fh3_fail_graph BEFORE INSERT ON meta WHEN NEW.key = 'graph_proof' BEGIN SELECT RAISE(ABORT, 'fh3 graph proof failure'); END;").unwrap();
+    drop(conn);
+    let (code, _, err) = run(
+        &h,
+        &["semantic", "import", "--repo", "sem", "--scip", &scip],
+    );
+    assert_ne!(code, 0);
+    assert!(err.contains("fh3 graph proof failure"), "{err}");
+    assert_eq!(state(), before);
+    assert_eq!(dup_callers(&h, "1", "17", None), graph_before);
+
+    // A distinct artifact takes the incremental derivation path.
+    let mut distinct = std::fs::read(&scip).unwrap();
+    len_field(100, b"fh3", &mut distinct);
+    let path = h.join("distinct.scip");
+    std::fs::write(&path, distinct).unwrap();
+    let (code, _, err) = run(
+        &h,
+        &[
+            "semantic",
+            "import",
+            "--repo",
+            "sem",
+            "--scip",
+            &path.to_string_lossy(),
+        ],
+    );
+    assert_ne!(code, 0);
+    assert!(err.contains("fh3 graph proof failure"), "{err}");
+    assert_eq!(state(), before);
+    assert_eq!(dup_callers(&h, "1", "17", None), graph_before);
+}
+
 /// An anchor that fell back to syntax still lists the calls the identity check
 /// demoted: they are candidates now, never gone.
 #[test]
@@ -3074,6 +3168,28 @@ fn anchor_semantic_query_refuses_two_answers_at_one_place() {
             assert!(out.contains(reason), "{tag} col {col}: {out}");
         }
     }
+}
+
+#[test]
+fn anchor_refuses_distinct_identities_at_one_place_in_one_import() {
+    let h = home("anchor-same-import-tie");
+    let dir = repo_with(&h, "sem", &[("src/a.ts", "function target() {\n}\n")]);
+    do_index(&h);
+    let doc = document(
+        "src/a.ts",
+        &[
+            occurrence(TARGET, 1, 0, 9, 15),
+            occurrence(OUTER, 1, 0, 9, 15),
+        ],
+        &[symbol_info(TARGET, "target"), symbol_info(OUTER, "target")],
+        false,
+    );
+    let path = dir.join("tie.scip");
+    std::fs::write(&path, index_bytes(&dir, &[doc], &[])).unwrap();
+    do_import(&h, &path.to_string_lossy());
+    let (code, out) = dup_query(&h, "1", "10");
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("ambiguous anchor identities"), "{out}");
 }
 
 // ---------------------------------------------------------------------------

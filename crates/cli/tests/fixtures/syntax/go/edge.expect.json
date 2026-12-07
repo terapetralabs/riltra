@@ -1,0 +1,1 @@
+{"defs": [["A", 9], ["B", 10], ["C", 11], ["Method", 13], ["Fn", 14]], "imports": [3], "calls": [["fmt.Println", 13], ["Exit", 13], ["b.Method", 14]]}

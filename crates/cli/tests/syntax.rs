@@ -358,3 +358,107 @@ fn syntax_fixtures_match_hand_written_expectations() {
         problems.join("\n")
     );
 }
+
+#[test]
+fn edge_fixture_calls_keep_exact_source_spans() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/syntax");
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "py",
+            "edge.py",
+            &["alias()", "inner()", "outer()", "outer()"],
+        ),
+        (
+            "js",
+            "edge.js",
+            &["c()", "this.m()", "o.m()", "pair()", "arr()"],
+        ),
+        ("ts", "edge.ts", &["helper()", "helper()"]),
+        ("tsx", "jsx.tsx", &["helper(n)", "helper(2)", "helper(0)"]),
+        (
+            "rs",
+            "edge.rs",
+            &[
+                "helper()",
+                "helper()",
+                "helper()",
+                "helper()",
+                "S.inherent()",
+                "generic::<i32>(1)",
+            ],
+        ),
+        ("c", "edge.c", &["ret_ptr()"]),
+        ("cpp", "edge.cpp", &["helper()"]),
+        ("go", "edge.go", &["fmt.Println()", "Exit(0)", "b.Method()"]),
+        ("java", "Edge.java", &["emptyList()", "old()"]),
+    ];
+    for &(lang, file, expected) in cases {
+        let path = root.join(lang).join(file);
+        let source = std::fs::read(&path).unwrap();
+        let text = std::str::from_utf8(&source).unwrap();
+        let oracle: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path.with_extension("expect.json")).unwrap())
+                .unwrap();
+        let h = home(&format!("edge-span-{lang}"));
+        let repo = h.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join(file), &source).unwrap();
+        let (code, _, err) = run(
+            &h,
+            &["init", "--repo", repo.to_str().unwrap(), "--name", "fx"],
+        );
+        assert_eq!(code, 0, "init {lang}: {err}");
+        let (code, out, err) = run(&h, &["scan", "--repo", "fx", "--path", file]);
+        assert_eq!(code, 0, "scan {lang}: {err}");
+        let scan: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let entry = &scan["files"][0];
+        assert_eq!(entry["status"], "ok", "{lang}");
+        assert_eq!(entry["errors"], 0, "{lang}");
+        let names: Vec<&str> = entry["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|call| call["name"].as_str().unwrap())
+            .collect();
+        let expected_names: Vec<&str> = expected
+            .iter()
+            .map(|call| call.split_once('(').unwrap().0)
+            .collect();
+        assert_eq!(names, expected_names, "{lang}");
+        let calls = entry["calls"].as_array().unwrap();
+        let oracle_calls = oracle["calls"].as_array().unwrap();
+        assert_eq!(calls.len(), expected.len(), "{lang}");
+        assert_eq!(oracle_calls.len(), expected.len(), "{lang}");
+        for (i, expression) in expected.iter().enumerate() {
+            let line = oracle_calls[i][1].as_u64().unwrap() as usize;
+            let line_start: usize = text
+                .split_inclusive('\n')
+                .take(line - 1)
+                .map(str::len)
+                .sum();
+            let line_text = text[line_start..].split('\n').next().unwrap();
+            let mut matches = line_text.match_indices(expression);
+            let start = line_start + matches.next().expect("expected expression on line").0;
+            assert!(
+                matches.next().is_none(),
+                "ambiguous expression in {lang}:{line}"
+            );
+            assert_eq!(
+                calls[i]["bytes"],
+                serde_json::json!([start, start + expression.len()]),
+                "{lang}:{line}"
+            );
+        }
+        let spans: Vec<&str> = entry["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|call| {
+                let start = call["bytes"][0].as_u64().unwrap() as usize;
+                let end = call["bytes"][1].as_u64().unwrap() as usize;
+                std::str::from_utf8(&source[start..end]).unwrap()
+            })
+            .collect();
+        assert_eq!(spans, expected, "{lang}");
+    }
+}

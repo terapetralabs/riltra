@@ -1,0 +1,1 @@
+{"defs": [["ns_fn", 3], ["Box", 4], ["v", 4], ["Box<T>::put", 5], ["V", 6], ["V", 6], ["V::~V", 7], ["free_fn", 8], ["C", 9], ["C", 9], ["helper", 10]], "imports": [2], "calls": [["helper", 9]]}

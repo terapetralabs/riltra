@@ -1,0 +1,1 @@
+{"defs": [["nested", 2], ["T", 3], ["sig", 3], ["defaulted", 3], ["S", 4], ["sig", 6], ["inherent", 8], ["ext", 9], ["helper", 10], ["generic", 11], ["main", 12]], "imports": [], "calls": [["helper", 2], ["helper", 3], ["helper", 6], ["helper", 8], ["S.inherent", 12], ["generic::<i32>", 12]]}

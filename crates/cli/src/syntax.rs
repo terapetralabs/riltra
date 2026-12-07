@@ -294,7 +294,8 @@ fn declares(facts: &mut FileFacts, node: tree_sitter::Node, name: Option<tree_si
 /// C/C++ declarator chain: `function_declarator`/`pointer`/`parenthesized`
 /// wrappers around the real identifier (`field_identifier` for methods,
 /// `qualified_identifier` for `Scope::name` definitions, kept verbatim as an
-/// unresolved candidate). Bounded walk, `None` when anonymous.
+/// unresolved candidate). Bounded walk, `None` when anonymous. The walk does
+/// not traverse unqualified destructor or operator name nodes.
 fn c_function_name(node: tree_sitter::Node, src: &[u8]) -> Option<String> {
     c_name_node(node).and_then(|n| node_text(n, src).map(str::to_string))
 }

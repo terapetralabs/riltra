@@ -1,0 +1,1 @@
+{"defs": [["attr_fn", 3], ["ret_ptr", 4], ["ret_fp", 5], ["A", 7], ["use", 8]], "imports": [2], "calls": [["ret_ptr", 8]]}

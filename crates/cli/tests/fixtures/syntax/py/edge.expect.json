@@ -1,0 +1,1 @@
+{"defs": [["outer", 5], ["inner", 6], ["shadow", 9], ["outer", 11]], "imports": [2, 3], "calls": [["alias", 7], ["inner", 8], ["outer", 10], ["outer", 13]]}

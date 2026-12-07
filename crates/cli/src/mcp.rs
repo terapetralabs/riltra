@@ -1756,6 +1756,8 @@ fn graph_query_error(message: String) -> CallToolResult {
     let kind = if message.starts_with("no snapshot:") {
         "no_index"
     } else if message.starts_with("anchor")
+        || message.starts_with("ambiguous anchor identities:")
+        || message.starts_with("ambiguous anchor:")
         || message.starts_with("occurrence has no symbol identity")
         || message.starts_with("source has no identity")
         || message.starts_with("no anchor here")
@@ -3078,6 +3080,24 @@ mod tests {
         doc, in_process_self_test, in_process_self_test_after_startup, sorted_tool_definitions,
         structured_doc, tool_error,
     };
+
+    #[test]
+    fn graph_ambiguous_anchor_errors_are_invalid_input() {
+        for (message, kind) in [
+            ("ambiguous anchor identities: a, b", "invalid_input"),
+            (
+                "ambiguous anchor: same identity from 2 imports",
+                "invalid_input",
+            ),
+            ("database is corrupt", "store_error"),
+        ] {
+            let result = super::graph_query_error(message.to_string());
+            let actual: serde_json::Value =
+                serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
+            assert_eq!(actual["kind"], kind);
+            assert_eq!(actual["message"], message);
+        }
+    }
 
     #[test]
     fn in_process_self_test_completes_initialize_ping_and_tools_list() {

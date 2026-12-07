@@ -1867,6 +1867,71 @@ mod tests {
     }
 
     #[test]
+    fn invalid_ranges_are_skipped_without_fabricating_unicode_anchors() {
+        // UTF-8 bytes: a=0, é=1..3, 😀=3..7, b=7, CRLF=8..10, z=10.
+        let source = "aé😀b\r\nz";
+        for (encoding, start, end, middle) in [
+            (
+                PositionEncoding::UTF8CodeUnitOffsetFromLineStart,
+                1,
+                7,
+                Some(4),
+            ),
+            (
+                PositionEncoding::UTF16CodeUnitOffsetFromLineStart,
+                1,
+                4,
+                Some(3),
+            ),
+            (
+                PositionEncoding::UTF32CodeUnitOffsetFromLineStart,
+                1,
+                3,
+                None,
+            ),
+        ] {
+            let s = setup(&[("src/r.ts", source)], &[]);
+            let sym = format!("{SCHEME_PKG} src/r.ts/x.");
+            let mut doc = utf8_doc("src/r.ts");
+            doc.position_encoding = EnumOrUnknown::new(encoding);
+            let mut typed = single_line(&sym, 0, 0, start, end);
+            typed.range = vec![1, 0, 1]; // conflicting legacy form must lose
+            doc.occurrences = vec![
+                typed,
+                single_line(&sym, 0, 1, 1, 1), // EOF boundary
+                single_line(&sym, 0, -1, 0, 0),
+                single_line(&sym, 0, 0, -1, 0),
+                single_line(&sym, 0, 0, end, start),
+                single_line(&sym, 0, 2, 0, 0),
+                single_line(&sym, 0, 0, 0, 100),
+                packed_occurrence(&sym, 0, &[0, 0]),
+            ];
+            if let Some(col) = middle {
+                doc.occurrences.push(single_line(&sym, 0, 0, col, end));
+            }
+            doc.symbols = vec![symbol_info(&sym, "x")];
+            let bytes = encode_index(&s.dir, vec![doc], vec![]);
+            let path = write_scip(&s.dir, "index.scip", &bytes);
+            let out = import_file(
+                &s.conn,
+                s.snapshot_id,
+                &s.dir,
+                &path,
+                &ImportLimits::default(),
+            )
+            .unwrap();
+            let facts = crate::store::semantic_facts_for(&s.conn, s.snapshot_id, &sym).unwrap();
+            let spans: Vec<_> = facts.iter().map(|f| (f.byte_start, f.byte_end)).collect();
+            assert_eq!(spans, vec![(1, 7), (11, 11)], "{encoding:?}");
+            assert_eq!(
+                out.skipped.len(),
+                6 + usize::from(middle.is_some()),
+                "{encoding:?}"
+            );
+        }
+    }
+
+    #[test]
     fn multiline_typed_and_empty_ranges() {
         let content = "aa\nbb\n";
         let s = setup(&[("src/m.ts", content)], &[]);

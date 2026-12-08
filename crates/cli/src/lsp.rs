@@ -477,9 +477,14 @@ impl Session {
             "jsonrpc": "2.0", "id": id, "method": method, "params": params
         }))?;
         let want = id.to_string();
-        let deadline = self.timeout;
+        let deadline = std::time::Instant::now() + self.timeout;
         loop {
-            match self.inbox.recv_timeout(deadline) {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                let _ = self.send_value(&cancel_payload(id));
+                return Err(self.fail(format!("request '{method}' timed out")));
+            }
+            match self.inbox.recv_timeout(deadline - now) {
                 Ok(Incoming::Response { id: got, body }) => {
                     if got == want {
                         if std::env::var("RILTRA_LSP_DEBUG").is_ok() {
@@ -498,7 +503,12 @@ impl Session {
                                 format!("server error: {text}")
                             });
                         }
-                        return Ok(body.get("result").cloned().unwrap_or(Value::Null));
+                        return match body.get("result") {
+                            Some(result) => Ok(result.clone()),
+                            None => {
+                                Err(self.fail("server broken: response missing result".to_string()))
+                            }
+                        };
                     }
                     self.push_notice(format!("stray response id {got} during {method}"));
                 }
@@ -2168,6 +2178,24 @@ mod tests {
             "reap must stay bounded"
         );
         assert!(session.definition("main.rs", 1, 1).is_err());
+    }
+
+    #[test]
+    fn mock_notifications_do_not_extend_request_timeout() {
+        let (dir, log) = mock_repo();
+        let mut spec = mock_spec("heartbeat", &dir, &log);
+        spec.timeout = Duration::from_millis(700);
+        let mut session = spawn(spec).unwrap();
+        let err = session.definition("main.rs", 1, 1).unwrap_err();
+        assert!(err.contains("timed out"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn mock_response_without_result_is_not_an_empty_result() {
+        let (dir, log) = mock_repo();
+        let mut session = spawn(mock_spec("missing-result", &dir, &log)).unwrap();
+        let err = session.definition("main.rs", 1, 1).unwrap_err();
+        assert!(err.contains("result"), "unexpected: {err}");
     }
 
     #[test]

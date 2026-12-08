@@ -4,13 +4,43 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.4.1] - TBD
+
+The date is provisional until publication.
+
 ### Fixed
 
+- The watcher emits one `busy` event per observed retry episode instead of
+  repeating it on each retry. This is not a general performance improvement.
+- Java receiver-qualified calls use the terminal method name for heuristic
+  candidates. Go and Java cross-file retrieval remains limited, and ambiguous
+  `POTENTIAL_CALL` candidates can include unrelated calls.
 - LSP notifications no longer reset the response-wait timeout.
 - LSP responses without either a result or an error are reported as provider
   failures instead of valid empty answers.
 - MCP graph and context queries now classify ambiguous anchor errors as
   `invalid_input` rather than `store_error`, restoring the existing error contract.
+
+### Security
+
+- Updated `serde_json` from 1.0.154 to 1.0.157 for RUSTSEC-2026-0649 and
+  RUSTSEC-2026-0650, both patched in 1.0.157.
+
+### Upgrading
+
+- Queries requiring a current relationship graph refuse indexes certified under
+  the previous proof revision until relationships are rebuilt or validated. Run
+  `riltra index --repo <name> --full`, or successfully import a compatible SCIP
+  index with `riltra semantic import --repo <name> --scip <file>` as applicable.
+  The current proof revision is
+  `item5-k1-identity-3`; this is not a schema or parser version change.
+  Existing knowledge bindings are not automatically migrated or rebound; see
+  [binding compatibility](docs/riltra-binding-compatibility.md).
+- Regression coverage was expanded for supported language syntax, semantic
+  ranges, ambiguous identities and import rollback. It does not establish
+  universal semantic correctness or general durability or concurrency guarantees.
+  The LSP deadline covers response waits; cancellation is best effort. Real
+  provider evidence is mixed and installed-client connectivity is unverified.
 
 ## [0.4.0] - 2026-12-05
 

@@ -363,6 +363,18 @@ fn main() {
             }
         }
         if body.contains("\"method\":\"textDocument/definition\"") {
+            if mode == "heartbeat" {
+                for _ in 0..20 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    notify("$/progress", "{}");
+                }
+                respond(&id_of(&body), "null");
+                continue;
+            }
+            if mode == "missing-result" {
+                send(&format!("{{\"jsonrpc\":\"2.0\",\"id\":{}}}", id_of(&body)));
+                continue;
+            }
             if mode == "stderr-flood" {
                 let err = std::io::stderr();
                 let mut lock = err.lock();

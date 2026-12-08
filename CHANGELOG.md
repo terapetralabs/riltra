@@ -6,6 +6,9 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ### Fixed
 
+- LSP notifications no longer reset the response-wait timeout.
+- LSP responses without either a result or an error are reported as provider
+  failures instead of valid empty answers.
 - MCP graph and context queries now classify ambiguous anchor errors as
   `invalid_input` rather than `store_error`, restoring the existing error contract.
 

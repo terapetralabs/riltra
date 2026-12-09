@@ -23,4 +23,5 @@
 - [ONNX Runtime source provenance](onnxruntime-source.md)
 - [Code binding compatibility](riltra-binding-compatibility.md)
 - [Recording a Why review](riltra-why-review-workflow.md)
+- [Brand guidelines](BRAND_GUIDELINES.md)
 - [Changelog](../CHANGELOG.md)

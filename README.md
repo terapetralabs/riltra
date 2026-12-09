@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/branding/logo-on-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/branding/logo-on-light.svg">
+  <img alt="riltra logo" src="assets/branding/logo-on-light.svg" width="280">
+</picture>
+
 # Riltra
 
 [![CI](https://github.com/terapetralabs/riltra/actions/workflows/ci.yml/badge.svg)](https://github.com/terapetralabs/riltra/actions)

@@ -4,9 +4,9 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
-## [0.4.2] - TBD
+## [0.4.2] - 2026-12-10
 
-The date is provisional until publication.
+The date is the publication target.
 
 ### Security
 

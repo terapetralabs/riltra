@@ -11,6 +11,7 @@ use rmcp::model::{CallToolRequest, CallToolRequestParams, ClientRequest};
 use rmcp::service::{PeerRequestOptions, RequestHandle, RunningService};
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::Value;
+use tokio::sync::oneshot;
 
 /// The tools the built flows need. Everything else is refused here, whoever asks,
 /// `riltra_code_semantic` (which can start a provider) included.
@@ -35,6 +36,11 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
 }
 
+pub enum Startup {
+    Failed(String),
+    TimedOut,
+}
+
 pub struct Sidecar {
     child: Box<dyn ChildWrapper>,
     service: RunningService<RoleClient, ()>,
@@ -43,14 +49,26 @@ pub struct Sidecar {
 }
 
 impl Sidecar {
-    /// `home` is set as `RILTRA_HOME` only for a saved choice; otherwise the sidecar
-    /// inherits the environment of the app as it is.
-    pub async fn spawn(launch: &Launch, home: Option<&Path>) -> Result<Sidecar, String> {
+    /// `home` is set as `RILTRA_HOME`; without it the sidecar inherits the environment of
+    /// the app. Dropping the sender of `abort` gives the start up.
+    pub async fn spawn(
+        launch: &Launch,
+        home: Option<&Path>,
+        limit: Duration,
+        abort: oneshot::Receiver<()>,
+    ) -> Result<Sidecar, Startup> {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let temp = launch.temp_root.join(format!("sidecar-{n}"));
-        std::fs::create_dir_all(&temp).map_err(|e| format!("temp: {e}"))?;
-        let spawned = Sidecar::spawn_in(launch, home, &temp).await;
+        std::fs::create_dir_all(&temp).map_err(|e| Startup::Failed(format!("temp: {e}")))?;
+        // Leaving the `select!` drops an unfinished start, which kills its process.
+        let spawned = tokio::select! {
+            got = tokio::time::timeout(limit, Sidecar::spawn_in(launch, home, &temp)) => match got {
+                Ok(spawned) => spawned.map_err(Startup::Failed),
+                Err(_) => Err(Startup::TimedOut),
+            },
+            _ = abort => Err(Startup::Failed("aborted".into())),
+        };
         if spawned.is_err() {
             remove_temp(&temp).await;
         }

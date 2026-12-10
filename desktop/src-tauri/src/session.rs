@@ -13,10 +13,11 @@ use rmcp::service::ServiceError;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
 use crate::folder::{self, Origin};
-use crate::sidecar::{Launch, Sidecar};
+use crate::sidecar::{Launch, Sidecar, Startup};
 use crate::verdict::{self, IndexState};
 use crate::CORE_VERSION;
 
@@ -165,8 +166,15 @@ struct Flight {
     deadline: Instant,
 }
 
+/// A sidecar on its way up. The request that needs it stays in the queue.
+struct Starting {
+    abort: oneshot::Sender<()>,
+    task: JoinHandle<Result<Sidecar, Startup>>,
+}
+
 enum Wake {
     Cmd(Option<Cmd>),
+    Started(Result<Result<Sidecar, Startup>, JoinError>),
     Reply(Target, Result<(bool, String), String>),
     Timeout(Target),
 }
@@ -187,6 +195,13 @@ async fn answer(flight: &mut Option<Flight>) -> Wake {
             })
         },
         _ = tokio::time::sleep_until(f.deadline) => Wake::Timeout(f.target),
+    }
+}
+
+async fn startup(starting: &mut Option<Starting>) -> Wake {
+    match starting {
+        Some(s) => Wake::Started((&mut s.task).await),
+        None => std::future::pending().await,
     }
 }
 
@@ -213,6 +228,9 @@ struct Session<E: Fn(View)> {
     emit: E,
     view: View,
     saved: Result<Option<PathBuf>, String>,
+    /// The `RILTRA_HOME` of the sidecar; `None` leaves the inherited one in place.
+    home: Option<PathBuf>,
+    starting: Option<Starting>,
     sidecar: Option<Sidecar>,
     flight: Option<Flight>,
     /// One entry per target at most; targets run in the order they were asked for.
@@ -331,6 +349,13 @@ impl<E: Fn(View)> Session<E> {
 
     async fn stop(&mut self) {
         self.flight = None;
+        if let Some(starting) = self.starting.take() {
+            drop(starting.abort);
+            // Waited for, so its process and temp folder are gone on return.
+            if let Ok(Ok(sidecar)) = starting.task.await {
+                sidecar.kill().await;
+            }
+        }
         if let Some(sidecar) = self.sidecar.take() {
             sidecar.kill().await;
         }
@@ -388,6 +413,9 @@ impl<E: Fn(View)> Session<E> {
         );
         self.view.folder_path = choice.path.display().to_string();
         self.view.folder_origin = choice.origin;
+        // The default is passed too: the sidecar's own TMP/TEMP would move the core's
+        // fallback away from the folder shown.
+        self.home = (choice.origin != Origin::Inherited).then(|| choice.path.clone());
         match saved.map(|_| folder::check(&choice)).and_then(|r| r) {
             Ok(()) => self.enqueue(Target::Folder),
             Err(cause) => self.view.folder = FolderState::Unavailable { cause },
@@ -457,7 +485,8 @@ impl<E: Fn(View)> Session<E> {
                     return;
                 }
                 self.queue.retain(|t| *t != target);
-                if running {
+                // A start that nothing waits for any more is given up as well.
+                if running || (self.starting.is_some() && self.queue.is_empty()) {
                     self.stop().await;
                 }
                 match target {
@@ -481,29 +510,19 @@ impl<E: Fn(View)> Session<E> {
 
     /// Start the next queued request. A sidecar is started when there is none.
     async fn start_next(&mut self) {
+        if self.sidecar.is_none() {
+            let (abort, aborted) = oneshot::channel();
+            let launch = self.config.launch.clone();
+            let (home, limit) = (self.home.clone(), self.config.timeout);
+            let task = tokio::spawn(async move {
+                Sidecar::spawn(&launch, home.as_deref(), limit, aborted).await
+            });
+            self.starting = Some(Starting { abort, task });
+            return;
+        }
         let Some(target) = self.queue.pop_front() else {
             return;
         };
-        if self.sidecar.is_none() {
-            // shortcut: commands wait while the sidecar starts (tens of milliseconds).
-            let home = self.saved.as_ref().ok().and_then(|s| s.as_deref());
-            let spawned = tokio::time::timeout(
-                Duration::from_secs(10),
-                Sidecar::spawn(&self.config.launch, home),
-            )
-            .await
-            .unwrap_or_else(|_| Err("timeout".into()));
-            match spawned {
-                Ok(sidecar) => {
-                    self.view.core_version = sidecar.version.clone();
-                    self.sidecar = Some(sidecar);
-                }
-                Err(e) => {
-                    self.fail(target, "sidecar_start", &e);
-                    return self.publish();
-                }
-            }
-        }
         let repo = self.view.repo.clone().unwrap_or_default();
         let (tool, args) = match target {
             Target::Folder => ("riltra_repo_list", json!({})),
@@ -554,6 +573,28 @@ impl<E: Fn(View)> Session<E> {
                 self.stop().await;
                 self.fail(target, "sidecar_lost", &e);
             }
+        }
+        self.publish();
+    }
+
+    /// A start ended on its own. A failure belongs to the request that waits first.
+    fn started(&mut self, got: Result<Result<Sidecar, Startup>, JoinError>) {
+        self.starting = None;
+        let failed = match got {
+            Ok(Ok(sidecar)) => {
+                self.view.core_version = sidecar.version.clone();
+                self.sidecar = Some(sidecar);
+                return;
+            }
+            Ok(Err(failed)) => failed,
+            Err(e) => Startup::Failed(e.to_string()),
+        };
+        let Some(target) = self.queue.pop_front() else {
+            return;
+        };
+        match failed {
+            Startup::TimedOut => self.timed_out(target),
+            Startup::Failed(e) => self.fail(target, "sidecar_start", &e),
         }
         self.publish();
     }
@@ -631,11 +672,15 @@ impl<E: Fn(View)> Session<E> {
 
     async fn time_out(&mut self, target: Target) {
         self.stop().await;
+        self.timed_out(target);
+        self.publish();
+    }
+
+    fn timed_out(&mut self, target: Target) {
         match target {
             Target::Folder => self.view.folder = FolderState::TimedOut,
             _ => self.set(target, Panel::TimedOut),
         }
-        self.publish();
     }
 }
 
@@ -668,6 +713,8 @@ pub async fn run(
         emit,
         view,
         saved: Ok(None),
+        home: None,
+        starting: None,
         sidecar: None,
         flight: None,
         queue: VecDeque::new(),
@@ -675,7 +722,8 @@ pub async fn run(
     };
     loop {
         // Take every waiting command before starting the next request.
-        if session.flight.is_none() && cmds.is_empty() && !session.queue.is_empty() {
+        let idle = session.flight.is_none() && session.starting.is_none();
+        if idle && cmds.is_empty() && !session.queue.is_empty() {
             session.start_next().await;
             continue;
         }
@@ -683,10 +731,12 @@ pub async fn run(
             biased;
             cmd = cmds.recv() => Wake::Cmd(cmd),
             wake = answer(&mut session.flight) => wake,
+            wake = startup(&mut session.starting) => wake,
         };
         match wake {
             Wake::Cmd(None | Some(Cmd::Shutdown)) => break,
             Wake::Cmd(Some(cmd)) => session.command(cmd).await,
+            Wake::Started(got) => session.started(got),
             Wake::Reply(target, outcome) => session.finish(target, outcome).await,
             Wake::Timeout(target) => session.time_out(target).await,
         }

@@ -138,6 +138,29 @@ impl Fixture {
     }
 
     fn app(&self, saved: Option<&str>) -> App {
+        self.app_with(core(), saved)
+    }
+
+    /// A core that stays silent for `hold_ms` before it answers the handshake: the slow
+    /// shim, told that the core is the program to run.
+    fn slow_core(&self, hold_ms: u64) -> PathBuf {
+        let dir = self.path("slow");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("core.exe");
+        if !bin.is_file() {
+            let shim = if cfg!(windows) {
+                "shim/git.exe"
+            } else {
+                "shim/git"
+            };
+            std::fs::copy(self.path(shim), &bin).unwrap();
+            std::fs::write(dir.join("real_git.txt"), core().to_str().unwrap()).unwrap();
+        }
+        std::fs::write(dir.join("hold_ms.txt"), hold_ms.to_string()).unwrap();
+        bin
+    }
+
+    fn app_with(&self, bin: PathBuf, saved: Option<&str>) -> App {
         let path = std::env::join_paths(
             std::iter::once(self.path("shim"))
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -145,7 +168,7 @@ impl Fixture {
         .unwrap();
         let config = Config {
             launch: Launch {
-                bin: core(),
+                bin,
                 temp_root: self.path("temp"),
                 env: vec![("PATH".into(), path.into_string().unwrap())],
             },
@@ -700,6 +723,87 @@ async fn relations_and_impact_belong_to_the_open_definition() {
     );
     app.assert_no_foreign_payload();
     app.stop().await;
+}
+
+/// The folder shown for "Default" is the one the sidecar reads, even though the sidecar
+/// gets its own TMP/TEMP, where the core's last fallback would otherwise end up.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sidecar_reads_the_default_folder_that_is_shown() {
+    let fx = Fixture::new("default");
+    fx.riltra(
+        "no-appdata/riltra",
+        &[
+            "init",
+            "--name",
+            "demo",
+            "--repo",
+            fx.path("one").to_str().unwrap(),
+        ],
+    );
+    // `base` in the fixture; on other systems the default is below `.config`.
+    let mut app = fx.app(None);
+    let v = app
+        .until("default folder", |v| {
+            !matches!(v.folder, FolderState::Queued | FolderState::Checking)
+        })
+        .await;
+    assert_eq!(v.folder, FolderState::Ready, "{}", v.folder_path);
+    assert_eq!(v.repos[0].name, "demo");
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_folder_change_and_timeout_apply_while_the_sidecar_starts() {
+    let fx = Fixture::new("startup");
+    let bin = fx.slow_core(20_000);
+    let mut app = fx.app_with(bin, Some("home"));
+    app.until("queued", |v| v.folder == FolderState::Queued)
+        .await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+
+    let started = Instant::now();
+    app.send(Cmd::Cancel(Target::Folder));
+    let v = app
+        .until("startup ended", |v| v.folder != FolderState::Queued)
+        .await;
+    assert_eq!(v.folder, FolderState::Cancelled);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "waited for the handshake"
+    );
+
+    // Another folder is chosen while a start hangs: it gets a start of its own.
+    app.send(Cmd::Retry);
+    app.until("queued again", |v| v.folder == FolderState::Queued)
+        .await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    fx.slow_core(0);
+    let started = Instant::now();
+    app.send(Cmd::Folder(Ok(Some(fx.path("other")))));
+    let v = app
+        .until("other folder", |v| v.folder == FolderState::Ready)
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "waited for the old start"
+    );
+    assert_eq!(
+        v.repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        ["three"]
+    );
+
+    // A start that never finishes is a timeout like any other request.
+    fx.slow_core(20_000);
+    app.send(Cmd::Timeout(Duration::from_secs(2)));
+    app.send(Cmd::Retry);
+    app.until("start timeout", |v| v.folder == FolderState::TimedOut)
+        .await;
+    app.stop().await;
+    assert_eq!(
+        std::fs::read_dir(fx.path("temp")).unwrap().count(),
+        0,
+        "temp folders left"
+    );
 }
 
 /// The default folder the adapter shows is the one the core really uses.

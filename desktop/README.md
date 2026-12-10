@@ -17,6 +17,7 @@ released. See the open licence decision in `docs/licensing.md`.
 | `src/` | Svelte page; renders snapshots, holds no results |
 | `testkit/gitshim` | a slow `git` for tests, never bundled |
 | `e2e/installed.ps1` | install, drive, check that nothing changed, uninstall |
+| `e2e/installed.ps1` §7–10 | default folder without `APPDATA`; cancel during a hung start (the installed sidecar is swapped for the slow shim and put back); the copied command run in PowerShell; window close and forced kill while Git runs |
 | `e2e/ui.ps1` | the Code flow and Overview by keyboard, at 1024×720 and 200% zoom |
 
 ## Build and test

@@ -112,6 +112,7 @@ function Check-Copy($name, $expected) {
     $got = Wait-Until { $c = Get-Clipboard -Raw; if ($c -ne 'before-copy') { $c } } 5
     Check $name ($got -eq $expected) "$got"
     if ($null -ne $old) { Set-Clipboard -Value $old } else { Set-Clipboard -Value '' }
+    $got
 }
 
 # The whole flow with the keyboard. $label names the window size in the check lines.
@@ -127,7 +128,7 @@ function Test-Flow($label, [bool]$narrow) {
     Check "$label : Tab reaches the first result" (Tab-To "e.id === 'result-0'") (Focused)
     Key 'Tab'
     Check "$label : the row has its own Copy anchor" ((Focused) -eq 'copy-0') (Focused)
-    if ($label -eq 'wide') { Check-Copy "$label : a name result copies path:line:col" 'src/lib.rs:1:1' }
+    if ($label -eq 'wide') { $null = Check-Copy "$label : a name result copies path:line:col" 'src/lib.rs:1:1' }
     Key 'Tab' 8
     Key 'Enter'
     Check "$label : opening moves focus to the definition" (Has "document.activeElement.id === 'detail-title'") (Focused)
@@ -177,7 +178,7 @@ function Test-Flow($label, [bool]$narrow) {
     $null = Tab-To "e.id === 'result-0'"
     if ($label -eq 'wide') {
         Key 'Tab'
-        Check-Copy "$label : a words result copies path:line" 'src/lib.rs:8'
+        $null = Check-Copy "$label : a words result copies path:line" 'src/lib.rs:8'
         Key 'Tab' 8
     }
     Key 'Enter'

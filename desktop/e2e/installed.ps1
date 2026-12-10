@@ -96,8 +96,9 @@ function Expanded { (Page-Eval "document.getElementById('settings').getAttribute
 function Open-Settings { if (-not (Expanded)) { Click 'settings' } }
 function Close-Settings { if (Expanded) { Click 'settings' } }
 function Select-Repo($name) {
-    if (-not (Wait-Until { Page-Eval "[...document.getElementById('repo').options].some(o => o.value === '$name') && !document.getElementById('repo').disabled" } 15)) { throw "no repository: $name" }
-    Page-Eval "(() => { const s = document.getElementById('repo'); s.value = '$name'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()" | Out-Null
+    $js = ConvertTo-Json "$name"
+    if (-not (Wait-Until { Page-Eval "[...document.getElementById('repo').options].some(o => o.value === $js) && !document.getElementById('repo').disabled" } 15)) { throw "no repository: $name" }
+    Page-Eval "(() => { const s = document.getElementById('repo'); s.value = $js; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()" | Out-Null
 }
 function Repo-Options { Page-Eval "[...document.getElementById('repo').options].map(o => o.value).filter(Boolean).join(',')" }
 # Record every state the page ever renders from now on: selected repository and the text.
@@ -143,9 +144,10 @@ function Choose-Folder($app, $path) {
 
 # Launched through WMI: no process tree inherited from this terminal. The slow git is first
 # on PATH, which the sidecar inherits from the app; the app itself has no test hooks.
-function Start-App([string]$riltraHome, [string]$appData = $env:APPDATA) {
-    $vars = @(Get-ChildItem env: | Where-Object { $_.Name -notin 'RILTRA_HOME', 'PATH', 'APPDATA' } | ForEach-Object { "$($_.Name)=$($_.Value)" })
-    $vars += "PATH=$shimDir;$env:PATH", "APPDATA=$appData", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=$port"
+function Start-App([string]$riltraHome, [string]$appData = $env:APPDATA, [string]$temp = $env:TEMP) {
+    $vars = @(Get-ChildItem env: | Where-Object { $_.Name -notin 'RILTRA_HOME', 'PATH', 'APPDATA', 'TMP', 'TEMP' } | ForEach-Object { "$($_.Name)=$($_.Value)" })
+    $vars += "PATH=$shimDir;$env:PATH", "TMP=$temp", "TEMP=$temp", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=$port"
+    if ($appData) { $vars += "APPDATA=$appData" }
     if ($riltraHome) { $vars += "RILTRA_HOME=$riltraHome" }
     $startup = New-CimInstance -CimClass (Get-CimClass Win32_ProcessStartup) -Property @{ EnvironmentVariables = [string[]]$vars } -ClientOnly
     $made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$install\riltra-desktop.exe`""; ProcessStartupInformation = $startup }
@@ -172,6 +174,30 @@ function Wait-Git($app) {
     } 20
     if (-not $procs) { throw 'git never ran under the sidecar' }
     $procs
+}
+
+# The sidecar of the app and everything below it, or nothing.
+function Sidecar-Tree($app) {
+    $side = @(Tree $app.Id | Where-Object Name -eq 'riltra-core.exe')
+    if ($side) { @($side) + @(Tree $side[0].ProcessId) }
+}
+# End the app one way while a git runs under its sidecar; sidecar and git are judged apart.
+function End-While-Busy($label, $app, [scriptblock]$end) {
+    Hold 45000
+    Select-Repo 'one'
+    $procs = Wait-Git $app
+    $below = @(Tree $app.Id)
+    & $end $app
+    $null = Wait-Until { if (-not (Get-Process -Id $app.Id -ErrorAction SilentlyContinue) -and -not (Alive $procs)) { $true } } 25
+    Check "job object, $label : the app is gone" (-not (Get-Process -Id $app.Id -ErrorAction SilentlyContinue)) $app.Id
+    foreach ($name in 'riltra-core.exe', 'git.exe') {
+        $mine = @($procs | Where-Object Name -eq $name)
+        $left = @(Alive $mine)
+        Check "job object, $label : $name under the sidecar stopped" ($mine.Count -gt 0 -and $left.Count -eq 0) "$($mine.Count) were running; left: $($left.ProcessId -join ',')"
+    }
+    Hold 0
+    # The webview ends on its own; the next launch must not find its debugging port.
+    $null = Wait-Until { if (-not (Alive $below)) { $true } } 30
 }
 
 # Every file under the given folders: content hash and write time. WAL/SHM kept apart.
@@ -242,8 +268,8 @@ try {
         Check 'notices : the source link answers' ($status -eq 200) "$link -> $status"
     }
 
-    function New-Repo($name, $riltraHome, [switch]$NoIndex) {
-        $r = Join-Path $repos $name
+    function New-Repo($name, $riltraHome, [switch]$NoIndex, $parent = $repos, $folder = $name) {
+        $r = Join-Path $parent $folder
         New-Item -ItemType Directory (Join-Path $r 'src\util') -Force | Out-Null
         Set-Content (Join-Path $r 'src\main.rs') "mod util;`nfn main() { util::text::trim(`"a`"); }"
         Set-Content (Join-Path $r 'src\util\mod.rs') 'pub mod text;'
@@ -404,7 +430,113 @@ try {
     Test-Ui $app
     Close-App $app
 
-    # --- 7. read-only ----------------------------------------------------------------------------
+    # --- 7. default folder without APPDATA and RILTRA_HOME ----------------------------------------
+    # The core's last fallback is the temp folder; the sidecar has a temp folder of its own.
+    # These fixtures are outside the folders of the read-only comparison.
+    $extra = Join-Path $Work 'extra'
+    $fallbackTemp = Join-Path $extra 'tmp'; $fallback = Join-Path $fallbackTemp 'riltra'
+    New-Item -ItemType Directory $fallback | Out-Null
+    $null = New-Repo 'fallback' $fallback -parent $extra
+    Check 'fallback : the fixture registry holds a repository' ((Get-Content (Join-Path $fallback 'registry.json') -Raw) -match 'fallback')
+    $app = Start-App $null '' $fallbackTemp
+    $null = Wait-Until { if ((Text 'folder-state') -notmatch 'Checking') { $true } } 20
+    Open-Settings
+    Check 'fallback : the folder shown is under the temp folder' ((Text 'folder-origin') -eq 'Default' -and (Text 'folder-path') -eq $fallback) (Text 'folder-path')
+    Check 'fallback : its repository is listed' ([bool](Wait-Until { if ((Repo-Options) -eq 'fallback') { $true } } 15)) "$(Repo-Options) | $(Text 'folder-state')"
+    Shot '7-fallback'
+    Close-App $app
+
+    # --- 8. cancel and folder change while the handshake hangs ------------------------------------
+    # For this section only, the installed sidecar is swapped for the slow shim, which waits
+    # and then runs a copy of the same core. The app executable is untouched.
+    $slow = Join-Path $Work 'slowcore'
+    New-Item -ItemType Directory $slow | Out-Null
+    $realCore = Join-Path $slow 'riltra-core-real.exe'
+    Copy-Item $core $realCore
+    @{ data_folder = $h } | ConvertTo-Json | Set-Content (Join-Path $data 'preference.json')
+    try {
+        Copy-Item $Shim $core -Force
+        Set-Content (Join-Path $install 'real_git.txt') $realCore
+        Set-Content (Join-Path $install 'hold_ms.txt') '45000'
+        $app = Start-App $other
+        Click 'retry'
+        $held = Wait-Until { $t = @(Sidecar-Tree $app); if ($t) { , $t } } 15
+        Check 'startup : a sidecar is starting and the folder is being checked' ($held -and (Text 'folder-state') -match 'Checking folder') (Text 'folder-state')
+        $t = Get-Date
+        Click 'cancel-folder'
+        $cancelled = Wait-Text 'folder-state' 'Folder check cancelled' 5
+        Check 'startup : Cancel applies during the handshake' $cancelled ("{0:N1}s : {1}" -f ((Get-Date) - $t).TotalSeconds, (Text 'folder-state'))
+        $null = Wait-Until { if (-not (Alive $held)) { $true } } 5
+        Check 'startup : the cancelled sidecar stopped' ($held -and -not (Alive $held))
+
+        $null = Wait-Until { if ((Text 'folder-state') -notmatch 'Checking') { $true } } 15
+        Click 'retry'
+        $held = Wait-Until { $t = @(Sidecar-Tree $app); if ($t) { , $t } } 15
+        Set-Content (Join-Path $install 'hold_ms.txt') '0'
+        $t = Get-Date
+        Click 'use-default'
+        $switched = [bool](Wait-Until { if ((Repo-Options) -eq 'three') { $true } } 6)
+        Check 'startup : another folder applies during the handshake' $switched ("{0:N1}s : {1}" -f ((Get-Date) - $t).TotalSeconds, (Repo-Options))
+        $null = Wait-Until { if (-not (Alive $held)) { $true } } 5
+        Check 'startup : the sidecar of the old folder stopped' ($held -and -not (Alive $held))
+        Close-App $app
+    }
+    finally {
+        Get-Process riltra-desktop -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$install\*" } | Stop-Process -Force
+        $null = Wait-Until { if (-not (Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$install\*" })) { $true } } 60
+        Copy-Item $realCore $core -Force
+        Remove-Item (Join-Path $install 'real_git.txt'), (Join-Path $install 'hold_ms.txt') -ErrorAction SilentlyContinue
+    }
+    Check 'startup : the installed core is back' ((Sha $core) -eq $CoreSha) (Sha $core)
+
+    # --- 9. the copied command, run in PowerShell ---------------------------------------------------
+    $copyHome = Join-Path $extra 'copy-home'; $run = Join-Path $extra 'copy-run'
+    New-Item -ItemType Directory $copyHome, $run | Out-Null
+    $names = 'demo repo', "it's here", 'a $(Set-Content canary 1) b'
+    foreach ($i in 0..2) { $null = New-Repo $names[$i] $copyHome -NoIndex -parent $extra -folder "copy$i" }
+    $quoted = "'demo repo'", "'it''s here'", "'a `$(Set-Content canary 1) b'"
+    # Runs one command line as the user would, with `riltra` meaning the installed core.
+    function Run-Line($line) {
+        Set-Content (Join-Path $run 'line.ps1') "Set-Alias riltra '$($core.Replace("'", "''"))'`n$line`nexit `$LASTEXITCODE"
+        $env:RILTRA_HOME = $copyHome
+        $p = Start-Process pwsh -ArgumentList '-NoProfile', '-File', 'line.ps1' -WorkingDirectory $run -Wait -PassThru -WindowStyle Hidden
+        $env:RILTRA_HOME = $null
+        $p.ExitCode
+    }
+    @{ data_folder = $copyHome } | ConvertTo-Json | Set-Content (Join-Path $data 'preference.json')
+    $app = Start-App $null
+    foreach ($i in 0..2) {
+        Select-Repo $names[$i]
+        $null = Wait-Until { if ((Text 'strip') -match 'No index') { $true } } 15
+        $label = Page-Eval "(() => { const b = document.querySelector('#strip .command button'); b?.focus(); return b?.innerText ?? '' })()"
+        Check "copy $i : the button names PowerShell" ($label -eq 'Copy PowerShell command') $label
+        $copied = Check-Copy "copy $i : clipboard holds the quoted command" "riltra index --repo $($quoted[$i])"
+        $code = if ($copied) { Run-Line $copied } else { 'not run' }
+        $db = Join-Path $copyHome "index\$($names[$i]).db"
+        Check "copy $i : PowerShell runs the copied text and the index appears" ($code -eq 0 -and (Test-Path -LiteralPath $db)) "exit $code"
+    }
+    Shot '9-copy'
+    Check 'copy : nothing in a name was executed' (-not (Test-Path (Join-Path $run 'canary')))
+    # Control: the same name unquoted does execute, so the check above can fail.
+    $null = Run-Line "riltra index --repo $($names[2])"
+    Check 'copy control : an unquoted name is detected' (Test-Path (Join-Path $run 'canary'))
+    Close-App $app
+
+    # --- 10. job object: window closed, then process killed, both while git runs --------------------
+    @{ data_folder = $h } | ConvertTo-Json | Set-Content (Join-Path $data 'preference.json')
+    $app = Start-App $null
+    End-While-Busy 'window closed' $app { param($a) $null = $a.CloseMainWindow() }
+    Check 'job object, window closed : no instance temp folder left' (@(Get-ChildItem (Join-Path $data 'tmp') -ErrorAction SilentlyContinue).Count -eq 0)
+    $app = Start-App $null
+    End-While-Busy 'process killed' $app { param($a) Stop-Process -Id $a.Id -Force }
+    $left = @(Get-ChildItem (Join-Path $data 'tmp') -ErrorAction SilentlyContinue).Name
+    Note "job object, process killed : instance temp folders left behind: $($left -join ' ')"
+    $app = Start-App $null
+    $swept = Wait-Until { if (-not (@(Get-ChildItem (Join-Path $data 'tmp') -ErrorAction SilentlyContinue).Name | Where-Object { $_ -in $left })) { $true } } 15
+    Check 'job object, process killed : the next start removes what was left' ($left.Count -gt 0 -and $swept) ($left -join ' ')
+    Close-App $app
+
+    # --- 11. read-only ----------------------------------------------------------------------------
     $after = Snapshot $repos, $homes
     $changed = Changed $before $after
     $companions = @($changed | Where-Object { $_ -match '\.db-(wal|shm)$' })

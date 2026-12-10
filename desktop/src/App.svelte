@@ -69,7 +69,7 @@
 {#snippet command(text: string)}
   <p class="command">
     <code>{text}</code>
-    <button onclick={() => copy(text)}>Copy command</button>
+    <button onclick={() => copy(text)}>Copy PowerShell command</button>
   </p>
   {#if sameHome}
     <p class="muted">Run it with the same RILTRA_HOME: <span class="mono">{view!.folder_path}</span></p>
@@ -157,7 +157,6 @@
         <p>Update the viewer. Do not reindex with this core.</p>
       {:else}
         {@render command(`riltra index --repo ${shellArg(view.repo)}`)}
-        {#if shellArg(view.repo) !== view.repo}<p class="muted">Quoted for PowerShell.</p>{/if}
       {/if}
     </div>
   {/if}

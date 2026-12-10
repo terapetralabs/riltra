@@ -66,6 +66,13 @@ pwsh -File e2e/installed.ps1 -Installer <setup.exe> -Work <new folder> -Shim tes
 It sends a real mouse click and zoom keys to the app window, so leave the desktop alone
 while it runs.
 
+## Network
+
+The page needs no network. `additionalBrowserArgs` in `tauri.conf.json` stops the webview
+runtime's own background requests and makes every host name but `localhost` unresolvable
+inside it; it replaces the defaults of `wry`, so those are repeated there. It does not
+cover a connection to a numeric address, and says nothing about UDP.
+
 ## Known limits
 
 - Knowledge and Back/Forward are not built.

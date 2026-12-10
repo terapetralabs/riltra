@@ -8,7 +8,7 @@
   },
   "app": {
     "withGlobalTauri": false,
-    "windows": [{ "title": "Riltra", "width": 1280, "height": 800, "minWidth": 800, "minHeight": 560, "zoomHotkeysEnabled": true }],
+    "windows": [{ "title": "Riltra", "width": 1280, "height": 800, "minWidth": 800, "minHeight": 560, "zoomHotkeysEnabled": true, "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-networking --disable-component-update --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost\"" }],
     "security": {
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost"
     }

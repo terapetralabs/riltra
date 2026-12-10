@@ -212,6 +212,22 @@ function Changed($before, $after) {
     @(@($before.Keys) + @($after.Keys) | Sort-Object -Unique | Where-Object { $before[$_] -ne $after[$_] })
 }
 
+# What the app must leave alone outside its own data: the user's environment variables and
+# MCP client settings. Only hashes and names are kept; nothing of the content is printed.
+function Outside-State {
+    $state = @{}
+    $key = Get-Item HKCU:\Environment
+    foreach ($name in $key.GetValueNames()) { $state["user variable $name"] = "$($key.GetValue($name, $null, 'DoNotExpandEnvironmentNames'))" }
+    foreach ($file in '.codex\config.toml', 'AppData\Roaming\Claude\claude_desktop_config.json', '.config\opencode\opencode.json', '.cursor\mcp.json') {
+        $path = Join-Path $env:USERPROFILE $file
+        if (Test-Path $path) { $state["client config $file"] = Sha $path }
+    }
+    # This file is rewritten all the time by its owner; only its server list is compared.
+    $claude = Join-Path $env:USERPROFILE '.claude.json'
+    if (Test-Path $claude) { $state['client config .claude.json servers'] = "$((Get-Content $claude -Raw | ConvertFrom-Json -AsHashtable).mcpServers | ConvertTo-Json -Depth 20)" }
+    $state
+}
+
 . (Join-Path $PSScriptRoot 'ui.ps1')
 
 try {
@@ -226,6 +242,7 @@ try {
     Set-Content (Join-Path $shimDir 'real_git.txt') $git
     Hold 0
 
+    $outside = Outside-State
     Check 'running as a normal user' (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')) $env:USERNAME
     Note "installer sha256=$(Sha $Installer)  pwsh $($PSVersionTable.PSVersion)  git $(& $git --version)"
     $i = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
@@ -328,12 +345,14 @@ try {
     Open-Settings
     Click 'use-default'
     Check 'use default : the inherited RILTRA_HOME applies' ([bool](Wait-Until { if ((Text 'folder-origin') -eq 'Inherited RILTRA_HOME' -and (Repo-Options) -eq 'three') { $true } })) (Text 'folder-path')
+    Check 'use default : the saved choice is removed' ($null -eq (Get-Content (Join-Path $data 'preference.json') -Raw | ConvertFrom-Json).data_folder)
     $side = @(Tree $app.Id | Where-Object Name -eq 'riltra-core.exe')[0]
     Check 'running sidecar is the installed core' ($side.ExecutablePath -eq $core -and (Sha $side.ExecutablePath) -eq $CoreSha) "pid=$($side.ProcessId)"
 
     Choose-Folder $app $empty
     Check 'empty registry : "No registered repositories"' (Wait-Text 'folder-state' 'No registered repositories') (Text 'folder-state')
     Check 'empty registry : differs from the missing folder' ((Text 'folder-state') -notmatch 'unavailable')
+    Check 'empty registry : active folder, source and core version shown' ((Text 'folder-path') -eq $empty -and (Text 'folder-origin') -eq 'Saved choice' -and (Text 'folder') -match 'riltra 0\.4\.2') ((Text 'folder') -replace '\s+', ' ')
 
     Choose-Folder $app $h
     Check 'chosen folder : its five repositories' ([bool](Wait-Until { if ((Repo-Options) -eq 'bare,new,old,one,two') { $true } })) (Repo-Options)
@@ -549,6 +568,10 @@ try {
     }
     Check 'read-only : nothing else changed' ($real.Count -eq 0) ($real -join ' ')
     Check 'read-only : post-index-change hook never ran' (-not (Test-Path $hookLog))
+    $now = Outside-State
+    $moved = @(Changed $outside $now)
+    $configs = @($outside.Keys | Where-Object { $_ -like 'client config*' })
+    Check 'outside : user variables and MCP client settings unchanged' ($outside.Count -gt $configs.Count -and $configs.Count -gt 0 -and $moved.Count -eq 0) "$($outside.Count - $configs.Count) variables, $($configs.Count) client configs; changed: $($moved -join ', ')"
     # Control: a plain `git status` on the same repository is seen by both detectors.
     & $git -C $one status | Out-Null
     $moved = Changed $after (Snapshot $repos, $homes)

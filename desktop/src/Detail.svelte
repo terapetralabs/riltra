@@ -18,6 +18,9 @@
   const packet = $derived(view.detail.state === "done" ? view.detail.data : null);
   const anchor = $derived(packet?.anchors?.[0] ?? null);
   const context = $derived(anchor?.context?.data ?? null);
+  // The packet carries the notes bound to this code; a count it does not know is said so.
+  const linked = $derived(context?.knowledge?.bindings ?? null);
+  const omitted = (n: number | null | undefined) => (n == null ? "Omitted count unavailable" : String(n));
   const snippet = $derived(packet?.snippets?.find((s: any) => s.id === anchor?.snippet_id) ?? null);
   const at = (a: { path: string; line: number; col: number }) => `${a.path}:${a.line}:${a.col}`;
 
@@ -89,7 +92,6 @@
         {#if context?.anchor?.anchor_uncertainty}<dt>uncertainty</dt><dd>{context.anchor.anchor_uncertainty}</dd>{/if}
         <dt>snapshot</dt><dd>{packet.snapshot?.id ?? "unavailable"}</dd>
         <dt>context</dt><dd>{anchor.context?.status} {anchor.context?.reason ?? ""}</dd>
-        <dt>linked notes</dt><dd>{context?.knowledge?.status ?? "unavailable"} {context?.knowledge?.reason ?? ""}</dd>
         {#if snippet}
           <dt>source check</dt><dd>{snippet.check ?? "none"} ({snippet.status})</dd>
           <dt>digest</dt><dd class="mono">{snippet.digest ?? "none"} {snippet.digest_algorithm ?? ""}</dd>
@@ -98,6 +100,33 @@
         {/if}
         {#if packet.truncation?.truncated}<dt>truncated</dt><dd>{packet.truncation.reasons.join(", ")}</dd>{/if}
       </dl>
+
+      <div id="notes">
+        <h4>Linked notes</h4>
+        {#if !linked}
+          <p class="muted">{context?.knowledge?.status ?? "unavailable"} {context?.knowledge?.reason ?? ""}</p>
+        {:else}
+          <p class="muted">
+            {linked.status} {linked.unresolved_reason ?? ""}
+            {#if linked.truncated || linked.omitted_by_limit || linked.omitted_by_budget}
+              · omitted by limit: {omitted(linked.omitted_by_limit)}, by budget: {omitted(linked.omitted_by_budget)}
+            {/if}
+          </p>
+          <ul>
+            {#each linked.bindings as note}
+              <li class="edge">
+                {note.record.title}<br />
+                <span class="muted">
+                  {note.record.kind} · {note.record.status} · revision {note.record_revision} · {note.relation}
+                  · binding {note.freshness} {note.freshness_reason ?? ""} · {note.verification}{#if note.retracted} · retracted{/if}
+                </span>
+              </li>
+            {:else}
+              <li class="muted">No linked notes returned. This does not establish that there are none.</li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
     </aside>
   </div>
 {/if}

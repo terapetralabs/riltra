@@ -23,6 +23,9 @@ impl B { fn new() -> B { B } }
     $env:RILTRA_HOME = $riltraHome
     & $core init --repo $path --name code | Out-Null
     & $core index --repo code | Out-Null
+    # One note bound to `load`, so the definition has a linked note to list.
+    '{"id":"ui-note","kind":"decision","title":"Load <b>stays</b> bounded","body":"b","status":"active","author":"t","evidence":[]}' | & $core knowledge create --repo code --input - | Out-Null
+    '{"record_id":"ui-note","record_revision":1,"relation":"documents","author":"t","rationale":"r","provenance":"p"}' | & $core knowledge bind --repo code --path src/lib.rs --line 1 --col 8 --input - | Out-Null
     $env:RILTRA_HOME = $null
 }
 
@@ -94,6 +97,23 @@ function Press-Zoom($app, [byte]$vk) {
     return $true
 }
 
+# Press the focused Copy button and read the real clipboard, then put its text back. A
+# clipboard holding something other than text is left alone and the check is skipped.
+function Check-Copy($name, $expected) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $held = [System.Windows.Forms.Clipboard]::GetDataObject()
+    if ($held -and $held.GetFormats().Count -gt 0 -and -not [System.Windows.Forms.Clipboard]::ContainsText()) {
+        Note "$name : skipped, the clipboard holds something that is not text"
+        return
+    }
+    $old = Get-Clipboard -Raw
+    Set-Clipboard -Value 'before-copy'
+    Key 'Enter'
+    $got = Wait-Until { $c = Get-Clipboard -Raw; if ($c -ne 'before-copy') { $c } } 5
+    Check $name ($got -eq $expected) "$got"
+    if ($null -ne $old) { Set-Clipboard -Value $old } else { Set-Clipboard -Value '' }
+}
+
 # The whole flow with the keyboard. $label names the window size in the check lines.
 function Test-Flow($label, [bool]$narrow) {
     Key 'k' 2
@@ -105,6 +125,10 @@ function Test-Flow($label, [bool]$narrow) {
     Key 'Enter'
     Check "$label : Enter searches by name" (Has "document.getElementById('result-0') && /for .load. \(name\)/.test(document.getElementById('search-state').innerText)")
     Check "$label : Tab reaches the first result" (Tab-To "e.id === 'result-0'") (Focused)
+    Key 'Tab'
+    Check "$label : the row has its own Copy anchor" ((Focused) -eq 'copy-0') (Focused)
+    if ($label -eq 'wide') { Check-Copy "$label : a name result copies path:line:col" 'src/lib.rs:1:1' }
+    Key 'Tab' 8
     Key 'Enter'
     Check "$label : opening moves focus to the definition" (Has "document.activeElement.id === 'detail-title'") (Focused)
     Check "$label : relationships are the default tab" (Has "document.querySelector('#callees .edge button') && document.querySelector('#callers .edge')")
@@ -128,6 +152,9 @@ function Test-Flow($label, [bool]$narrow) {
     Key 'Enter'
     Check "$label : the checked source is shown" (Has "/helper\(\)/.test(document.getElementById('source')?.innerText ?? '') && /index-digest-match/.test(document.getElementById('inspector').innerText)")
     Check "$label : source markup stays text, no link" (Has "/<b>bold<\/b>/.test(document.getElementById('source').innerText) && !document.querySelector('#source b, #source a')")
+    $notes = Page-Eval "document.getElementById('notes')?.innerText ?? ''"
+    Check "$label : the linked note is listed as sent" ($notes -match 'Load <b>stays</b> bounded' -and $notes -match 'decision' -and $notes -match 'active' -and $notes -match 'revision 1' -and $notes -match 'documents' -and $notes -match 'binding fresh' -and $notes -match 'Unverified') ($notes -replace '\s+', ' ')
+    Check "$label : the note title stays text" (-not (Page-Eval "!!document.querySelector('#notes b')"))
     Check "$label : Tab reaches the source box" (Tab-To "e.id === 'source'") (Focused)
     Check "$label : the long line scrolls inside the source box" (Has "document.getElementById('source').scrollWidth > document.getElementById('source').clientWidth")
     No-SideScroll "$label source"
@@ -148,6 +175,11 @@ function Test-Flow($label, [bool]$narrow) {
     Key 'Enter'
     Check "$label : words search lists both definitions" (Has "/\(words\)/.test(document.getElementById('search-state')?.innerText) && document.getElementById('result-1')")
     $null = Tab-To "e.id === 'result-0'"
+    if ($label -eq 'wide') {
+        Key 'Tab'
+        Check-Copy "$label : a words result copies path:line" 'src/lib.rs:8'
+        Key 'Tab' 8
+    }
     Key 'Enter'
     Check "$label : ambiguous shows candidates, none chosen" (Has "document.querySelectorAll('#candidates .row').length === 2 && /ambiguous/.test(document.getElementById('detail-state').innerText) && !document.getElementById('source') && !document.getElementById('callers')")
     Shot "ui-$label-candidates"

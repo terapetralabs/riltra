@@ -48,6 +48,8 @@ dd { overflow-wrap: anywhere; }
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
 .tabs [aria-pressed="true"] { border-color: var(--accent); background: var(--selected); }
 .edge { border-bottom: 1px solid var(--line); padding: 4px 0; overflow-wrap: anywhere; }
+.hit { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; margin-bottom: 4px; }
+.hit .row { flex: 1 1 12em; width: auto; min-width: 0; margin: 0; }
 .code, .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; }
 .code.away .results { display: none; }
 .code:not(.away) .detail { display: none; }

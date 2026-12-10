@@ -66,8 +66,8 @@ while it runs.
 
 ## Known limits
 
-- Changes, Knowledge and Back/Forward are not built. Of the design's linked notes only the
-  packet's knowledge status is shown, not the notes; result rows have no Copy anchor.
+- Changes, Knowledge and Back/Forward are not built. Linked notes are listed as the
+  definition packet sends them and cannot be opened, so `confirm_state` is not shown.
 - Core 0.4.2 does not name the calling definition: callers and impact paths show the file
   and the byte range of the call.
 - Process lifetime is designed for Windows only.

@@ -24,6 +24,8 @@
   const results = $derived(view.search.state === "done" ? view.search.data : null);
   const rows = $derived((results?.results ?? []) as any[]);
   const line = (row: any) => row.span?.start_line ?? row.line;
+  // A words result has no column, so its anchor stops at the line.
+  const anchorOf = (row: any) => `${row.path}:${line(row)}${row.span ? `:${row.span.start_col}` : ""}`;
 
   function pick(index: number) {
     if (view.search.state !== "done") return;
@@ -62,12 +64,13 @@
       {/if}
       <ul>
         {#each rows as row, i}
-          <li>
+          <li class="hit">
             <button id={`result-${i}`} class="row" aria-pressed={view.detail.state !== "idle" && i === chosen} onclick={() => pick(i)}>
               <span class="mono">{row.name}</span>
               <span class="muted">{row.kind} · <span class="mono">{row.path}:{line(row)}</span></span>
               {#if row.why}<span class="muted">matched: {row.why.join(", ")}</span>{/if}
             </button>
+            <button id={`copy-${i}`} aria-label={`Copy anchor ${anchorOf(row)}`} onclick={() => copy(anchorOf(row))}>Copy anchor</button>
           </li>
         {/each}
       </ul>

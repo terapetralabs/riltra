@@ -16,6 +16,7 @@ export function indexWords(index: IndexState): string {
     case "fresh": return "fresh";
     case "stale": return `stale: ${index.reasons.join(", ")}`;
     case "no-index": return "No index for this repository";
+    case "unavailable": return `Index facts unavailable: ${index.reasons.join(", ")}`;
     case "schema-older": return "Index schema is older than this viewer";
     case "schema-newer": return "Index schema is newer than this viewer";
     case "unknown": return `${index.status} (unknown to this viewer): ${index.reasons.join(", ")}`;

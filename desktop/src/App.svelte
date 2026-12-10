@@ -2,6 +2,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
+  import Changes from "./Changes.svelte";
   import Code from "./Code.svelte";
   import { shellArg } from "./command";
   import Overview from "./Overview.svelte";
@@ -24,15 +25,24 @@
   listen<View>("view", (e) => show(e.payload)).then(async () => show(await invoke<View | null>("view")));
   listen<string>("problem", (e) => (problem = e.payload));
 
-  let screen = $state<"overview" | "code">("overview");
+  let screen = $state<"overview" | "changes" | "code">("overview");
+  // Set when Code is entered with a definition already chosen, from Changes.
+  let follow = $state(false);
   let text = $state("");
   let mode = $state<"name" | "words">("name");
 
   function search(event: Event) {
     event.preventDefault();
     if (!view?.repo || !text.trim()) return;
+    follow = false;
     screen = "code";
     call("search", { text, mode });
+  }
+  function openTouched(list: number, index: number) {
+    follow = true;
+    call("open", { from: "changes", list, index });
+    screen = "code";
+    focusLater("#detail-title");
   }
   function shortcut(event: KeyboardEvent) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
@@ -57,7 +67,7 @@
   const announcement = $derived.by(() => {
     if (!view) return "Starting";
     const status = view.status.state === "done" ? indexWords(view.status.index) : (words[view.status.state] ?? view.status.state);
-    const code = screen !== "code" ? "" : view.detail.state !== "idle"
+    const code = screen === "changes" ? `Changes ${view.changes.state}. Test candidates ${view.checks.state}.` : screen !== "code" ? "" : view.detail.state !== "idle"
       ? `Definition ${view.detail.state === "done" ? (view.detail.data?.anchors?.[0]?.status ?? "") : view.detail.state}.`
       : view.search.state === "done" ? `${view.search.data?.total ?? 0} results.` : `Search ${view.search.state}.`;
     return `Data folder ${view.folder.state}. ${view.repo ? `${view.repo}: ${status}.` : "No repository selected."} ${code}`;
@@ -91,7 +101,8 @@
   </label>
   <nav aria-label="Views">
     <button id="nav-overview" aria-current={screen === "overview" ? "page" : undefined} onclick={() => (screen = "overview")}>Overview</button>
-    <button id="nav-code" aria-current={screen === "code" ? "page" : undefined} onclick={() => (screen = "code")}>Code</button>
+    <button id="nav-changes" aria-current={screen === "changes" ? "page" : undefined} onclick={() => (screen = "changes")}>Changes</button>
+    <button id="nav-code" aria-current={screen === "code" ? "page" : undefined} onclick={() => { follow = false; screen = "code"; }}>Code</button>
   </nav>
   <form role="search" onsubmit={search}>
     <input id="query" aria-label="Search definitions (Ctrl+K)" placeholder="Search (Ctrl+K)" maxlength="200" disabled={!view?.repo} bind:value={text} />
@@ -161,13 +172,23 @@
     </div>
   {/if}
 
+  {#if view.repo && view.map.state === "done" && view.map.data?.graph_proof === "incompatible"}
+    <div id="proof-strip" class="strip warn">
+      <strong>Relations are withheld: graph_proof incompatible</strong>
+      <p>The relations stored in this index do not pass the core's graph proof check, so none are shown. A full reindex rebuilds them.</p>
+      {@render command(`riltra index --full --repo ${shellArg(view.repo)}`)}
+    </div>
+  {/if}
+
   <main>
     {#if !view.repo}
       <p>Choose a repository.</p>
     {:else}
       <p class="muted mono">{plain(repo?.root ?? "")}</p>
       {#if screen === "code"}
-        {#key view.repo}<Code {view} {call} {copy} />{/key}
+        {#key view.repo}<Code {view} {call} {copy} {follow} />{/key}
+      {:else if screen === "changes"}
+        {#key view.repo}<Changes {view} {call} {copy} open={openTouched} />{/key}
       {:else if view.map.state === "done"}
         {#if view.map.data && (view.map.index.kind === "fresh" || view.map.index.kind === "stale" || view.map.index.kind === "unknown")}
           {#key view.repo}<Overview map={view.map.data} />{/key}

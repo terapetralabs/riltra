@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
+  import { untrack } from "svelte";
   import Detail from "./Detail.svelte";
   import Waiting from "./Waiting.svelte";
   import type { View } from "./types";
@@ -7,7 +8,8 @@
 
   // Search results and the definition picked from them. Every list is a backend payload in
   // backend order; a click names a row of it and nothing else.
-  let { view, call, copy }: {
+  let { view, call, copy, follow = false }: {
+    follow?: boolean;
     view: View;
     call: (command: string, args?: Record<string, unknown>) => void;
     copy: (text: string) => void;
@@ -16,9 +18,12 @@
   let chosen = $state(0);
   let tab = $state<"relations" | "impact" | "source">("relations");
   // Below 1200 px the detail replaces the results; "Back to results" brings them back.
-  let away = $state(false);
+  let away = $state(untrack(() => follow));
+  // A definition chosen elsewhere may still be on its way when this view opens.
+  let expected = untrack(() => follow);
   $effect(() => {
-    if (view.detail.state === "idle") away = false;
+    if (view.detail.state !== "idle") expected = false;
+    else if (!expected) away = false;
   });
 
   const results = $derived(view.search.state === "done" ? view.search.data : null);

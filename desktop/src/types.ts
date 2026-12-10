@@ -4,11 +4,12 @@
 export type IndexState =
   | { kind: "fresh" | "no-index" | "schema-older" | "schema-newer" }
   | { kind: "stale"; reasons: string[] }
+  | { kind: "unavailable"; reasons: string[] }
   | { kind: "unknown"; status: string; reasons: string[] };
 
 export type Panel =
   | { state: "idle" | "queued" | "loading" | "cancelled" | "timed-out" }
-  | { state: "done"; list: number; index: IndexState; data: any }
+  | { state: "done"; list: number; at: number; index: IndexState; data: any }
   | { state: "failed"; error: string; message: string };
 
 export type FolderState =
@@ -32,6 +33,9 @@ export interface View {
   callers: Panel;
   callees: Panel;
   impact: Panel;
+  changeset: { scope: "all" | "unstaged" | "staged" | "compare"; base: string | null } | null;
+  changes: Panel;
+  checks: Panel;
 }
 
 export interface Area {

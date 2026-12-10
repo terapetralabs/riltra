@@ -14,13 +14,16 @@ use serde_json::Value;
 
 /// The tools the built flows need. Everything else is refused here, whoever asks,
 /// `riltra_code_semantic` (which can start a provider) included.
-pub const ALLOWLIST: [&str; 6] = [
+pub const ALLOWLIST: [&str; 9] = [
     "riltra_repo_list",
     "riltra_repo_status",
     "riltra_project_map",
     "riltra_code_search",
     "riltra_code_query",
     "riltra_code_packet",
+    "riltra_code_callers",
+    "riltra_code_callees",
+    "riltra_code_impact",
 ];
 
 #[derive(Clone)]

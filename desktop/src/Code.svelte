@@ -14,6 +14,7 @@
   } = $props();
 
   let chosen = $state(0);
+  let tab = $state<"relations" | "impact" | "source">("relations");
   // Below 1200 px the detail replaces the results; "Back to results" brings them back.
   let away = $state(false);
   $effect(() => {
@@ -76,7 +77,7 @@
   {#if view.detail.state !== "idle"}
     <section class="detail" aria-labelledby="detail-title">
       <button id="back" class="back" onclick={back}>Back to results</button>
-      <Detail {view} {call} {copy} />
+      <Detail {view} {call} {copy} bind:tab />
     </section>
   {/if}
 </div>

@@ -1,0 +1,192 @@
+# SPDX-License-Identifier: Apache-2.0
+# Code flow, relations, impact and Overview in a running app: keyboard only, a 1024x720
+# window and 200% zoom. Dot-sourced by installed.ps1, whose helpers it uses (Check, Note,
+# Wait-Until, Page-Eval, Page-Send, Shot). New-UiRepo writes the repository it expects.
+
+function New-UiRepo($git, $core, $path, $riltraHome) {
+    New-Item -ItemType Directory (Join-Path $path 'src') -Force | Out-Null
+    Set-Content (Join-Path $path 'src\lib.rs') @'
+pub fn load() -> u32 {
+    let _s = "<b>bold</b> https://example.invalid/a-very-long-line-that-cannot-wrap-because-a-source-box-scrolls-sideways-inside-itself-and-never-moves-the-page-around-it-at-any-size";
+    helper()
+}
+fn helper() -> u32 { 1 }
+pub fn run_all() -> u32 { load() }
+struct A; struct B;
+impl A { fn new() -> A { A } }
+impl B { fn new() -> B { B } }
+'@
+    & $git -C $path init -q
+    & $git -C $path config core.autocrlf false
+    & $git -C $path add -A
+    & $git -C $path -c user.name=t -c user.email=t@example.invalid commit -q -m base
+    $env:RILTRA_HOME = $riltraHome
+    & $core init --repo $path --name code | Out-Null
+    & $core index --repo code | Out-Null
+    $env:RILTRA_HOME = $null
+}
+
+Add-Type -Namespace W -Name V -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr w);
+[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, IntPtr extra);
+'@
+$null = [W.V]::SetProcessDPIAware()
+
+$keys = @{ Enter = 13; Tab = 9; Space = 32; ArrowDown = 40; k = 75 }
+function Key($name, [int]$modifiers = 0) {
+    $e = @{ key = $(if ($name -eq 'Space') { ' ' } else { $name }); code = $(if ($name -eq 'k') { 'KeyK' } else { $name }); windowsVirtualKeyCode = $keys[$name]; modifiers = $modifiers }
+    $down = $e.Clone(); $down.type = 'keyDown'
+    if ($name -eq 'Enter') { $down.text = "`r" } elseif ($name -eq 'Space') { $down.text = ' ' }
+    $null = Page-Send 'Input.dispatchKeyEvent' $down
+    $e.type = 'keyUp'
+    $null = Page-Send 'Input.dispatchKeyEvent' $e
+    Start-Sleep -Milliseconds 80
+}
+function Focused { Page-Eval "(() => { const e = document.activeElement; return e.id || e.dataset.area || (e.innerText || '').split('\n')[0] })()" }
+# Press Tab until the focused element matches; every stop must show a focus outline.
+function Tab-To([string]$test, [int]$limit = 60) {
+    for ($i = 0; $i -lt $limit; $i++) {
+        if (Page-Eval "(() => { const e = document.activeElement; return !!($test) })()") { return $true }
+        Key 'Tab'
+        if (Page-Eval "document.activeElement !== document.body && getComputedStyle(document.activeElement).outlineStyle === 'none'") { $script:noOutline += @(Focused) }
+    }
+    return $false
+}
+function Has($js, $seconds = 15) { [bool](Wait-Until { if (Page-Eval "!!($js)") { $true } } $seconds) }
+function Shown($selector) { "(() => { const e = document.querySelector('$selector'); return e && e.getClientRects().length > 0 })()" }
+function No-SideScroll($where) {
+    $w = Page-Eval '[document.documentElement.scrollWidth, document.documentElement.clientWidth].join(" ")'
+    $a, $b = "$w".Split(' ')
+    Check "$where : the page does not scroll sideways" ([int]$a -le [int]$b) "$a / $b"
+}
+function Size-Text { Page-Eval '`${innerWidth}x${innerHeight} dpr ${devicePixelRatio}`' }
+
+# Real input: zoom hotkeys are handled by the webview itself, not by the page.
+function Press-Zoom($app, [byte]$vk) {
+    $null = [W.V]::SetForegroundWindow($app.MainWindowHandle)
+    Start-Sleep -Milliseconds 200
+    if ([W.V]::GetForegroundWindow() -ne $app.MainWindowHandle) { return $false }
+    [W.V]::keybd_event(0x11, 0, 0, [IntPtr]::Zero)
+    [W.V]::keybd_event($vk, 0, 0, [IntPtr]::Zero)
+    [W.V]::keybd_event($vk, 0, 2, [IntPtr]::Zero)
+    [W.V]::keybd_event(0x11, 0, 2, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 300
+    return $true
+}
+
+# The whole flow with the keyboard. $label names the window size in the check lines.
+function Test-Flow($label, [bool]$narrow) {
+    Key 'k' 2
+    Check "$label : Ctrl+K focuses the search box" ((Focused) -eq 'query') (Focused)
+    Page-Eval "document.getElementById('query').value = ''; true" | Out-Null
+    # Name search: keyboard back to the mode first, in case an earlier round left Words.
+    Page-Eval "(() => { const s = document.getElementById('query-mode'); s.value = 'name'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null
+    $null = Page-Send 'Input.insertText' @{ text = 'load' }
+    Key 'Enter'
+    Check "$label : Enter searches by name" (Has "document.getElementById('result-0') && /for .load. \(name\)/.test(document.getElementById('search-state').innerText)")
+    Check "$label : Tab reaches the first result" (Tab-To "e.id === 'result-0'") (Focused)
+    Key 'Enter'
+    Check "$label : opening moves focus to the definition" (Has "document.activeElement.id === 'detail-title'") (Focused)
+    Check "$label : relationships are the default tab" (Has "document.querySelector('#callees .edge button') && document.querySelector('#callers .edge')")
+    $rel = Page-Eval "document.getElementById('callers').innerText + document.getElementById('callees').innerText"
+    Check "$label : backend labels as sent" ($rel -match 'POTENTIAL_CALL' -and $rel -match 'Unverified' -and $rel -match 'src/lib\.rs bytes \d+.\d+ calls load' -and $rel -match 'helper')
+    No-SideScroll "$label relations"
+    if ($narrow) {
+        Check "$label : the definition replaces the results" ((Page-Eval (Shown '#back')) -and -not (Page-Eval (Shown '#results')))
+    } else {
+        Check "$label : results and definition side by side" ((Page-Eval (Shown '#results')) -and (Page-Eval (Shown '#detail-title')) -and -not (Page-Eval (Shown '#back')))
+    }
+    Check "$label : Tab reaches Impact" (Tab-To "e.id === 'tab-impact'") (Focused)
+    Key 'Space'
+    Check "$label : impact verdict is UNKNOWN, partial" (Has "document.getElementById('verdict')?.innerText === 'UNKNOWN' && /partial/.test(document.getElementById('impact').innerText)")
+    Check "$label : name-match paths hidden until asked" (Has "document.getElementById('show-candidates') && !/calls load/.test(document.querySelector('#impact ul').innerText)")
+    Check "$label : Tab reaches the candidates box" (Tab-To "e.id === 'show-candidates'") (Focused)
+    Key 'Space'
+    Check "$label : asked, the name-match paths show" (Has "/calls load/.test(document.querySelector('#impact ul').innerText)")
+    No-SideScroll "$label impact"
+    Check "$label : Tab reaches Source" (Tab-To "e.id === 'tab-source'") (Focused)
+    Key 'Enter'
+    Check "$label : the checked source is shown" (Has "/helper\(\)/.test(document.getElementById('source')?.innerText ?? '') && /index-digest-match/.test(document.getElementById('inspector').innerText)")
+    Check "$label : source markup stays text, no link" (Has "/<b>bold<\/b>/.test(document.getElementById('source').innerText) && !document.querySelector('#source b, #source a')")
+    Check "$label : Tab reaches the source box" (Tab-To "e.id === 'source'") (Focused)
+    Check "$label : the long line scrolls inside the source box" (Has "document.getElementById('source').scrollWidth > document.getElementById('source').clientWidth")
+    No-SideScroll "$label source"
+    Shot "ui-$label-source"
+    if ($narrow) {
+        Check "$label : Tab reaches Back to results" (Tab-To "e.id === 'back'") (Focused)
+        Key 'Enter'
+        Check "$label : Back returns focus to the picked result" (Has "document.activeElement.id === 'result-0'") (Focused)
+    }
+
+    # Words: two definitions of one name in one file, so the backend offers candidates.
+    Key 'k' 2
+    $null = Page-Send 'Input.insertText' @{ text = 'new' }
+    Key 'Tab'
+    Key 'ArrowDown'
+    Check "$label : the mode is chosen with the arrow keys" ((Page-Eval "document.getElementById('query-mode').value") -eq 'words')
+    Key 'Tab' 8
+    Key 'Enter'
+    Check "$label : words search lists both definitions" (Has "/\(words\)/.test(document.getElementById('search-state')?.innerText) && document.getElementById('result-1')")
+    $null = Tab-To "e.id === 'result-0'"
+    Key 'Enter'
+    Check "$label : ambiguous shows candidates, none chosen" (Has "document.querySelectorAll('#candidates .row').length === 2 && /ambiguous/.test(document.getElementById('detail-state').innerText) && !document.getElementById('source') && !document.getElementById('callers')")
+    Shot "ui-$label-candidates"
+    No-SideScroll "$label candidates"
+    $null = Tab-To "e.closest('#candidates')"
+    Key 'Enter'
+    Check "$label : a candidate opens its definition" (Has "/src\/lib\.rs:8:/.test(document.getElementById('detail-title').innerText)") (Page-Eval "document.getElementById('detail-title').innerText")
+}
+
+function Test-Overview($label, [bool]$narrow) {
+    $null = Tab-To "e.id === 'nav-overview'"
+    Key 'Enter'
+    Check "$label overview : opened with the keyboard" (Has "document.querySelector('.areas .row')")
+    $null = Tab-To "e.matches('.areas .row')"
+    $area = Focused
+    Key 'Enter'
+    Check "$label overview : focus moves to the chosen area" (Has "document.activeElement.id === 'area-title'") (Focused)
+    No-SideScroll "$label overview"
+    Shot "ui-$label-overview"
+    if ($narrow) {
+        $null = Tab-To "e.id === 'back-areas'"
+        Key 'Enter'
+        Check "$label overview : Back returns to the area row" (Has "document.activeElement.matches('.areas .row')") "$area / $(Focused)"
+    }
+    $null = Tab-To "e.id === 'nav-code'"
+    Key 'Enter'
+}
+
+function Test-Ui($app) {
+    $script:noOutline = @()
+    Check 'ui : repository chosen' (Has "[...document.getElementById('repo').options].some(o => o.value === 'code')")
+    Page-Eval "(() => { const s = document.getElementById('repo'); s.value = 'code'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null
+    Check 'ui : index is fresh' (Has "/Index: fresh/.test(document.getElementById('index-status').innerText)")
+    $scale = [W.V]::GetDpiForWindow($app.MainWindowHandle) / 96
+    $size = { param($w, $h) $null = [W.V]::SetWindowPos($app.MainWindowHandle, [IntPtr]::Zero, 20, 20, [int]($w * $scale), [int]($h * $scale), 4); Start-Sleep -Milliseconds 500 }
+
+    & $size 1400 900
+    Note "wide: window 1400x900, display scale $scale, page $(Size-Text)"
+    Test-Flow 'wide' $false
+    Test-Overview 'wide' $false
+
+    & $size 1024 720
+    Note "1024x720: page $(Size-Text)"
+    Test-Flow '1024x720' $true
+    Test-Overview '1024x720' $true
+
+    $before = [double](Page-Eval 'devicePixelRatio')
+    $width = [int](Page-Eval 'innerWidth')
+    $sent = $true
+    foreach ($step in 1..5) { $sent = (Press-Zoom $app 0xBB) -and $sent }
+    $zoomed = [double](Page-Eval 'devicePixelRatio')
+    Check 'zoom 200% : reached with Ctrl and plus' ($sent -and [math]::Abs($zoomed / $before - 2) -lt 0.05) "page $(Size-Text), from width $width"
+    Test-Flow 'zoom200' $true
+    Test-Overview 'zoom200' $true
+    $null = Press-Zoom $app 0x30
+    Check 'zoom : Ctrl+0 restores 100%' ([math]::Abs([double](Page-Eval 'devicePixelRatio') - $before) -lt 0.01) (Size-Text)
+    Check 'ui : every Tab stop showed a focus outline' ($script:noOutline.Count -eq 0) (($script:noOutline | Sort-Object -Unique) -join ', ')
+}

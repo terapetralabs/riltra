@@ -24,6 +24,15 @@ export function indexWords(index: IndexState): string {
 
 export const busy = (p: Panel) => p.state === "loading" || p.state === "queued";
 
-/** Move focus once the page has rendered the element. */
-export const focusLater = (selector: string) =>
-  requestAnimationFrame(() => document.querySelector<HTMLElement>(selector)?.focus());
+/** Where an edge's call is: core 0.4.2 sends the file and a byte range, no caller name. */
+export const callSite = (edge: any) =>
+  edge.caller_span ? `${edge.caller_path} bytes ${edge.caller_span[0]}–${edge.caller_span[1]}` : edge.caller_path;
+
+/** Move focus once the page shows the element: an answer can arrive several frames later. */
+export function focusLater(selector: string, frames = 120) {
+  requestAnimationFrame(() => {
+    const element = document.querySelector<HTMLElement>(selector);
+    if (element?.getClientRects().length) element.focus();
+    else if (frames > 0) focusLater(selector, frames - 1);
+  });
+}

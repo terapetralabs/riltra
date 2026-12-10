@@ -1,12 +1,15 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
+  import Impact from "./Impact.svelte";
+  import Relations from "./Relations.svelte";
   import Waiting from "./Waiting.svelte";
   import type { View } from "./types";
   import { focusLater, indexWords } from "./words";
 
   // One `riltra_code_packet` answer: candidates to choose from, or a definition with the
   // source the backend checked against its index. All text is rendered as text.
-  let { view, call, copy }: {
+  let { view, call, copy, tab = $bindable() }: {
+    tab: "relations" | "impact" | "source";
     view: View;
     call: (command: string, args?: Record<string, unknown>) => void;
     copy: (text: string) => void;
@@ -17,6 +20,14 @@
   const context = $derived(anchor?.context?.data ?? null);
   const snippet = $derived(packet?.snippets?.find((s: any) => s.id === anchor?.snippet_id) ?? null);
   const at = (a: { path: string; line: number; col: number }) => `${a.path}:${a.line}:${a.col}`;
+
+  // A tab that has nothing yet asks for it; the adapter ignores a repeated request.
+  $effect(() => {
+    if (!anchor?.resolved) return;
+    if (tab === "relations" && (view.callers.state === "idle" || view.callees.state === "idle")) call("relations");
+    if (tab === "impact" && view.impact.state === "idle") call("impact");
+  });
+  const tabs = [["relations", "Relationships"], ["impact", "Impact"], ["source", "Source"]] as const;
 
   function choose(index: number) {
     if (view.detail.state !== "done") return;
@@ -50,8 +61,16 @@
 {:else}
   <div class="body">
     <div class="content">
-      <h3>Source</h3>
-      {#if snippet?.status === "available"}
+      <div class="tabs" role="group" aria-label="Definition views">
+        {#each tabs as [id, label]}
+          <button id={`tab-${id}`} aria-pressed={tab === id} onclick={() => (tab = id)}>{label}</button>
+        {/each}
+      </div>
+      {#if tab === "relations"}
+        <Relations {view} {call} />
+      {:else if tab === "impact"}
+        <Impact {view} {call} />
+      {:else if snippet?.status === "available"}
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrollable box must be reachable) -->
         <pre id="source" tabindex="0" aria-label="Source of the definition">{snippet.text}</pre>
       {:else}

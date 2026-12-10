@@ -45,6 +45,9 @@ pre { margin: 0; padding: 8px; overflow: auto; max-height: 50vh; background: var
 h2[tabindex] { overflow-wrap: anywhere; }
 dd { overflow-wrap: anywhere; }
 /* Narrow: one thing at a time. The detail replaces the results until "Back to results". */
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.tabs [aria-pressed="true"] { border-color: var(--accent); background: var(--selected); }
+.edge { border-bottom: 1px solid var(--line); padding: 4px 0; overflow-wrap: anywhere; }
 .code, .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; }
 .code.away .results { display: none; }
 .code:not(.away) .detail { display: none; }

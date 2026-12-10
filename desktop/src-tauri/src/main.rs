@@ -121,6 +121,16 @@ fn open(app: State<'_, App>, from: Pick, list: u64, index: usize) -> Result<(), 
 }
 
 #[tauri::command]
+fn relations(app: State<'_, App>) -> Result<(), String> {
+    send(&app, Cmd::Relations)
+}
+
+#[tauri::command]
+fn impact(app: State<'_, App>) -> Result<(), String> {
+    send(&app, Cmd::Impact)
+}
+
+#[tauri::command]
 fn cancel(app: State<'_, App>, target: Target) -> Result<(), String> {
     send(&app, Cmd::Cancel(target))
 }
@@ -176,6 +186,8 @@ fn main() {
             reload,
             search,
             open,
+            relations,
+            impact,
             retry,
             cancel,
             choose_folder,

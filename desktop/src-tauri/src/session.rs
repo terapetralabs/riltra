@@ -28,6 +28,9 @@ pub enum Target {
     Map,
     Search,
     Detail,
+    Callers,
+    Callees,
+    Impact,
 }
 
 /// Search by definition name, or by words (`riltra_code_query`).
@@ -51,7 +54,16 @@ pub struct Query {
 pub enum Pick {
     Results,
     Candidates,
+    Callees,
 }
+
+/// Everything that hangs on the open definition.
+const OF_DEFINITION: [Target; 4] = [
+    Target::Detail,
+    Target::Callers,
+    Target::Callees,
+    Target::Impact,
+];
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
@@ -108,6 +120,9 @@ pub struct View {
     pub query: Option<Query>,
     pub search: Panel,
     pub detail: Panel,
+    pub callers: Panel,
+    pub callees: Panel,
+    pub impact: Panel,
 }
 
 #[derive(Clone)]
@@ -134,6 +149,9 @@ pub enum Cmd {
         list: u64,
         index: usize,
     },
+    /// Ask for callers and callees, or for impact, of the open definition.
+    Relations,
+    Impact,
     Cancel(Target),
     /// Replace the request timeout (tests).
     Timeout(Duration),
@@ -216,6 +234,9 @@ impl<E: Fn(View)> Session<E> {
             Target::Map => Some(&mut self.view.map),
             Target::Search => Some(&mut self.view.search),
             Target::Detail => Some(&mut self.view.detail),
+            Target::Callers => Some(&mut self.view.callers),
+            Target::Callees => Some(&mut self.view.callees),
+            Target::Impact => Some(&mut self.view.impact),
         }
     }
 
@@ -239,6 +260,7 @@ impl<E: Fn(View)> Session<E> {
         let panel = match from {
             Pick::Results => &self.view.search,
             Pick::Candidates => &self.view.detail,
+            Pick::Callees => &self.view.callees,
         };
         let Panel::Done {
             list: shown,
@@ -266,8 +288,39 @@ impl<E: Fn(View)> Session<E> {
                 let row = data["anchors"][0]["candidates"].get(index)?;
                 json!({ "path": row["path"], "line": row["line"], "col": row["col"] })
             }
+            // Only a name as written: the backend resolves it or lists candidates.
+            Pick::Callees => json!({ "target": data["edges"].get(index)?["callee_name"] }),
         };
         Some(selector)
+    }
+
+    /// `path`, `line` and `col` of the definition on screen, if the backend resolved one.
+    fn anchor(&self) -> Option<Value> {
+        let Panel::Done {
+            data: Some(data), ..
+        } = &self.view.detail
+        else {
+            return None;
+        };
+        let at = &data["anchors"][0]["resolved"];
+        at.is_object()
+            .then(|| json!({ "path": at["path"], "line": at["line"], "col": at["col"] }))
+    }
+
+    fn relate(&mut self, targets: &[Target]) {
+        if self.anchor().is_none() {
+            return;
+        }
+        let mut asked = false;
+        for target in targets {
+            if self.panel(*target).is_some_and(|p| *p == Panel::Idle) {
+                self.enqueue(*target);
+                asked = true;
+            }
+        }
+        if asked {
+            self.publish();
+        }
     }
 
     fn set(&mut self, target: Target, panel: Panel) {
@@ -313,6 +366,9 @@ impl<E: Fn(View)> Session<E> {
         self.view.query = None;
         self.view.search = Panel::Idle;
         self.view.detail = Panel::Idle;
+        self.view.callers = Panel::Idle;
+        self.view.callees = Panel::Idle;
+        self.view.impact = Panel::Idle;
         self.selector = None;
     }
 
@@ -364,6 +420,8 @@ impl<E: Fn(View)> Session<E> {
                         self.enqueue(Target::Search);
                     }
                     if self.selector.is_some() {
+                        // Relations are asked for again once the definition is back.
+                        self.drop_panels(&OF_DEFINITION).await;
                         self.enqueue(Target::Detail);
                     }
                     self.publish();
@@ -375,7 +433,8 @@ impl<E: Fn(View)> Session<E> {
                     && text.chars().count() <= 200
                     && !text.chars().any(char::is_control);
                 if valid && self.view.repo.is_some() {
-                    self.drop_panels(&[Target::Search, Target::Detail]).await;
+                    self.drop_panels(&OF_DEFINITION).await;
+                    self.drop_panels(&[Target::Search]).await;
                     self.selector = None;
                     self.view.query = Some(Query { text, mode });
                     self.enqueue(Target::Search);
@@ -384,12 +443,14 @@ impl<E: Fn(View)> Session<E> {
             }
             Cmd::Open { from, list, index } => {
                 if let Some(selector) = self.picked(from, list, index) {
-                    self.drop_panels(&[Target::Detail]).await;
+                    self.drop_panels(&OF_DEFINITION).await;
                     self.selector = Some(selector);
                     self.enqueue(Target::Detail);
                     self.publish();
                 }
             }
+            Cmd::Relations => self.relate(&[Target::Callers, Target::Callees]),
+            Cmd::Impact => self.relate(&[Target::Impact]),
             Cmd::Cancel(target) => {
                 let running = self.flight.as_ref().is_some_and(|f| f.target == target);
                 if !running && !self.queue.contains(&target) {
@@ -462,6 +523,16 @@ impl<E: Fn(View)> Session<E> {
                 "riltra_code_packet",
                 json!({ "repo": repo, "anchors": [self.selector] }),
             ),
+            Target::Callers | Target::Callees | Target::Impact => {
+                let mut args = self.anchor().unwrap_or_else(|| json!({}));
+                args["repo"] = json!(repo);
+                let tool = match target {
+                    Target::Callers => "riltra_code_callers",
+                    Target::Callees => "riltra_code_callees",
+                    _ => "riltra_code_impact",
+                };
+                (tool, args)
+            }
         };
         let sent = match &self.sidecar {
             Some(sidecar) => sidecar.send(tool, args).await,
@@ -518,7 +589,11 @@ impl<E: Fn(View)> Session<E> {
                 Target::Folder => None,
                 Target::Status => Some(verdict::from_status(&payload)),
                 Target::Map => Some(verdict::from_map(&payload)),
-                Target::Search | Target::Detail => Some(verdict::from_code(&payload)),
+                Target::Search
+                | Target::Detail
+                | Target::Callers
+                | Target::Callees
+                | Target::Impact => Some(verdict::from_code(&payload)),
             };
             match index {
                 Some(index) => self.accept(target, index, Some(payload)),
@@ -584,6 +659,9 @@ pub async fn run(
         query: None,
         search: Panel::Idle,
         detail: Panel::Idle,
+        callers: Panel::Idle,
+        callees: Panel::Idle,
+        impact: Panel::Idle,
     };
     let mut session = Session {
         config,

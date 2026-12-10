@@ -29,6 +29,9 @@ export interface View {
   query: { text: string; mode: "name" | "words" } | null;
   search: Panel;
   detail: Panel;
+  callers: Panel;
+  callees: Panel;
+  impact: Panel;
 }
 
 export interface Area {

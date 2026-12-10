@@ -1,8 +1,9 @@
 # Riltra desktop viewer (P0 foundation, Windows only)
 
 A read-only window over the bundled `riltra mcp`: data folder → repository → index status →
-Overview list. Nothing here is released. See the open licence decision in
-`docs/licensing.md`.
+Overview list, and Code: search a definition by name or words → choose among candidates when
+the backend says ambiguous → source and evidence → relationships and impact. Nothing here is
+released. See the open licence decision in `docs/licensing.md`.
 
 ## Layout
 
@@ -16,6 +17,7 @@ Overview list. Nothing here is released. See the open licence decision in
 | `src/` | Svelte page; renders snapshots, holds no results |
 | `testkit/gitshim` | a slow `git` for tests, never bundled |
 | `e2e/installed.ps1` | install, drive, check that nothing changed, uninstall |
+| `e2e/ui.ps1` | the Code flow and Overview by keyboard, at 1024×720 and 200% zoom |
 
 ## Build and test
 
@@ -58,9 +60,15 @@ cargo build --release --manifest-path testkit/gitshim/Cargo.toml
 pwsh -File e2e/installed.ps1 -Installer <setup.exe> -Work <new folder> -Shim testkit/gitshim/target/release/git.exe
 ```
 
+It sends zoom keys to the app window, so leave the desktop alone while it runs.
+
 ## Known limits
 
-- Only Overview exists. Changes, Code, Knowledge, search and Back/Forward are not built.
+- Changes, Knowledge and Back/Forward are not built. Linked notes show only what the
+  definition packet says about them.
+- Core 0.4.2 does not name the calling definition: callers and impact paths show the file
+  and the byte range of the call.
 - Process lifetime is designed for Windows only.
 - The silent uninstaller keeps the app data folder and a registry key under `HKCU\Software`.
-- Layout at 1024 × 720, 200 % text zoom and keyboard-only use have not been checked.
+- Zoom was checked as webview page zoom (Ctrl and plus), not as the Windows text size
+  setting. Screen readers have not been checked.

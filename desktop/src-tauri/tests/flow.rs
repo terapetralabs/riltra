@@ -220,7 +220,15 @@ impl App {
     /// No snapshot ever showed a payload that belongs to another repository.
     fn assert_no_foreign_payload(&self) {
         for view in &self.seen {
-            for panel in [&view.status, &view.map, &view.search, &view.detail] {
+            for panel in [
+                &view.status,
+                &view.map,
+                &view.search,
+                &view.detail,
+                &view.callers,
+                &view.callees,
+                &view.impact,
+            ] {
                 if let Panel::Done {
                     data: Some(data), ..
                 } = panel
@@ -622,6 +630,75 @@ async fn a_reply_for_an_earlier_search_or_selection_never_appears() {
             .await
             .is_err()
     );
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relations_and_impact_belong_to_the_open_definition() {
+    let fx = Fixture::new("relations");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    let ran = |p: &Panel| matches!(p, Panel::Done { .. });
+
+    // Without a resolved definition there is nothing to relate.
+    let v = app.searched("new", Mode::Words).await;
+    let (list, _) = done(&v.search);
+    app.opened(Pick::Results, list, 0).await;
+    app.send(Cmd::Relations);
+    app.send(Cmd::Impact);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), app.views.recv())
+            .await
+            .is_err()
+    );
+
+    let v = app.searched("main", Mode::Name).await;
+    let (list, _) = done(&v.search);
+    app.opened(Pick::Results, list, 0).await;
+    app.send(Cmd::Relations);
+    let v = app
+        .until("relations", |v| ran(&v.callers) && ran(&v.callees))
+        .await;
+    let (list, callees) = done(&v.callees);
+    assert_eq!(callees["edges"][0]["callee_name"], "one");
+    assert_eq!(callees["edges"][0]["kind"], "POTENTIAL_CALL");
+    assert_eq!(v.impact, Panel::Idle, "impact is asked for on its own");
+
+    // A callee is only a name: it is looked up, and everything of `main` goes.
+    let v = app.opened(Pick::Callees, list, 0).await;
+    assert_eq!(done(&v.detail).1["snippets"][0]["text"], "fn one() {}");
+    assert_eq!((&v.callers, &v.callees), (&Panel::Idle, &Panel::Idle));
+
+    app.send(Cmd::Impact);
+    let v = app.until("impact", |v| ran(&v.impact)).await;
+    let (_, impact) = done(&v.impact);
+    assert_eq!(impact["verdict"], "UNKNOWN");
+    assert_eq!(impact["completeness"]["status"], "partial");
+
+    // A running relation request is not waited for once another definition is opened.
+    let v = app.searched("main", Mode::Name).await;
+    let (list, _) = done(&v.search);
+    app.opened(Pick::Results, list, 0).await;
+    fx.hold(20_000);
+    app.send(Cmd::Relations);
+    app.until("running", |v| v.callers == Panel::Loading).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    fx.hold(0);
+    let started = Instant::now();
+    let v = app.opened(Pick::Results, list, 0).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "waited for the relations"
+    );
+    assert_eq!((&v.callers, &v.callees), (&Panel::Idle, &Panel::Idle));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), app.views.recv())
+            .await
+            .is_err()
+    );
+    app.assert_no_foreign_payload();
     app.stop().await;
 }
 

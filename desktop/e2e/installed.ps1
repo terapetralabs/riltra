@@ -67,15 +67,21 @@ function Page-Eval([string]$js) {
     if ($reply.result.exceptionDetails) { throw "page script failed: $($reply.result.exceptionDetails.exception.description)" }
     $reply.result.result.value
 }
-function Shot($name) {
+function Page-Send([string]$method, $params) {
     $page = @(Invoke-RestMethod "http://127.0.0.1:$port/json" -TimeoutSec 5 | Where-Object { $_.type -eq 'page' })[0]
     $ws = [Net.WebSockets.ClientWebSocket]::new(); $none = [Threading.CancellationToken]::None
     $null = $ws.ConnectAsync([uri]$page.webSocketDebuggerUrl, $none).GetAwaiter().GetResult()
-    $null = $ws.SendAsync([ArraySegment[byte]]::new([Text.Encoding]::UTF8.GetBytes('{"id":1,"method":"Page.captureScreenshot"}')), 'Text', $true, $none).GetAwaiter().GetResult()
+    $msg = @{ id = 1; method = $method; params = $params } | ConvertTo-Json -Depth 4 -Compress
+    $null = $ws.SendAsync([ArraySegment[byte]]::new([Text.Encoding]::UTF8.GetBytes($msg)), 'Text', $true, $none).GetAwaiter().GetResult()
     $buf = [byte[]]::new(65536); $all = [IO.MemoryStream]::new()
     do { $r = $ws.ReceiveAsync([ArraySegment[byte]]::new($buf), $none).GetAwaiter().GetResult(); $all.Write($buf, 0, $r.Count) } until ($r.EndOfMessage)
     $ws.Dispose()
-    $png = ([Text.Encoding]::UTF8.GetString($all.ToArray()) | ConvertFrom-Json).result.data
+    $reply = [Text.Encoding]::UTF8.GetString($all.ToArray()) | ConvertFrom-Json
+    if ($reply.error) { throw "$method failed: $($reply.error.message)" }
+    $reply.result
+}
+function Shot($name) {
+    $png = (Page-Send 'Page.captureScreenshot' @{}).data
     [IO.File]::WriteAllBytes((Join-Path $Work "$name.png"), [Convert]::FromBase64String($png))
 }
 function Text($id) { Page-Eval "document.getElementById('$id')?.innerText ?? ''" }
@@ -180,6 +186,8 @@ function Changed($before, $after) {
     @(@($before.Keys) + @($after.Keys) | Sort-Object -Unique | Where-Object { $before[$_] -ne $after[$_] })
 }
 
+. (Join-Path $PSScriptRoot 'ui.ps1')
+
 try {
     # --- 0. fixtures ------------------------------------------------------------------
     $git = (Get-Command git).Source
@@ -273,6 +281,10 @@ try {
     Set-Content (Join-Path $one 'untracked.txt') 'x'
     (Get-Item (Join-Path $one 'src\main.rs')).LastWriteTime = (Get-Date).AddMinutes(-5)
     [IO.File]::WriteAllText((Join-Path $one '.git\hooks\post-index-change'), "#!/bin/sh`necho fired >> `"$($hookLog.Replace('\','/'))`"`n")
+
+    $uiHome = Join-Path $homes 'ui'
+    New-Item -ItemType Directory $uiHome | Out-Null
+    New-UiRepo $git $core (Join-Path $repos 'code') $uiHome
 
     $before = Snapshot $repos, $homes
 
@@ -387,7 +399,12 @@ try {
     Check 'default folder : source says Default and it stays absent' ((Text 'folder-origin') -eq 'Default' -and (Text 'folder-path') -eq $default -and -not (Test-Path $default)) (Text 'folder-path')
     Close-App $app
 
-    # --- 6. read-only ----------------------------------------------------------------------------
+    # --- 6. code flow, relations, impact: keyboard, 1024x720, zoom 200% -------------------------
+    $app = Start-App $uiHome $appData
+    Test-Ui $app
+    Close-App $app
+
+    # --- 7. read-only ----------------------------------------------------------------------------
     $after = Snapshot $repos, $homes
     $changed = Changed $before $after
     $companions = @($changed | Where-Object { $_ -match '\.db-(wal|shm)$' })

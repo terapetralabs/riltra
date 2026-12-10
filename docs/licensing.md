@@ -919,5 +919,15 @@ Before an installer is shared, both must pass: `e2e/installed.ps1`, then
 `node notices.mjs --release` on the executable that test copied out of the installed
 package.
 
-**Still open:** the licence text of the Microsoft Edge WebView2 SDK, whose loader is
-linked into the executable, is not in the package yet. The release gate fails until it is.
+The inventory describes a local build; the build that is released has to pass the same
+two checks. The npm build tools are recorded only as the direct entries above, not
+package by package.
+
+**Still open, so no installer is shared yet:**
+
+- The licence text of the Microsoft Edge WebView2 SDK (1.0.3800.47), whose loader is
+  linked into the executable, is not in the package. The release gate fails until it is.
+- The executable carries absolute build paths, including the builder's profile folder.
+  The release build needs them remapped (`--remap-path-prefix` or `trim-paths`) and
+  checked; neither check above looks for this, and the gate's crate scan relies on those
+  paths.

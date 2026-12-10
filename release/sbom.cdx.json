@@ -17633,7 +17633,7 @@
         "pkg:cargo/tree-sitter-typescript@0.23.2",
         "pkg:cargo/tree-sitter@0.25.10"
       ],
-      "ref": "pkg:cargo/riltra@0.4.1"
+      "ref": "pkg:cargo/riltra@0.4.2"
     },
     {
       "dependsOn": [
@@ -19006,16 +19006,16 @@
   ],
   "metadata": {
     "component": {
-      "bom-ref": "pkg:cargo/riltra@0.4.1",
+      "bom-ref": "pkg:cargo/riltra@0.4.2",
       "licenses": [
         {
           "expression": "Apache-2.0"
         }
       ],
       "name": "riltra",
-      "purl": "pkg:cargo/riltra@0.4.1",
+      "purl": "pkg:cargo/riltra@0.4.2",
       "type": "application",
-      "version": "0.4.1"
+      "version": "0.4.2"
     }
   },
   "specVersion": "1.5",

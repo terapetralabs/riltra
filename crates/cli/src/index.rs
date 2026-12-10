@@ -3463,11 +3463,13 @@ pub(crate) fn graph_query_tx_classified(
             )
         })
         .transpose()?;
+    let evaluated = evaluate_snapshot(tx, name, canon, &snapshot);
     graph_query_body(
         tx,
         name,
         canon,
         snapshot,
+        evaluated,
         anchor,
         destination,
         request,
@@ -3487,6 +3489,7 @@ pub(crate) fn graph_query_from_anchor_tx(
     name: &str,
     canon: &Path,
     snapshot: store::Snapshot,
+    evaluated: (String, Vec<String>),
     anchor: EdgeAnchor,
     request: &TraceRequest<'_>,
     started: Instant,
@@ -3495,7 +3498,7 @@ pub(crate) fn graph_query_from_anchor_tx(
 ) -> Result<TraceQueryOut, GraphQueryError> {
     store::require_graph_proof(tx, snapshot.id)?;
     graph_query_body(
-        tx, name, canon, snapshot, anchor, None, request, started, impact, candidates,
+        tx, name, canon, snapshot, evaluated, anchor, None, request, started, impact, candidates,
     )
 }
 
@@ -3537,6 +3540,9 @@ fn graph_query_body(
     name: &str,
     canon: &Path,
     snapshot: store::Snapshot,
+    // `evaluate_snapshot` of this snapshot: it runs git, so one command that
+    // walks several definitions reads it once.
+    evaluated: (String, Vec<String>),
     anchor: EdgeAnchor,
     destination: Option<EdgeAnchor>,
     request: &TraceRequest<'_>,
@@ -3547,7 +3553,7 @@ fn graph_query_body(
     let start = anchor_endpoint(&anchor)
         .ok_or_else(|| GraphQueryError::Anchor("source has no identity".to_string()))?;
     let target = destination.as_ref().and_then(anchor_endpoint);
-    let (freshness, mut freshness_reasons) = evaluate_snapshot(tx, name, canon, &snapshot);
+    let (freshness, mut freshness_reasons) = evaluated;
     freshness_reasons.sort();
     freshness_reasons.dedup();
     let live = live_state_for(tx, &snapshot)?;
@@ -8594,11 +8600,13 @@ mod snapshot_anchor_tests {
         let tx = conn.transaction().unwrap();
         let snapshot = store::latest_snapshot(&tx).unwrap().unwrap();
         let anchor = snapshot_def_anchor("r.py", "f", "function", 0, 21);
+        let evaluated = super::evaluate_snapshot(&tx, "r", &f.root, &snapshot);
         graph_query_from_anchor_tx(
             &tx,
             "r",
             &f.root,
             snapshot,
+            evaluated,
             anchor,
             &request(),
             Instant::now(),

@@ -3,8 +3,9 @@
 //! Never executes repository code; `GIT_TERMINAL_PROMPT=0` blocks auth prompts
 //! and `--no-optional-locks` keeps status read-only.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use crate::changes::TempDir;
 use crate::json::escape;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -28,24 +29,79 @@ pub fn git_available() -> bool {
         .unwrap_or(false)
 }
 
+/// Command-scope config that stops git from running configured helpers: fsmonitor,
+/// and every filter driver listed for `root` (reading config runs nothing).
+fn inert_overrides(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let listed = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "--no-optional-locks",
+            "config",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\..*\.(clean|smudge|process|required)$",
+        ])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|e| format!("git unavailable: {e}"))?;
+    // Exit 1 is git's answer for "no key matches": no drivers configured.
+    let text = match listed.status.code() {
+        Some(0) => String::from_utf8_lossy(&listed.stdout).into_owned(),
+        Some(1) => String::new(),
+        _ => {
+            return Err(format!(
+                "git config failed: {}",
+                String::from_utf8_lossy(&listed.stderr).trim()
+            ))
+        }
+    };
+    let mut drivers = std::collections::BTreeSet::new();
+    for key in text.lines() {
+        let key = key.strip_prefix("filter.").unwrap_or(key);
+        if let Some((name, _)) = key.rsplit_once('.') {
+            drivers.insert(name.to_string());
+        }
+    }
+    let mut overrides = vec![("core.fsmonitor".to_string(), String::new())];
+    for driver in drivers {
+        // An empty clean/smudge/process command means no filter; required=false
+        // keeps a missing helper from failing the call.
+        for key in ["clean", "smudge", "process"] {
+            overrides.push((format!("filter.{driver}.{key}"), String::new()));
+        }
+        overrides.push((format!("filter.{driver}.required"), "false".to_string()));
+    }
+    Ok(overrides)
+}
+
+/// Passes `overrides` to git through the environment, for this subprocess only.
+fn set_overrides(cmd: &mut std::process::Command, overrides: &[(String, String)]) {
+    cmd.env("GIT_CONFIG_COUNT", overrides.len().to_string());
+    for (i, (key, value)) in overrides.iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{i}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{i}"), value);
+    }
+}
+
 fn git_out(root: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .arg("--no-optional-locks")
+    // `status` runs core.fsmonitor and, for a file whose stat data changed, the clean
+    // or process filter its attributes name, so both are emptied. Without the driver
+    // list status does not run at all. `rev-parse` and `branch` read no file content.
+    // Re-audit when adding a command.
+    let overrides = if args.first() == Some(&"status") {
+        inert_overrides(root).ok()?
+    } else {
+        vec![("core.fsmonitor".to_string(), String::new())]
+    };
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("--no-optional-locks")
         .arg("-C")
         .arg(root)
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        // Read-only posture: our commands (rev-parse/status/branch) must never
-        // execute repo-configured helpers. `status` invokes core.fsmonitor when
-        // set; an empty override disables it for our subprocesses only
-        // (verified by probe + status_never_runs_repo_configured_fsmonitor).
-        // No other key needs overriding: none of our commands run hooks,
-        // pagers, editors, or network helpers. Re-audit when adding commands.
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "core.fsmonitor")
-        .env("GIT_CONFIG_VALUE_0", "")
-        .output()
-        .ok()?;
+        .env("GIT_TERMINAL_PROMPT", "0");
+    set_overrides(&mut cmd, &overrides);
+    let out = cmd.output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -236,58 +292,40 @@ pub struct GitRun {
 /// same overrides: filter drivers (clean, smudge, process) emptied and marked not
 /// required, the external diff and fsmonitor emptied, no pager, no optional locks,
 /// literal pathspecs. Built-in conversions (`core.autocrlf`, `text`/`eol`) are not
-/// drivers and keep working. Other commands keep the posture of `git_out`.
+/// drivers and keep working. Other commands use `git_out`, which empties the same
+/// drivers for `status` but sets none of the diff, pager or pathspec options.
+///
+/// `git diff` refreshes the index it reads, whatever the optional-lock settings say, so
+/// every call reads a private copy: the user's index is never written or locked.
 pub struct DiffGit {
     overrides: Vec<(String, String)>,
+    /// Holds the index copy and an empty hooks directory for as long as the runner lives.
+    private: TempDir,
 }
 
 impl DiffGit {
     /// Reads the configured filter drivers (reading config runs nothing).
     pub fn new(root: &Path) -> Result<DiffGit, String> {
-        let listed = std::process::Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args([
-                "--no-optional-locks",
-                "config",
-                "--name-only",
-                "--get-regexp",
-                r"^filter\..*\.(clean|smudge|process|required)$",
-            ])
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .map_err(|e| format!("git unavailable: {e}"))?;
-        // Exit 1 is git's answer for "no key matches": no drivers configured.
-        let text = match listed.status.code() {
-            Some(0) => String::from_utf8_lossy(&listed.stdout).into_owned(),
-            Some(1) => String::new(),
-            _ => {
-                return Err(format!(
-                    "git config failed: {}",
-                    String::from_utf8_lossy(&listed.stderr).trim()
-                ))
-            }
-        };
-        let mut drivers = std::collections::BTreeSet::new();
-        for key in text.lines() {
-            let key = key.strip_prefix("filter.").unwrap_or(key);
-            if let Some((name, _)) = key.rsplit_once('.') {
-                drivers.insert(name.to_string());
-            }
-        }
-        let mut overrides = vec![
-            ("core.fsmonitor".to_string(), String::new()),
+        let mut overrides = inert_overrides(root)?;
+        let private = TempDir::create().map_err(|failure| failure.message)?;
+        copy_index(root, &private.path().join("index"))?;
+        // Writing even the private copy would run the repository's `post-index-change` hook.
+        let hooks = private.path().join("hooks");
+        std::fs::create_dir(&hooks).map_err(|e| format!("cannot create a temp directory: {e}"))?;
+        overrides.extend([
             ("diff.external".to_string(), String::new()),
-        ];
-        for driver in drivers {
-            // An empty clean/smudge/process command means no filter; required=false
-            // keeps a missing helper from failing the call.
-            for key in ["clean", "smudge", "process"] {
-                overrides.push((format!("filter.{driver}.{key}"), String::new()));
-            }
-            overrides.push((format!("filter.{driver}.required"), "false".to_string()));
-        }
-        Ok(DiffGit { overrides })
+            ("core.hooksPath".to_string(), hooks.display().to_string()),
+            // A file that was only touched is not a change, whatever the repository says.
+            ("diff.autoRefreshIndex".to_string(), "true".to_string()),
+            // A split index shares a file in the git directory with the original. Writing a
+            // new shared file there expires old ones, so the copy is written whole.
+            ("core.splitIndex".to_string(), "false".to_string()),
+            (
+                "splitIndex.sharedIndexExpire".to_string(),
+                "never".to_string(),
+            ),
+        ]);
+        Ok(DiffGit { overrides, private })
     }
 
     /// Runs a hardened call in the repository at `root`.
@@ -366,14 +404,11 @@ impl DiffGit {
             .env("PAGER", "cat")
             // Paths reach git as literal names: a `[`, `*` or `?` in a file name is not a pattern.
             .env("GIT_LITERAL_PATHSPECS", "1")
+            .env("GIT_INDEX_FILE", self.private.path().join("index"))
             .env_remove("GIT_EXTERNAL_DIFF");
         let mut overrides = self.overrides.clone();
         overrides.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-        cmd.env("GIT_CONFIG_COUNT", overrides.len().to_string());
-        for (i, (key, value)) in overrides.iter().enumerate() {
-            cmd.env(format!("GIT_CONFIG_KEY_{i}"), key)
-                .env(format!("GIT_CONFIG_VALUE_{i}"), value);
-        }
+        set_overrides(&mut cmd, &overrides);
         match input {
             None => {
                 let out = cmd.output().map_err(|e| format!("git unavailable: {e}"))?;
@@ -386,6 +421,46 @@ impl DiffGit {
             Some(input) => run_with_input(cmd, input),
         }
     }
+}
+
+/// Copies the index git would use at `root` (`GIT_INDEX_FILE` and linked worktrees included)
+/// with its modification time: git compares content for an entry that is not older than the
+/// index file. A repository without an index file leaves the copy absent, which git reads
+/// as an empty index.
+fn copy_index(root: &Path, to: &Path) -> Result<(), String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["--no-optional-locks", "rev-parse", "--git-path", "index"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|e| format!("git unavailable: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git rev-parse failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let mut bytes = out.stdout;
+    while matches!(bytes.last(), Some(b'\n' | b'\r')) {
+        bytes.pop();
+    }
+    #[cfg(unix)]
+    let printed =
+        PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes));
+    #[cfg(not(unix))]
+    let printed = PathBuf::from(String::from_utf8_lossy(&bytes).into_owned());
+    let fail = |e: std::io::Error| format!("cannot copy the git index: {e}");
+    let mut from = match std::fs::File::open(root.join(printed)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(fail(e)),
+    };
+    // Content and time come from one open handle, so a concurrent `git add` cannot mix them.
+    let modified = from.metadata().and_then(|m| m.modified()).map_err(fail)?;
+    let mut copy = std::fs::File::create(to).map_err(fail)?;
+    std::io::copy(&mut from, &mut copy).map_err(fail)?;
+    copy.set_modified(modified).map_err(fail)
 }
 
 /// Runs `cmd` with `input` on its standard input. The input is written on a helper thread
@@ -629,6 +704,61 @@ mod tests {
             !marker.exists(),
             "repo-configured fsmonitor must not execute during fingerprint"
         );
+    }
+
+    #[test]
+    fn status_never_runs_repo_configured_filters() {
+        let Some(dir) = git_repo("git-filter", "main") else {
+            return;
+        };
+        // Inside `.git`, so neither file counts as untracked.
+        let marker = dir.join(".git").join("filter-marker");
+        let info = dir.join(".git").join("info");
+        std::fs::create_dir_all(&info).unwrap();
+        std::fs::write(info.join("attributes"), "a.txt filter=x\n").unwrap();
+        // Git runs a filter command through its shell on every platform. The filter
+        // passes the bytes through, so the file stays clean either way.
+        let target = marker.to_string_lossy().replace('\\', "/");
+        set_config(
+            &dir,
+            "filter.x.clean",
+            &format!("echo ran >> '{target}'; cat"),
+        );
+        set_config(&dir, "filter.x.required", "true");
+        // A new modification time makes status compare the content, which is when the
+        // filter would run. The index is never refreshed, so this holds for both calls.
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("a.txt"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+        // Positive control: an unhardened status does run it.
+        assert!(std::process::Command::new("git")
+            .args(["--no-optional-locks", "status", "--porcelain=v1"])
+            .current_dir(&dir)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .expect("git status")
+            .status
+            .success());
+        assert!(marker.exists(), "the filter must be able to run at all");
+        std::fs::remove_file(&marker).unwrap();
+
+        let index = dir.join(".git").join("index");
+        let state = || {
+            let modified = std::fs::metadata(&index).unwrap().modified().unwrap();
+            (std::fs::read(&index).unwrap(), modified)
+        };
+        let before = state();
+        let g = fingerprint(&dir);
+        assert!(
+            !marker.exists(),
+            "a repo-configured filter must not execute during fingerprint"
+        );
+        assert!(g.present && g.valid && !g.dirty);
+        assert_eq!(g.untracked, 0);
+        assert!(before == state(), "the index must not be written");
     }
 
     #[test]

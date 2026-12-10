@@ -479,24 +479,212 @@ fn worktree_capped(root: &Path, rel: &str, cap: u64) -> Read {
     }
 }
 
-fn read_sides(ctx: &Ctx, change: &Change) -> Result<(Option<Read>, Option<Read>), Failure> {
-    let old_path = match change.kind {
+/// The object holding the old side of a change, when there is one.
+fn old_object(ctx: &Ctx, change: &Change) -> Option<String> {
+    let path = match change.kind {
         Kind::Added => None,
         Kind::Renamed => change.old_path.as_deref(),
         _ => Some(change.path.as_str()),
     };
-    let old = match old_path {
-        Some(path) => Some(blob(ctx, &ctx.old_spec(path))?),
-        None => None,
+    path.map(|path| ctx.old_spec(path))
+}
+
+/// The object holding the new side, when it comes from git and not from the worktree.
+fn new_object(ctx: &Ctx, change: &Change) -> Option<String> {
+    (change.kind != Kind::Deleted && ctx.scope == Scope::Staged && !change.untracked)
+        .then(|| format!(":./{}", change.path))
+}
+
+fn read_sides(
+    ctx: &Ctx,
+    change: &Change,
+    batch: &mut Batch,
+) -> Result<(Option<Read>, Option<Read>), Failure> {
+    let mut object = |spec: String| match batch.blobs.remove(&spec) {
+        Some(read) => Ok(read),
+        None => blob(ctx, &spec),
     };
-    let new = match change.kind {
-        Kind::Deleted => None,
-        _ if ctx.scope == Scope::Staged && !change.untracked => {
-            Some(blob(ctx, &format!(":./{}", change.path))?)
-        }
-        _ => Some(worktree(ctx.root, &change.path)),
+    let old = old_object(ctx, change).map(&mut object).transpose()?;
+    let new = match new_object(ctx, change) {
+        Some(spec) => Some(object(spec)?),
+        None if change.kind == Kind::Deleted => None,
+        None => Some(worktree(ctx.root, &change.path)),
     };
     Ok((old, new))
+}
+
+/// Files whose git content and hunks are fetched together.
+const BATCH_FILES: usize = 64;
+/// Blob bytes one `cat-file --batch` may answer, so that the memory held stays
+/// bounded; a blob beyond it is read on its own.
+const BATCH_BLOB_BYTES: u64 = 16 * 1024 * 1024;
+/// Path bytes on one `git diff` command line (Windows allows 32767 characters).
+const BATCH_ARG_BYTES: usize = 24_000;
+
+/// What one git call each answered for a chunk of changes. It is a cache: whatever
+/// it does not hold is read per file, which also reports git's own errors.
+#[derive(Default)]
+struct Batch {
+    blobs: BTreeMap<String, Read>,
+    hunks: BTreeMap<String, Vec<Hunk>>,
+}
+
+impl Batch {
+    /// `shared` names paths that are also a directory of another changed path: a
+    /// diff of such a path matches both, so it keeps its own call.
+    fn load(ctx: &Ctx, changes: &[Change], shared: &BTreeSet<String>) -> Result<Batch, Failure> {
+        let wanted: Vec<&Change> = changes
+            .iter()
+            .filter(|c| refusal(ctx, c).is_none())
+            .collect();
+        let mut batch = Batch::default();
+        batch.load_blobs(ctx, &wanted)?;
+        batch.load_hunks(ctx, &wanted, shared)?;
+        Ok(batch)
+    }
+
+    fn load_blobs(&mut self, ctx: &Ctx, changes: &[&Change]) -> Result<(), Failure> {
+        // A name with a line break cannot go on the line-based input.
+        let specs: Vec<String> = changes
+            .iter()
+            .flat_map(|c| [old_object(ctx, c), new_object(ctx, c)])
+            .flatten()
+            .filter(|spec| !spec.contains(['\n', '\r']))
+            .collect();
+        if specs.is_empty() {
+            return Ok(());
+        }
+        let args = words(&["cat-file", "--batch-check"]);
+        let input = format!("{}\n", specs.join("\n"));
+        let checked = ctx
+            .git
+            .run_stdin(ctx.root, &args, input.as_bytes())
+            .map_err(|e| Failure::new(3, e))?;
+        if checked.code != Some(0) {
+            return Ok(());
+        }
+        let mut within = Vec::new();
+        let mut ids = String::new();
+        let mut held = 0;
+        for (spec, line) in specs
+            .into_iter()
+            .zip(String::from_utf8_lossy(&checked.stdout).lines())
+        {
+            // "<id> blob <size>"; anything else ("... missing") is left to the per-file read.
+            let Some((id, size)) = line
+                .split_once(" blob ")
+                .and_then(|(id, size)| Some((id, size.parse::<u64>().ok()?)))
+            else {
+                continue;
+            };
+            if size > MAX_FILE_BYTES {
+                self.blobs.insert(spec, Read::TooLarge);
+            } else if held + size <= BATCH_BLOB_BYTES {
+                held += size;
+                ids.push_str(id);
+                ids.push('\n');
+                within.push(spec);
+            }
+        }
+        if within.is_empty() {
+            return Ok(());
+        }
+        let args = words(&["cat-file", "--batch"]);
+        let run = ctx
+            .git
+            .run_stdin(ctx.root, &args, ids.as_bytes())
+            .map_err(|e| Failure::new(3, e))?;
+        if run.code != Some(0) {
+            return Ok(());
+        }
+        let mut rest = run.stdout.as_slice();
+        for spec in within {
+            let Some((content, after)) = next_blob(rest) else {
+                break;
+            };
+            self.blobs.insert(spec, Read::Bytes(content.to_vec()));
+            rest = after;
+        }
+        Ok(())
+    }
+
+    fn load_hunks(
+        &mut self,
+        ctx: &Ctx,
+        changes: &[&Change],
+        shared: &BTreeSet<String>,
+    ) -> Result<(), Failure> {
+        let mut paths = Vec::new();
+        let mut length = 0;
+        for change in changes {
+            // A rename is diffed with its two paths and rename detection, on its own.
+            let alone = change.untracked
+                || change.merged
+                || change.kind == Kind::Renamed
+                || shared.contains(&change.path);
+            if !alone && length + change.path.len() < BATCH_ARG_BYTES {
+                length += change.path.len() + 3;
+                paths.push(change.path.clone());
+            }
+        }
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut args = words(&[
+            "diff",
+            "--relative",
+            "--raw",
+            "-z",
+            "-p",
+            "-U0",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+        ]);
+        args.extend(ctx.rev_args());
+        args.push("--".to_string());
+        args.extend(paths);
+        let run = ctx.run(&args)?;
+        if run.code == Some(0) {
+            self.hunks = split_hunks(&run.stdout);
+        }
+        Ok(())
+    }
+}
+
+/// One `cat-file --batch` answer ("<id> blob <size>\n<content>\n") and what follows it.
+fn next_blob(out: &[u8]) -> Option<(&[u8], &[u8])> {
+    let end = out.iter().position(|b| *b == b'\n')?;
+    let header = std::str::from_utf8(out.get(..end)?).ok()?;
+    let size: usize = header.split_once(" blob ")?.1.parse().ok()?;
+    let body = out.get(end + 1..)?;
+    Some((body.get(..size)?, body.get(size + 1..)?))
+}
+
+/// The hunks of each path in `git diff --raw -z -p`: the raw records, one more NUL,
+/// then one patch section per record in the same order. Empty when they do not
+/// pair up one to one.
+fn split_hunks(out: &[u8]) -> BTreeMap<String, Vec<Hunk>> {
+    let Some(end) = out.windows(2).position(|w| w == [0, 0]) else {
+        return BTreeMap::new();
+    };
+    let (raw, patch) = out.split_at(end + 2);
+    let Ok(records) = parse_raw(raw) else {
+        return BTreeMap::new();
+    };
+    let mut sections: Vec<Vec<Hunk>> = Vec::new();
+    for line in String::from_utf8_lossy(patch).lines() {
+        if line.starts_with("diff --git ") {
+            sections.push(Vec::new());
+        } else if let (Some(section), Some(hunk)) = (sections.last_mut(), parse_hunk(line)) {
+            section.push(hunk);
+        }
+    }
+    if sections.len() != records.len() {
+        return BTreeMap::new();
+    }
+    records.into_iter().map(|r| r.path).zip(sections).collect()
 }
 
 /// Changed paths, one entry per path. A conflicted path can come out as two raw
@@ -764,12 +952,12 @@ fn filter_managed_paths(ctx: &Ctx, paths: &[String]) -> Result<BTreeSet<String>,
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A uniquely named directory under the system temp directory, removed when dropped.
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
     /// A new directory whose name earlier runs did not use: process id, time and a
     /// counter in the name, retried a few times before the run fails.
-    fn create() -> Result<TempDir, Failure> {
+    pub(crate) fn create() -> Result<TempDir, Failure> {
         let mut last = String::new();
         for _ in 0..3 {
             let nanos = SystemTime::now()
@@ -800,7 +988,7 @@ impl TempDir {
         ))
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -983,17 +1171,9 @@ fn match_defs(lookup: &str, old: &[Def], new: &[Def], hunks: &[Hunk]) -> (Vec<De
 /// Status precedence (fixed): a refusal that needs no content first (non-UTF-8
 /// name, submodule, merge conflict), then content checks (too-large, unreadable,
 /// binary), then language-unsupported, then parse-error.
-fn analyse(ctx: &Ctx, change: &Change) -> Result<FileOut, Failure> {
-    let kind = syntax::classify(Path::new(&change.path));
-    let language = match &kind {
-        FileKind::Supported(l) => Some(syntax::language_name(*l)),
-        _ => None,
-    };
-    let lang = match kind {
-        FileKind::Supported(l) => Some(l),
-        _ => None,
-    };
-    let refusal = if change.non_utf8 {
+/// Why nothing of this change is read or diffed, if that is so.
+fn refusal(ctx: &Ctx, change: &Change) -> Option<&'static str> {
+    if change.non_utf8 {
         Some("non-utf8-path")
     } else if change.gitlink {
         Some("submodule")
@@ -1008,8 +1188,20 @@ fn analyse(ctx: &Ctx, change: &Change) -> Result<FileOut, Failure> {
         Some("unreadable")
     } else {
         None
+    }
+}
+
+fn analyse(ctx: &Ctx, change: &Change, batch: &mut Batch) -> Result<FileOut, Failure> {
+    let kind = syntax::classify(Path::new(&change.path));
+    let language = match &kind {
+        FileKind::Supported(l) => Some(syntax::language_name(*l)),
+        _ => None,
     };
-    if let Some(reason) = refusal {
+    let lang = match kind {
+        FileKind::Supported(l) => Some(l),
+        _ => None,
+    };
+    if let Some(reason) = refusal(ctx, change) {
         return Ok(FileOut {
             path: change.path.clone(),
             old_path: change.old_path.clone(),
@@ -1023,7 +1215,7 @@ fn analyse(ctx: &Ctx, change: &Change) -> Result<FileOut, Failure> {
             hunks: 0,
         });
     }
-    let (old, new) = read_sides(ctx, change)?;
+    let (old, new) = read_sides(ctx, change, batch)?;
     let reads: Vec<&Read> = old.iter().chain(new.iter()).collect();
     let too_large = reads.iter().any(|r| matches!(r, Read::TooLarge));
     let unreadable = reads.iter().any(|r| matches!(r, Read::Unreadable));
@@ -1067,7 +1259,10 @@ fn analyse(ctx: &Ctx, change: &Change) -> Result<FileOut, Failure> {
                 _ => Vec::new(),
             }
         } else {
-            tracked_hunks(ctx, change)?
+            match batch.hunks.remove(&change.path) {
+                Some(hunks) => hunks,
+                None => tracked_hunks(ctx, change)?,
+            }
         }
     };
     let ordinary = reason.is_none();
@@ -1363,13 +1558,25 @@ pub(crate) fn structure(root: &Path, req: &Request) -> Result<(Structure, DiffGi
         ));
     }
     changes.sort_by(|a, b| a.path.cmp(&b.path));
+    // Over the whole list: a path beyond the limit still matches a directory pathspec.
+    let shared: BTreeSet<String> = changes
+        .iter()
+        .flat_map(|c| std::iter::once(&c.path).chain(c.old_path.iter()))
+        .flat_map(|path| {
+            path.match_indices('/')
+                .map(|(at, _)| path[..at].to_string())
+        })
+        .collect();
     let total = changes.len();
     let truncated = total > req.limit;
     changes.truncate(req.limit);
-    let files = changes
-        .iter()
-        .map(|change| analyse(&ctx, change))
-        .collect::<Result<Vec<FileOut>, Failure>>()?;
+    let mut files = Vec::with_capacity(changes.len());
+    for chunk in changes.chunks(BATCH_FILES) {
+        let mut batch = Batch::load(&ctx, chunk, &shared)?;
+        for change in chunk {
+            files.push(analyse(&ctx, change, &mut batch)?);
+        }
+    }
     Ok((
         Structure {
             head,

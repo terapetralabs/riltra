@@ -4,6 +4,27 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- `changes` and `checks` (CLI and MCP) no longer rewrite or lock the
+  repository's git index when the work tree is dirty, and no longer run its
+  `post-index-change` hook. They read a private copy of the index instead.
+- The `git status` behind the repository fingerprint no longer runs
+  repository-configured filter drivers (clean, process). In a repository that
+  uses a filter (for example Git LFS), a file that was only touched can now read
+  as dirty.
+
+### Changed
+
+- `changes` and `checks` on a large change start far fewer `git` processes:
+  file contents and diffs are read in batches, and `checks` reads the index
+  freshness once instead of once per walked definition. Output is the same,
+  with two exceptions in `checks`: in a repository with a filter driver, a
+  caller walk now uses the same filter-free freshness verdict as the report
+  header, so a touched filtered file can mark walk results stale where they
+  read as fresh before; and a walk that hit the total time limit on a slow
+  machine can now finish.
+
 ## [0.4.1] - 2026-12-09
 
 The date is the publication target.

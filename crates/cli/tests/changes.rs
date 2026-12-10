@@ -2616,3 +2616,483 @@ fn a_cpp_field_without_a_usable_index_keeps_the_existing_reason() {
     let field = &file(&doc, "lib.cpp")["definitions"][1];
     assert_eq!(field["callers_reason"], "index-unavailable");
 }
+
+/// Every file under `.git` that a read could rewrite or create: the index, a split
+/// index's shared part and any lock, with contents. `objects` and `logs` are left out.
+fn git_dir_state(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir.join(".git"))
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_type().unwrap().is_file())
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                std::fs::read(e.path()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn set_mtime(path: &Path, to: std::time::SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(to)
+        .unwrap();
+}
+
+/// Moves a file's mtime without changing its content: stat-dirty, not changed. Each call
+/// lands on its own second, because git compares whole seconds on some platforms.
+fn touch(dir: &Path, rel: &str) {
+    let step = 10 * (1 + COUNTER.fetch_add(1, Ordering::SeqCst));
+    set_mtime(
+        &dir.join(rel),
+        std::time::SystemTime::now() + std::time::Duration::from_secs(step),
+    );
+}
+
+/// The listed paths of a `changes` or `checks` document.
+fn listed(home: &Path, command: &str, scope: &[&str], env: &[(&str, String)]) -> String {
+    let mut args = vec![command, "--repo", "r"];
+    args.extend_from_slice(scope);
+    let (code, out, err) = riltra_env(home, &args, env);
+    assert_eq!(code, 0, "{command} {scope:?}: {err}");
+    out
+}
+
+const SCOPES: [&[&str]; 4] = [
+    &["--scope", "unstaged"],
+    &["--scope", "staged"],
+    &["--scope", "all"],
+    &["--scope", "compare", "--base", "HEAD"],
+];
+
+/// A work tree with one staged, one unstaged, one untracked and one touched-only file.
+fn mixed_repo() -> PathBuf {
+    let dir = repo(&[
+        ("staged.py", "def alpha():\n    return 1\n"),
+        ("unstaged.py", "def beta():\n    return 1\n"),
+        ("touched.py", "def gamma():\n    return 1\n"),
+    ]);
+    write(&dir, "staged.py", "def alpha():\n    return 2\n");
+    git(&dir, &["add", "staged.py"]);
+    write(&dir, "unstaged.py", "def beta():\n    return 2\n");
+    write(&dir, "untracked.py", "def delta():\n    return 1\n");
+    dir
+}
+
+#[test]
+fn changes_and_checks_leave_the_user_index_alone() {
+    if !git_available() {
+        return;
+    }
+    let dir = mixed_repo();
+    let home = setup(&dir);
+    // A hook that every index write runs: reading changes must not execute it.
+    let marker = home.join("hook-ran");
+    let hook = dir.join(".git/hooks/post-index-change");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n: > \"{}\"\n",
+            marker.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let trace = home.join("trace2.jsonl");
+    // Positive control for both detectors: a plain `git diff` rewrites the index,
+    // locks it (trace2 names the lock) and runs the hook.
+    touch(&dir, "touched.py");
+    let before = git_dir_state(&dir);
+    let out = Command::new("git")
+        .args(["diff", "--stat"])
+        .current_dir(&dir)
+        .env("GIT_TRACE2_EVENT", &trace)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_ne!(
+        before["index"],
+        git_dir_state(&dir)["index"],
+        "control: write"
+    );
+    let locks_user_index = |trace: &Path| {
+        std::fs::read_to_string(trace)
+            .unwrap_or_default()
+            .lines()
+            .any(|l| {
+                l.contains("do_write_index") && l.replace("\\\\", "/").contains(".git/index.lock")
+            })
+    };
+    assert!(locks_user_index(&trace), "control: lock seen in trace2");
+    assert!(marker.exists(), "control: the hook runs on an index write");
+    git(&dir, &["config", "diff.autoRefreshIndex", "false"]);
+
+    let env = [("GIT_TRACE2_EVENT", trace.display().to_string())];
+    // Every failing combination is reported, not only the first.
+    let mut bad = Vec::new();
+    for command in ["changes", "checks"] {
+        for scope in SCOPES {
+            touch(&dir, "touched.py");
+            std::fs::remove_file(&trace).ok();
+            std::fs::remove_file(&marker).ok();
+            let before = git_dir_state(&dir);
+            let out = listed(&home, command, scope, &env);
+            let seen = (
+                git_dir_state(&dir) != before,
+                locks_user_index(&trace),
+                marker.exists(),
+            );
+            if seen != (false, false, false) {
+                bad.push(format!(
+                    "{command} {scope:?}: (changed, locked, hook) = {seen:?}"
+                ));
+            }
+            assert!(!out.contains("touched.py"), "{command} {scope:?}: {out}");
+            let name = scope[1];
+            for (path, expected) in [
+                ("\"staged.py\"", name != "unstaged"),
+                ("\"unstaged.py\"", name != "staged"),
+                ("\"untracked.py\"", name != "staged"),
+            ] {
+                // `checks` also names files in test candidates, so only its changed-file
+                // paths are compared.
+                let found = out.contains(&format!("\"path\":{path}"));
+                assert_eq!(found, expected, "{command} {scope:?} {path}: {out}");
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The private copy must keep the index's own mtime: git compares content for an entry
+/// whose mtime is not older than the index file ("racy git").
+#[test]
+fn a_racily_clean_edit_is_still_reported() {
+    if !git_available() {
+        return;
+    }
+    let dir = repo(&[("m.py", "def alpha():\n    return 1\n")]);
+    git(&dir, &["config", "core.trustctime", "false"]);
+    git(&dir, &["config", "core.checkStat", "minimal"]);
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    set_mtime(&dir.join("m.py"), past);
+    git(&dir, &["update-index", "--add", "m.py"]);
+    git(&dir, &["update-index", "--refresh"]);
+    // Same size, same mtime, and an index no newer than the file.
+    write(&dir, "m.py", "def alpha():\n    return 2\n");
+    set_mtime(&dir.join("m.py"), past);
+    set_mtime(&dir.join(".git/index"), past);
+    let home = setup(&dir);
+    for scope in [&["--scope", "unstaged"][..], &["--scope", "all"]] {
+        let out = listed(&home, "changes", scope, &[]);
+        assert!(
+            out.contains("\"m.py\""),
+            "{scope:?}: racy edit missed: {out}"
+        );
+    }
+}
+
+/// Git expires shared index files when it writes a new one. A write of the private
+/// copy must not remove the file the repository's own index still points at.
+#[test]
+fn an_eagerly_expiring_split_index_still_works_afterwards() {
+    if !git_available() {
+        return;
+    }
+    for split_config in [None, Some("true")] {
+        let dir = mixed_repo();
+        if let Some(value) = split_config {
+            git(&dir, &["config", "core.splitIndex", value]);
+        }
+        git(&dir, &["config", "splitIndex.maxPercentChange", "0"]);
+        git(&dir, &["config", "splitIndex.sharedIndexExpire", "now"]);
+        git(&dir, &["update-index", "--split-index"]);
+        let home = setup(&dir);
+        for command in ["changes", "checks"] {
+            for scope in SCOPES {
+                touch(&dir, "touched.py");
+                let before = git_dir_state(&dir);
+                assert!(
+                    before.keys().any(|k| k.starts_with("sharedindex.")),
+                    "precondition: split index"
+                );
+                listed(&home, command, scope, &[]);
+                assert_eq!(
+                    git_dir_state(&dir),
+                    before,
+                    "{split_config:?} {command} {scope:?}: .git changed"
+                );
+                git(&dir, &["status", "--porcelain"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_split_index_and_a_submodule_index_are_left_alone() {
+    if !git_available() {
+        return;
+    }
+    let sub = repo(&[("s.py", "def sigma():\n    return 1\n")]);
+    let dir = mixed_repo();
+    git(
+        &dir,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &sub.display().to_string(),
+            "sub",
+        ],
+    );
+    git(&dir, &["commit", "-q", "-m", "sub"]);
+    git(&dir, &["update-index", "--split-index"]);
+    let home = setup(&dir);
+    let sub_index = dir.join(".git/modules/sub/index");
+    for scope in SCOPES {
+        touch(&dir, "touched.py");
+        touch(&dir, "sub/s.py");
+        let before = git_dir_state(&dir);
+        assert!(
+            before.keys().any(|k| k.starts_with("sharedindex.")),
+            "precondition: split index"
+        );
+        let sub_before = std::fs::read(&sub_index).unwrap();
+        let out = listed(&home, "changes", scope, &[]);
+        assert_eq!(git_dir_state(&dir), before, "{scope:?}: .git changed");
+        assert_eq!(std::fs::read(&sub_index).unwrap(), sub_before, "{scope:?}");
+        assert!(!out.contains("touched.py"), "{scope:?}: {out}");
+    }
+}
+
+/// The git commands a run started, from a trace2 event file: one argv per process.
+fn traced_argvs(trace: &Path) -> Vec<Vec<String>> {
+    std::fs::read_to_string(trace)
+        .expect("trace2 file")
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|e| e["event"] == "start")
+        // A process git itself starts has a nested session id.
+        .filter(|e| !e["sid"].as_str().unwrap_or_default().contains('/'))
+        .map(|e| {
+            e["argv"]
+                .as_array()
+                .expect("argv")
+                .iter()
+                .map(|a| a.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .collect()
+}
+
+/// One content read and one hunk diff for the whole change, and one live
+/// fingerprint, however many files and definitions there are.
+#[test]
+fn git_processes_do_not_grow_with_the_number_of_changed_files() {
+    if !git_available() {
+        return;
+    }
+    let names: Vec<String> = (0..6).map(|i| format!("m{i}.py")).collect();
+    let before: Vec<String> = (0..6)
+        .map(|i| format!("def f{i}():\n    return 1\n"))
+        .collect();
+    let files: Vec<(&str, &str)> = names
+        .iter()
+        .zip(&before)
+        .map(|(n, c)| (n.as_str(), c.as_str()))
+        .collect();
+    let dir = repo(&files);
+    let home = setup(&dir);
+    let (code, _, err) = riltra(&home, &["index", "--repo", "r"]);
+    assert_eq!(code, 0, "index failed: {err}");
+    for (i, name) in names.iter().enumerate() {
+        write(&dir, name, &format!("def f{i}():\n    return 2\n"));
+    }
+    let trace = home.join("trace2.jsonl");
+    let env = [("GIT_TRACE2_EVENT", trace.display().to_string())];
+    for command in ["changes", "checks"] {
+        std::fs::remove_file(&trace).ok();
+        let (code, out, err) = riltra_env(&home, &[command, "--repo", "r"], &env);
+        assert_eq!(code, 0, "{command}: {err}");
+        assert!(out.contains("m5.py"), "{command}: {out}");
+        let argvs = traced_argvs(&trace);
+        let with = |words: &[&str]| {
+            argvs
+                .iter()
+                .filter(|argv| words.iter().all(|w| argv.iter().any(|a| a == w)))
+                .count()
+        };
+        assert_eq!(with(&["cat-file", "-s"]), 0, "{command}: {argvs:?}");
+        assert_eq!(with(&["cat-file", "blob"]), 0, "{command}: {argvs:?}");
+        assert_eq!(with(&["cat-file", "--batch"]), 1, "{command}: {argvs:?}");
+        assert_eq!(with(&["diff", "-U0"]), 1, "{command}: {argvs:?}");
+        // `checks` walks the callers of six definitions after one fingerprint.
+        let statuses = with(&["status"]);
+        assert!(statuses <= 1, "{command}: {statuses} status calls");
+        if command == "checks" {
+            // Without walks the status count above would prove nothing.
+            let doc: Value = serde_json::from_str(out.trim()).expect("one JSON document");
+            let walked = doc["changed"]["definitions"]
+                .as_array()
+                .expect("definition rows")
+                .iter()
+                .filter(|d| d["status"] == "analysed")
+                .count();
+            assert_eq!(walked, 6, "{out}");
+        }
+    }
+}
+
+/// One batched read holds a bounded number of bytes; the rest is read per file.
+#[test]
+fn a_batched_read_holds_a_bounded_number_of_bytes() {
+    if !git_available() {
+        return;
+    }
+    // Twenty files just under the per-file cap are more than one batch may hold.
+    let body = "# 0123456789abcdef\n".repeat(47_000);
+    let names: Vec<String> = (0..20).map(|i| format!("big{i:02}.py")).collect();
+    let contents: Vec<String> = (0..20).map(|i| format!("{body}x = {i}\n")).collect();
+    let files: Vec<(&str, &str)> = names
+        .iter()
+        .zip(&contents)
+        .map(|(n, c)| (n.as_str(), c.as_str()))
+        .collect();
+    let dir = repo(&files);
+    let home = setup(&dir);
+    for name in &names {
+        write(&dir, name, &format!("{body}x = 99\n"));
+    }
+    let trace = home.join("trace2.jsonl");
+    let env = [("GIT_TRACE2_EVENT", trace.display().to_string())];
+    let (code, out, err) = riltra_env(&home, &["changes", "--repo", "r"], &env);
+    let argvs = traced_argvs(&trace);
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(code, 0, "{err}");
+    let doc: Value = serde_json::from_str(out.trim()).expect("one JSON document");
+    for name in &names {
+        assert_eq!(file(&doc, name)["hunks"], json!(1), "{name}");
+        assert_eq!(file(&doc, name)["status"], "modified", "{name}");
+    }
+    let single = argvs
+        .iter()
+        .filter(|argv| argv.iter().any(|a| a == "blob"))
+        .count();
+    assert!(
+        (1..20).contains(&single),
+        "{single} files were read on their own"
+    );
+}
+
+/// Names and shapes that a diff over many paths could confuse: each file keeps
+/// its own hunk count and definitions.
+#[test]
+fn each_file_keeps_its_own_hunks_when_diffed_together() {
+    if !git_available() {
+        return;
+    }
+    let dir = repo(&[
+        ("a space.py", "def a():\n    return 1\n"),
+        ("br[1].py", "def b():\n    return 1\n"),
+        ("br1.py", "def c():\n    return 1\n"),
+        ("café.py", "def d():\n    return 1\n"),
+        ("gone.py", "def e():\n    return 1\n"),
+        ("noeol.py", "def f():\n    return 1"),
+        (
+            "two.py",
+            "def g():\n    return 1\n\n\ndef h():\n    return 1\n",
+        ),
+        // A file that becomes a directory: its pathspec also matches the file below.
+        ("swap", "x = 1\n"),
+    ]);
+    let home = setup(&dir);
+    write(&dir, "a space.py", "def a():\n    return 2\n");
+    write(&dir, "br[1].py", "def b():\n    return 2\n");
+    write(&dir, "br1.py", "def c():\n    return 2\n");
+    write(&dir, "café.py", "def d():\n    return 2\n");
+    std::fs::remove_file(dir.join("gone.py")).unwrap();
+    write(&dir, "noeol.py", "def f():\n    return 2");
+    write(
+        &dir,
+        "two.py",
+        "def g():\n    return 2\n\n\ndef h():\n    return 2\n",
+    );
+    std::fs::remove_file(dir.join("swap")).unwrap();
+    std::fs::create_dir(dir.join("swap")).unwrap();
+    // Unlike `gone.py`, so that git does not pair the two as a rename.
+    write(
+        &dir,
+        "swap/in.py",
+        "class Other:\n    value = 41\n    name = 9\n",
+    );
+    git(&dir, &["add", "-A"]);
+    let (code, doc, err) = changes(&home, &["--scope", "staged"]);
+    assert_eq!(code, 0, "{err}");
+    for (path, name) in [
+        ("a space.py", "a"),
+        ("br[1].py", "b"),
+        ("br1.py", "c"),
+        ("café.py", "d"),
+        ("noeol.py", "f"),
+    ] {
+        let f = file(&doc, path);
+        assert_eq!(f["hunks"], json!(1), "{path}: {f}");
+        assert_eq!(names(f), [name], "{path}: {f}");
+    }
+    assert_eq!(file(&doc, "two.py")["hunks"], json!(2), "{doc}");
+    assert_eq!(names(file(&doc, "two.py")), ["g", "h"], "{doc}");
+    assert_eq!(file(&doc, "gone.py")["hunks"], json!(1), "{doc}");
+    assert_eq!(file(&doc, "swap/in.py")["hunks"], json!(1), "{doc}");
+    // The one-path diff of `swap` also matches `swap/in.py`, so both sections count.
+    // Recorded as it is: this change does not alter output.
+    assert_eq!(file(&doc, "swap")["hunks"], json!(2), "{doc}");
+}
+
+/// A linked worktree keeps its index under the main repository's git directory.
+#[test]
+fn a_linked_worktree_index_is_left_alone() {
+    if !git_available() {
+        return;
+    }
+    let main = repo(&[
+        ("m.py", "def alpha():\n    return 1\n"),
+        ("touched.py", "x = 1\n"),
+    ]);
+    let dir = scratch("linked").join("wt");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            &dir.display().to_string(),
+        ],
+    );
+    write(&dir, "m.py", "def alpha():\n    return 2\n");
+    touch(&dir, "touched.py");
+    let index = main.join(".git/worktrees/wt/index");
+    let before = std::fs::read(&index).unwrap();
+    let home = setup(&dir);
+    for scope in [&["--scope", "unstaged"][..], &["--scope", "all"]] {
+        let out = listed(&home, "changes", scope, &[]);
+        assert!(out.contains("\"m.py\""), "{scope:?}: {out}");
+        assert!(!out.contains("touched.py"), "{scope:?}: {out}");
+        assert_eq!(
+            std::fs::read(&index).unwrap(),
+            before,
+            "{scope:?}: index written"
+        );
+    }
+}

@@ -33,6 +33,10 @@ Add-Type -Namespace W -Name V -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr w);
 [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, IntPtr extra);
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, IntPtr extra);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out RECT r);
+public struct RECT { public int Left, Top, Right, Bottom; }
 '@
 $null = [W.V]::SetProcessDPIAware()
 
@@ -52,7 +56,8 @@ function Tab-To([string]$test, [int]$limit = 60) {
     for ($i = 0; $i -lt $limit; $i++) {
         if (Page-Eval "(() => { const e = document.activeElement; return !!($test) })()") { return $true }
         Key 'Tab'
-        if (Page-Eval "document.activeElement !== document.body && getComputedStyle(document.activeElement).outlineStyle === 'none'") { $script:noOutline += @(Focused) }
+        $bad = Page-Eval "(() => { const e = document.activeElement; return e !== document.body && getComputedStyle(e).outlineStyle === 'none' ? [e.id, 'focus=' + e.matches(':focus'), 'visible=' + e.matches(':focus-visible'), 'window=' + document.hasFocus()].join(' ') : '' })()"
+        if ($bad) { $script:noOutline += @($bad) }
     }
     return $false
 }
@@ -65,11 +70,22 @@ function No-SideScroll($where) {
 }
 function Size-Text { Page-Eval '`${innerWidth}x${innerHeight} dpr ${devicePixelRatio}`' }
 
-# Real input: zoom hotkeys are handled by the webview itself, not by the page.
+# Real input: zoom hotkeys are handled by the webview itself, not by the page. A click on
+# the blank bottom-left padding gives the webview the keyboard the way a user would.
+function Focus-App($app) {
+    $w = $app.MainWindowHandle
+    $null = [W.V]::SetWindowPos($w, [IntPtr](-1), 0, 0, 0, 0, 3)      # topmost, so the click lands
+    $r = New-Object W.V+RECT
+    $null = [W.V]::GetWindowRect($w, [ref]$r)
+    $null = [W.V]::SetCursorPos($r.Left + 14, $r.Bottom - 14)
+    [W.V]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+    [W.V]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 300
+    $null = [W.V]::SetWindowPos($w, [IntPtr](-2), 0, 0, 0, 0, 3)
+    [W.V]::GetForegroundWindow() -eq $w
+}
 function Press-Zoom($app, [byte]$vk) {
-    $null = [W.V]::SetForegroundWindow($app.MainWindowHandle)
-    Start-Sleep -Milliseconds 200
-    if ([W.V]::GetForegroundWindow() -ne $app.MainWindowHandle) { return $false }
+    if ([W.V]::GetForegroundWindow() -ne $app.MainWindowHandle -and -not (Focus-App $app)) { return $false }
     [W.V]::keybd_event(0x11, 0, 0, [IntPtr]::Zero)
     [W.V]::keybd_event($vk, 0, 0, [IntPtr]::Zero)
     [W.V]::keybd_event($vk, 0, 2, [IntPtr]::Zero)
@@ -180,10 +196,11 @@ function Test-Ui($app) {
 
     $before = [double](Page-Eval 'devicePixelRatio')
     $width = [int](Page-Eval 'innerWidth')
+    $focused = Focus-App $app
     $sent = $true
     foreach ($step in 1..5) { $sent = (Press-Zoom $app 0xBB) -and $sent }
     $zoomed = [double](Page-Eval 'devicePixelRatio')
-    Check 'zoom 200% : reached with Ctrl and plus' ($sent -and [math]::Abs($zoomed / $before - 2) -lt 0.05) "page $(Size-Text), from width $width"
+    Check 'zoom 200% : reached with Ctrl and plus' ($sent -and [math]::Abs($zoomed / $before - 2) -lt 0.05) "page $(Size-Text), from width $width; app in front $focused, keys sent $sent"
     Test-Flow 'zoom200' $true
     Test-Overview 'zoom200' $true
     $null = Press-Zoom $app 0x30

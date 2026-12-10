@@ -46,7 +46,8 @@ for sharing.
 `notices.mjs` reports the NSIS licences as open until the first build.
 
 Before an installer is shared (see `docs/licensing.md`), run the installed package test
-below, then the gate on the executable it copied out of the installed package:
+below, then the gate on the executable it copied out of the installed package, with the
+same `CARGO_TARGET_DIR` as the build (the gate reads the build output there):
 
 ```
 node notices.mjs --release <Work folder>/installed-riltra-desktop.exe

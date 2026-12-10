@@ -9,6 +9,10 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 - `changes` and `checks` (CLI and MCP) no longer rewrite or lock the
   repository's git index when the work tree is dirty, and no longer run its
   `post-index-change` hook. They read a private copy of the index instead.
+- The `git status` behind the repository fingerprint no longer runs
+  repository-configured filter drivers (clean, process). In a repository that
+  uses a filter (for example Git LFS), a file that was only touched can now read
+  as dirty.
 
 ### Changed
 

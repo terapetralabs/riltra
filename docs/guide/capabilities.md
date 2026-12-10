@@ -420,7 +420,9 @@ names (`git config --name-only --get-regexp`), the index location (`git rev-pars
 repository discovery only). The read of `core.autocrlf` (`git config --get`) goes
 through the hardened runner. A filter-managed repository can
 read as dirty or stale more often than `git status` would report it; that is the
-conservative side. Other commands keep the posture they had before.
+conservative side. Outside `changes`, the `git status` behind the repository
+fingerprint also empties the filter drivers and fsmonitor, so in a filter-managed
+repository a file that was only touched can read as dirty there too.
 
 Filter-managed files. A path whose `filter` attribute has a value other than
 `unspecified` or `unset` is `unsupported` with reason `filter-managed`. That

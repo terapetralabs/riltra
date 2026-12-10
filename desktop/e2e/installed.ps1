@@ -181,6 +181,17 @@ function Sidecar-Tree($app) {
     $side = @(Tree $app.Id | Where-Object Name -eq 'riltra-core.exe')
     if ($side) { @($side) + @(Tree $side[0].ProcessId) }
 }
+# Retry and return the new sidecar's tree. The one being replaced can still be listed for a
+# moment, so wait until the only sidecar is one that was not there before the click.
+function Retry-Held($app) {
+    $before = @(Sidecar-Tree $app).ProcessId
+    Click 'retry'
+    Wait-Until {
+        $t = @(Sidecar-Tree $app)
+        $side = @($t | Where-Object Name -eq 'riltra-core.exe')
+        if ($side.Count -eq 1 -and $side[0].ProcessId -notin $before) { , $t }
+    } 15
+}
 # End the app one way while a git runs under its sidecar; sidecar and git are judged apart.
 function End-While-Busy($label, $app, [scriptblock]$end) {
     Hold 45000
@@ -493,8 +504,7 @@ try {
         Set-Content (Join-Path $install 'real_git.txt') $realCore
         Set-Content (Join-Path $install 'hold_ms.txt') '45000'
         $app = Start-App $other
-        Click 'retry'
-        $held = Wait-Until { $t = @(Sidecar-Tree $app); if ($t) { , $t } } 15
+        $held = Retry-Held $app
         Check-Running 'startup cancel' @($held | Where-Object Name -eq 'riltra-core.exe')
         Check 'startup : a sidecar is starting and the folder is being checked' ($held -and (Text 'folder-state') -match 'Checking folder') (Text 'folder-state')
         $t = Get-Date
@@ -505,8 +515,7 @@ try {
         Check 'startup : the cancelled sidecar stopped' ($held -and -not (Alive $held))
 
         $null = Wait-Until { if ((Text 'folder-state') -notmatch 'Checking') { $true } } 15
-        Click 'retry'
-        $held = Wait-Until { $t = @(Sidecar-Tree $app); if ($t) { , $t } } 15
+        $held = Retry-Held $app
         Check-Running 'startup folder change' @($held | Where-Object Name -eq 'riltra-core.exe')
         Set-Content (Join-Path $install 'hold_ms.txt') '0'
         $t = Get-Date

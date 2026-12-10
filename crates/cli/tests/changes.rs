@@ -2903,7 +2903,59 @@ fn git_processes_do_not_grow_with_the_number_of_changed_files() {
         // `checks` walks the callers of six definitions after one fingerprint.
         let statuses = with(&["status"]);
         assert!(statuses <= 1, "{command}: {statuses} status calls");
+        if command == "checks" {
+            // Without walks the status count above would prove nothing.
+            let doc: Value = serde_json::from_str(out.trim()).expect("one JSON document");
+            let walked = doc["changed"]["definitions"]
+                .as_array()
+                .expect("definition rows")
+                .iter()
+                .filter(|d| d["status"] == "analysed")
+                .count();
+            assert_eq!(walked, 6, "{out}");
+        }
     }
+}
+
+/// One batched read holds a bounded number of bytes; the rest is read per file.
+#[test]
+fn a_batched_read_holds_a_bounded_number_of_bytes() {
+    if !git_available() {
+        return;
+    }
+    // Twenty files just under the per-file cap are more than one batch may hold.
+    let body = "# 0123456789abcdef\n".repeat(47_000);
+    let names: Vec<String> = (0..20).map(|i| format!("big{i:02}.py")).collect();
+    let contents: Vec<String> = (0..20).map(|i| format!("{body}x = {i}\n")).collect();
+    let files: Vec<(&str, &str)> = names
+        .iter()
+        .zip(&contents)
+        .map(|(n, c)| (n.as_str(), c.as_str()))
+        .collect();
+    let dir = repo(&files);
+    let home = setup(&dir);
+    for name in &names {
+        write(&dir, name, &format!("{body}x = 99\n"));
+    }
+    let trace = home.join("trace2.jsonl");
+    let env = [("GIT_TRACE2_EVENT", trace.display().to_string())];
+    let (code, out, err) = riltra_env(&home, &["changes", "--repo", "r"], &env);
+    let argvs = traced_argvs(&trace);
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(code, 0, "{err}");
+    let doc: Value = serde_json::from_str(out.trim()).expect("one JSON document");
+    for name in &names {
+        assert_eq!(file(&doc, name)["hunks"], json!(1), "{name}");
+        assert_eq!(file(&doc, name)["status"], "modified", "{name}");
+    }
+    let single = argvs
+        .iter()
+        .filter(|argv| argv.iter().any(|a| a == "blob"))
+        .count();
+    assert!(
+        (1..20).contains(&single),
+        "{single} files were read on their own"
+    );
 }
 
 /// Names and shapes that a diff over many paths could confuse: each file keeps

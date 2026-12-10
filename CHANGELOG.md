@@ -14,7 +14,12 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 - `changes` and `checks` on a large change start far fewer `git` processes:
   file contents and diffs are read in batches, and `checks` reads the index
-  freshness once instead of once per walked definition. Output is unchanged.
+  freshness once instead of once per walked definition. Output is the same,
+  with two exceptions in `checks`: in a repository with a filter driver, a
+  caller walk now uses the same filter-free freshness verdict as the report
+  header, so a touched filtered file can mark walk results stale where they
+  read as fresh before; and a walk that hit the total time limit on a slow
+  machine can now finish.
 
 ## [0.4.1] - 2026-12-09
 

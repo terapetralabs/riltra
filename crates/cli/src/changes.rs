@@ -513,9 +513,11 @@ fn read_sides(
     Ok((old, new))
 }
 
-/// Files whose git content and hunks are fetched together; also the bound on the
-/// blobs held at once (two sides of `MAX_FILE_BYTES` each).
+/// Files whose git content and hunks are fetched together.
 const BATCH_FILES: usize = 64;
+/// Blob bytes one `cat-file --batch` may answer, so that the memory held stays
+/// bounded; a blob beyond it is read on its own.
+const BATCH_BLOB_BYTES: u64 = 16 * 1024 * 1024;
 /// Path bytes on one `git diff` command line (Windows allows 32767 characters).
 const BATCH_ARG_BYTES: usize = 24_000;
 
@@ -563,6 +565,7 @@ impl Batch {
         }
         let mut within = Vec::new();
         let mut ids = String::new();
+        let mut held = 0;
         for (spec, line) in specs
             .into_iter()
             .zip(String::from_utf8_lossy(&checked.stdout).lines())
@@ -576,7 +579,8 @@ impl Batch {
             };
             if size > MAX_FILE_BYTES {
                 self.blobs.insert(spec, Read::TooLarge);
-            } else {
+            } else if held + size <= BATCH_BLOB_BYTES {
+                held += size;
                 ids.push_str(id);
                 ids.push('\n');
                 within.push(spec);

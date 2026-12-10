@@ -186,6 +186,7 @@ function End-While-Busy($label, $app, [scriptblock]$end) {
     Hold 45000
     Select-Repo 'one'
     $procs = Wait-Git $app
+    Check-Running "$label" $procs
     $below = @(Tree $app.Id)
     & $end $app
     $null = Wait-Until { if (-not (Get-Process -Id $app.Id -ErrorAction SilentlyContinue) -and -not (Alive $procs)) { $true } } 25
@@ -198,6 +199,13 @@ function End-While-Busy($label, $app, [scriptblock]$end) {
     Hold 0
     # The webview ends on its own; the next launch must not find its debugging port.
     $null = Wait-Until { if (-not (Alive $below)) { $true } } 30
+}
+
+# Control for every "stopped" check: the same test must first see these processes running.
+function Check-Running($label, $procs) {
+    $mine = @($procs | Where-Object Name -in 'riltra-core.exe', 'git.exe')
+    $seen = @(Alive $mine).Count
+    Check "control, $label : seen running before" ($mine.Count -gt 0 -and $seen -eq $mine.Count) "$seen of $($mine.Count)"
 }
 
 # Every file under the given folders: content hash and write time. WAL/SHM kept apart.
@@ -214,17 +222,19 @@ function Changed($before, $after) {
 
 # What the app must leave alone outside its own data: the user's environment variables and
 # MCP client settings. Only hashes and names are kept; nothing of the content is printed.
+function Text-Sha([string]$text) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))) }
 function Outside-State {
     $state = @{}
     $key = Get-Item HKCU:\Environment
-    foreach ($name in $key.GetValueNames()) { $state["user variable $name"] = "$($key.GetValue($name, $null, 'DoNotExpandEnvironmentNames'))" }
+    foreach ($name in $key.GetValueNames()) { $state["user variable $name"] = Text-Sha "$($key.GetValue($name, $null, 'DoNotExpandEnvironmentNames'))" }
     foreach ($file in '.codex\config.toml', 'AppData\Roaming\Claude\claude_desktop_config.json', '.config\opencode\opencode.json', '.cursor\mcp.json') {
         $path = Join-Path $env:USERPROFILE $file
         if (Test-Path $path) { $state["client config $file"] = Sha $path }
     }
     # This file is rewritten all the time by its owner; only its server list is compared.
     $claude = Join-Path $env:USERPROFILE '.claude.json'
-    if (Test-Path $claude) { $state['client config .claude.json servers'] = "$((Get-Content $claude -Raw | ConvertFrom-Json -AsHashtable).mcpServers | ConvertTo-Json -Depth 20)" }
+    if (Test-Path $claude) { $state['client config .claude.json servers'] = "$((Get-Content $claude -Raw | ConvertFrom-Json -AsHashtable).mcpServers | ConvertTo-Json -Depth 20)"
+        $state['client config .claude.json servers'] = Text-Sha $state['client config .claude.json servers'] }
     $state
 }
 
@@ -385,6 +395,7 @@ try {
     Hold 45000
     Select-Repo 'two'
     $procs = Wait-Git $app
+    Check-Running 'repo switch' $procs
     Hold 0
     Watch-Page
     $t = Get-Date
@@ -399,6 +410,7 @@ try {
     Hold 45000
     Select-Repo 'two'
     $procs = Wait-Git $app
+    Check-Running 'folder switch' $procs
     Hold 0
     Open-Settings
     Watch-Page
@@ -421,6 +433,7 @@ try {
     Hold 45000
     Select-Repo 'one'
     $procs = Wait-Git $app
+    Check-Running 'timeout' $procs
     Check 'timeout : shown after the 10 s limit' (Wait-Text 'index-status' 'Timed out' 20) (Text 'index-status')
     Check 'timeout : sidecar and git stopped' (-not (Alive $procs))
     Hold 0
@@ -480,6 +493,7 @@ try {
         $app = Start-App $other
         Click 'retry'
         $held = Wait-Until { $t = @(Sidecar-Tree $app); if ($t) { , $t } } 15
+        Check-Running 'startup cancel' @($held | Where-Object Name -eq 'riltra-core.exe')
         Check 'startup : a sidecar is starting and the folder is being checked' ($held -and (Text 'folder-state') -match 'Checking folder') (Text 'folder-state')
         $t = Get-Date
         Click 'cancel-folder'
@@ -491,6 +505,7 @@ try {
         $null = Wait-Until { if ((Text 'folder-state') -notmatch 'Checking') { $true } } 15
         Click 'retry'
         $held = Wait-Until { $t = @(Sidecar-Tree $app); if ($t) { , $t } } 15
+        Check-Running 'startup folder change' @($held | Where-Object Name -eq 'riltra-core.exe')
         Set-Content (Join-Path $install 'hold_ms.txt') '0'
         $t = Get-Date
         Click 'use-default'
@@ -547,6 +562,7 @@ try {
     Hold 45000
     Select-Repo 'one'
     $procs = Wait-Git $app
+    Check-Running 'cancel' $procs
     Hold 0
     Click 'cancel-status'
     Check 'job object, cancel : the status request is cancelled' (Wait-Text 'index-status' 'Cancelled' 5) (Text 'index-status')
@@ -581,6 +597,12 @@ try {
     Check 'read-only : nothing else changed' ($real.Count -eq 0) ($real -join ' ')
     Check 'read-only : post-index-change hook never ran' (-not (Test-Path $hookLog))
     $now = Outside-State
+    # Control, in memory only: one altered, one added and one removed entry are all reported.
+    $planted = $now.Clone()
+    $first, $second = @($planted.Keys | Sort-Object)[0, 1]
+    $planted[$first] = 'altered'; $planted.Remove($second); $planted['user variable planted'] = 'added'
+    $found = @(Changed $now $planted)
+    Check 'control : a change outside is detected' (($found | Sort-Object) -join '|' -eq (@($first, $second, 'user variable planted' | Sort-Object) -join '|')) "$($found.Count) of 3"
     $moved = @(Changed $outside $now)
     $configs = @($outside.Keys | Where-Object { $_ -like 'client config*' })
     Check 'outside : user variables and MCP client settings unchanged' ($outside.Count -gt $configs.Count -and $configs.Count -gt 0 -and $moved.Count -eq 0) "$($outside.Count - $configs.Count) variables, $($configs.Count) client configs; changed: $($moved -join ', ')"

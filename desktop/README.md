@@ -31,8 +31,13 @@ node notices.mjs
 node --test notices.test.mjs
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo tauri build
+python -B e2e/test_scan_paths.py
+node build-release.mjs
 ```
+
+`build-release.mjs` runs `cargo tauri build` with local paths remapped. A plain
+`cargo tauri build` is fine for local work, but its installer carries them and is not
+for sharing.
 
 `npm run build` and `node notices.mjs` come before the Rust commands: the build embeds
 `dist/` and the notice files. On a machine that never built an NSIS installer,
@@ -45,7 +50,8 @@ below, then the gate on the executable it copied out of the installed package:
 node notices.mjs --release <Work folder>/installed-riltra-desktop.exe
 ```
 
-Installed package test, as a normal user in PowerShell 7:
+Installed package test, as a normal user in PowerShell 7 with Python 3 on PATH (it also
+scans the installer, its payload and the installed files for local paths):
 
 ```
 cargo build --release --manifest-path testkit/gitshim/Cargo.toml

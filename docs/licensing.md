@@ -923,11 +923,25 @@ The inventory describes a local build; the build that is released has to pass th
 two checks. The npm build tools are recorded only as the direct entries above, not
 package by package.
 
-**Still open, so no installer is shared yet:**
+### Microsoft Edge WebView2 SDK loader
 
-- The licence text of the Microsoft Edge WebView2 SDK (1.0.3800.47), whose loader is
-  linked into the executable, is not in the package. The release gate fails until it is.
-- The executable carries absolute build paths, including the builder's profile folder.
-  The release build needs them remapped (`--remap-path-prefix` or `trim-paths`) and
-  checked; neither check above looks for this, and the gate's crate scan relies on those
-  paths.
+| Package | Version | License | Origin |
+|---|---|---|---|
+| Microsoft.Web.WebView2 (`WebView2LoaderStatic.lib`, linked into the executable) | 1.0.3800.47 | BSD-3-Clause style, see `desktop/third-party/webview2-sdk-LICENSE.txt` | https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47 |
+
+The loader comes with `webview2-com-sys` 0.39.1, which carries no licence text; the file
+above is the SDK package's `LICENSE.txt`, unchanged. The installer carries it as
+`licenses/webview2-sdk-LICENSE.txt`. `notices.mjs` pins the licence and the loader
+together, so a different loader fails the release gate.
+
+### Local paths
+
+A release candidate is built with `desktop/build-release.mjs`, which remaps local paths.
+Remapping is best effort, so `e2e/installed.ps1` scans the installer, its decompressed
+payload and the installed files for the builder's profile and checkout paths, as UTF-8
+and UTF-16. That scan, the installed notices and the release gate must all pass on the
+same build before it is shared.
+
+Last local candidate that passed all three (2026-12-10): installer SHA-256
+`95083bd0898a2ce72b77ddb0cd7511158d0b81d8da869c7172d7bb67b6f5fe1f`. It has not been
+shared.

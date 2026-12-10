@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classify, cratesInExe, sourceLink, treeSet, unaccepted } from "./notices.mjs";
+import { classify, cratesInExe, notShipped, sourceLink, treeSet, unaccepted } from "./notices.mjs";
 
 test("a crate only in the build graph is build-only, one in both ships", () => {
   const shipped = treeSet("a v1.0.0|MIT\nb v2.0.0|MPL-2.0 (*)\n");
@@ -39,6 +39,17 @@ test("only the five approved MPL crate versions pass besides permissive ones", (
     "d 1.0.0",
     "e 1.0.0",
   ]);
+});
+
+test("a crate in the executable must be a shipped cargo row of the inventory", () => {
+  const inventory =
+    "# header\r\ncargo\ta\t1.0.0\tMIT\tshipped\ncargo\tb\t2.0.0\tMIT\tbuild-only\nnpm\tc\t3.0.0\tMIT\tshipped\n";
+  assert.deepEqual(notShipped(["a-1.0.0", "b-2.0.0", "c-3.0.0"], inventory), ["b-2.0.0", "c-3.0.0"]);
+});
+
+test("a remapped registry path is still recognised", () => {
+  const bytes = Buffer.from("\0/cargo\x5cregistry\x5csrc\x5cindex.crates.io-1949cf8c6b5b557f\x5ctauri-2.13.0\x5csrc\x5ca.rs\0");
+  assert.deepEqual(cratesInExe(bytes), ["tauri-2.13.0"]);
 });
 
 test("the source link names the exact published version", () => {

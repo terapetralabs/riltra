@@ -28,8 +28,14 @@ const PERMISSIVE =
 // Published without a licence file; the sibling crate of the same project carries it.
 const BORROWED = { "alloc-stdlib": "alloc-no-stdlib" };
 // The WebView2 loader is linked into the executable from webview2-com-sys, which does not
-// carry the SDK's licence. It is copied here byte for byte from the SDK package.
+// carry the SDK's licence. It is copied here byte for byte from the SDK package. A new
+// loader means a new SDK package, so both digests are pinned together.
 const WEBVIEW2 = join(here, "third-party", "webview2-sdk-LICENSE.txt");
+const SDK = {
+  version: "1.0.3800.47",
+  loader: "89c6b872783b8f6c3cedbff618adb42082d455c615453ae10cfc753f1e8f25d8",
+  licence: "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55",
+};
 
 export function treeSet(text) {
   const set = new Map();
@@ -54,7 +60,20 @@ export function cratesInExe(bytes) {
   return [...new Set([...paths].map((m) => m[1]))].sort();
 }
 
-export const sourceLink = (name, version) =>
+export function notShipped(inExe, inventory) {
+  const shipped = new Set(
+    inventory
+      .split(/\r?\n/)
+      .map((line) => line.split("\t"))
+      .filter((row) => row[0] === "cargo" && row[4] === "shipped")
+      .map((row) => `${row[1]}-${row[2]}`),
+  );
+  return inExe.filter((c) => !shipped.has(c));
+}
+
+const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+
+export const sourceLink =(name, version) =>
   `https://static.crates.io/crates/${name}/${name}-${version}.crate`;
 
 export function unaccepted(rows) {
@@ -105,7 +124,7 @@ async function pagePackages() {
   });
 }
 
-async function main(release, exe) {
+async function main(release, exe, inventoryFile) {
   const problems = [];
   const crates = classify(tree("normal,no-proc-macro"), tree("normal,build")).filter(
     (c) => c.name !== "riltra-desktop",
@@ -162,10 +181,13 @@ async function main(release, exe) {
   } else {
     problems.push("NSIS licences not found: build the installer once, then run again");
   }
-  if (existsSync(WEBVIEW2)) text += section("Microsoft Edge WebView2 SDK (loader)", [WEBVIEW2]);
-  else problems.push("WebView2 SDK licence text is missing (third-party/webview2-sdk-LICENSE.txt)");
-
   mkdirSync(out, { recursive: true });
+  if (existsSync(WEBVIEW2) && sha256(WEBVIEW2) === SDK.licence) {
+    text += section(`Microsoft Edge WebView2 SDK ${SDK.version} (loader)`, [WEBVIEW2]);
+    copyFileSync(WEBVIEW2, join(out, "webview2-sdk-LICENSE.txt"));
+  } else {
+    problems.push(`third-party/webview2-sdk-LICENSE.txt is not the licence of SDK ${SDK.version}`);
+  }
   writeFileSync(join(out, "THIRD_PARTY_NOTICES.txt"), text);
   copyFileSync(join(here, "..", "LICENSE"), join(out, "LICENSE"));
   copyFileSync(join(here, "..", "NOTICE"), join(out, "NOTICE"));
@@ -186,10 +208,19 @@ async function main(release, exe) {
     if (!existsSync(committed) || readFileSync(committed, "utf8").replaceAll("\r", "") !== inventory) {
       problems.push("inventory-windows.txt differs from this build: run without --release and review it");
     }
+    // The loader this build linked is in the build script's output folder.
+    const builds = join(metadata.target_directory, "release", "build");
+    const loaders = (existsSync(builds) ? readdirSync(builds) : [])
+      .map((d) => join(builds, d, "out", "x64", "WebView2LoaderStatic.lib"))
+      .filter((f) => f.includes("webview2-com-sys-") && existsSync(f));
+    if (!loaders.length || loaders.some((f) => sha256(f) !== SDK.loader)) {
+      problems.push(`the build's WebView2 loader is not the one of SDK ${SDK.version}`);
+    } else console.log(`webview2 loader of the build matches SDK ${SDK.version}`);
+
     const seen = cratesInExe(readFileSync(exe));
-    const names = new Set(shipped.map((c) => `${c.name}-${c.version}`));
     if (!seen.length) problems.push("no crate paths found in the executable: this check cannot run");
-    for (const c of seen.filter((c) => !names.has(c))) problems.push(`in the executable but not listed as shipped: ${c}`);
+    const listed = existsSync(inventoryFile) ? readFileSync(inventoryFile, "utf8") : "";
+    for (const c of notShipped(seen, listed)) problems.push(`in the executable but not listed as shipped: ${c}`);
     // The link answers with a file of the size of the .crate cargo built from, and that
     // .crate has the checksum in Cargo.lock. Headers only: nothing is downloaded.
     const lock = readFileSync(join(here, "src-tauri", "Cargo.lock"), "utf8");
@@ -222,7 +253,8 @@ async function main(release, exe) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const release = process.argv[2] === "--release";
-  if (release && !process.argv[3]) throw new Error("usage: node notices.mjs --release <riltra-desktop.exe>");
-  await main(release, process.argv[3]);
+  const [mode, exe, flag, other] = process.argv.slice(2);
+  const release = mode === "--release";
+  if (release && !exe) throw new Error("usage: node notices.mjs --release <riltra-desktop.exe> [--inventory <file>]");
+  await main(release, exe, flag === "--inventory" ? other : join(here, "inventory-windows.txt"));
 }

@@ -203,6 +203,17 @@ try {
     # The bundler patches the executable, so the release gate reads this installed copy.
     Copy-Item (Join-Path $install 'riltra-desktop.exe') (Join-Path $Work 'installed-riltra-desktop.exe')
 
+    # --- no local paths in the installer, its payload or the installed files ---
+    $checkout = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+    $needles = @($env:USERPROFILE, "Users\$env:USERNAME", $env:USERNAME, $checkout, (Split-Path $Installer), 'DEV\riltra') |
+        ForEach-Object { '--needle'; $_ }
+    $scan = @(python -B (Join-Path $PSScriptRoot 'scan_paths.py') @needles --setup $Installer $install)
+    $clean = $LASTEXITCODE -eq 0
+    $scan | ForEach-Object { Note "scan $_" }
+    Check 'paths : installer, payload and installed files carry no local path' $clean ($scan | Select-Object -Last 1)
+    $sdk = Join-Path $PSScriptRoot '..\third-party\webview2-sdk-LICENSE.txt'
+    Check 'notices : the WebView2 licence is installed byte for byte' ((Sha (Join-Path $install 'licenses\webview2-sdk-LICENSE.txt')) -eq (Sha $sdk)) (Sha $sdk)
+
     # --- licence notices in the installed package ---
     $built = (Resolve-Path (Join-Path $PSScriptRoot '..\src-tauri\notices')).Path
     $licenses = Join-Path $install 'licenses'

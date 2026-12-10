@@ -5,11 +5,14 @@
 #   -Installer  the NSIS setup to test
 #   -Work       a folder that does not exist yet; fixtures and the transcript go there
 #   -Shim       testkit/gitshim built in release (git.exe)
+#   -Offline    for a machine with the network cut: the run refuses to start, and fails at
+#               the end, if another machine can be reached
 param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][string]$Work,
     [Parameter(Mandatory)][string]$Shim,
-    [string]$CoreSha = '5476f012ccacfab5f0678b6e3e4b5d78d4419ba12f53cc4d21c3a889d6d32556'
+    [string]$CoreSha = '5476f012ccacfab5f0678b6e3e4b5d78d4419ba12f53cc4d21c3a889d6d32556',
+    [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
 $product = 'Riltra Desktop P0'
@@ -19,6 +22,9 @@ $vendorKey = 'HKCU:\Software\riltra'
 $port = 9224
 $script:pass = 0; $script:fail = 0
 
+# A server that answers while the network is up, for the offline precondition.
+function Reachable { try { $null = Invoke-WebRequest 'https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate' -Method Head -TimeoutSec 10; $true } catch { $false } }
+if ($Offline -and (Reachable)) { throw 'the network is reachable: cut it before an -Offline run' }
 if (Test-Path $Work) { throw "work folder exists: $Work" }
 if ((Test-Path $install) -or (Test-Path $data)) { throw "already installed or data present: $install ; $data" }
 New-Item -ItemType Directory $Work | Out-Null
@@ -302,6 +308,7 @@ try {
     $text = Get-Content (Join-Path $licenses 'THIRD_PARTY_NOTICES.txt') -Raw
     $links = @([regex]::Matches($text, '(?m)^Source: (https://\S+)') | ForEach-Object { $_.Groups[1].Value })
     Check 'notices : the installed file names the MPL source' ($links.Count -ge 1 -and $text -match 'Mozilla Public License 2\.0') ($links -join ' ')
+    if ($Offline) { Note 'SKIPPED, not passed: the source link is not fetched in an offline run'; $links = @() }
     foreach ($link in $links) {
         $status = try { (Invoke-WebRequest $link -Method Head -TimeoutSec 30).StatusCode } catch { "$($_.Exception.Message)" }
         Check 'notices : the source link answers' ($status -eq 200) "$link -> $status"
@@ -597,6 +604,8 @@ try {
     # --- 11. graph proof, changes, and their limits (changes.ps1) ---------------------------------
     Test-Changes
     Stop-Watch
+
+    if ($Offline) { Check 'offline : the network was still cut when the app checks ended' (-not (Reachable)) }
 
     # --- 12. read-only ----------------------------------------------------------------------------
     $after = Snapshot $repos, $homes

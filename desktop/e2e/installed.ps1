@@ -239,6 +239,7 @@ function Outside-State {
 }
 
 . (Join-Path $PSScriptRoot 'ui.ps1')
+. (Join-Path $PSScriptRoot 'changes.ps1')
 
 try {
     # --- 0. fixtures ------------------------------------------------------------------
@@ -340,6 +341,7 @@ try {
     New-UiRepo $git $core (Join-Path $repos 'code') $uiHome
 
     $before = Snapshot $repos, $homes
+    Start-Watch
 
     # --- 1. data folder states -----------------------------------------------------------
     New-Item -ItemType Directory $data | Out-Null
@@ -583,7 +585,11 @@ try {
     Check 'job object, process killed : the next start removes what was left' ($left.Count -gt 0 -and $swept) ($left -join ' ')
     Close-App $app
 
-    # --- 11. read-only ----------------------------------------------------------------------------
+    # --- 11. graph proof, changes, and their limits (changes.ps1) ---------------------------------
+    Test-Changes
+    Stop-Watch
+
+    # --- 12. read-only ----------------------------------------------------------------------------
     $after = Snapshot $repos, $homes
     $changed = Changed $before $after
     $companions = @($changed | Where-Object { $_ -match '\.db-(wal|shm)$' })

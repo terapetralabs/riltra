@@ -1,0 +1,272 @@
+# SPDX-License-Identifier: Apache-2.0
+# Graph proof, Changes, and the read-only, cleanup, size and network limits, in the
+# installed app. Dot-sourced by installed.ps1, whose helpers and variables it uses.
+
+# --- network: every TCP endpoint the app's processes ever hold, sampled ------------------
+function Start-Watch {
+    $script:watchOut = Join-Path $Work 'sockets.txt'
+    $script:watchStop = Join-Path $Work 'sockets.stop'
+    Set-Content $script:watchOut ''
+    $script:watch = Start-ThreadJob -ArgumentList $install, $script:watchOut, $script:watchStop -ScriptBlock {
+        param($install, $out, $stop)
+        while (-not (Test-Path $stop)) {
+            $all = Get-CimInstance Win32_Process
+            $ids = [Collections.Generic.HashSet[int]]::new()
+            $queue = [Collections.Generic.Queue[int]]::new()
+            foreach ($p in $all | Where-Object { $_.ExecutablePath -like "$install\*" }) { $queue.Enqueue($p.ProcessId) }
+            while ($queue.Count) {
+                $id = $queue.Dequeue()
+                if ($ids.Add($id)) { foreach ($c in $all | Where-Object ParentProcessId -eq $id) { $queue.Enqueue($c.ProcessId) } }
+            }
+            if ($ids.Count) {
+                $names = @{}; foreach ($p in $all) { $names[[int]$p.ProcessId] = $p.Name }
+                Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $ids.Contains([int]$_.OwningProcess) } |
+                    ForEach-Object { "$($names[[int]$_.OwningProcess])|$($_.State)|$($_.RemoteAddress)|$($_.RemotePort)" } | Add-Content $out
+            }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+}
+function Stop-Watch {
+    Set-Content $script:watchStop 'stop'
+    $null = Wait-Job $script:watch -Timeout 30
+    Remove-Job $script:watch -Force
+    $seen = @(Get-Content $script:watchOut | Where-Object { $_ } | Sort-Object -Unique)
+    $away = @($seen | Where-Object { $_.Split('|')[2] -notin '127.0.0.1', '::1', '0.0.0.0', '::' })
+    # Control: the debugging port of the webview is a socket of these processes.
+    Check 'control : the socket watch sees the app''s own sockets' (@($seen | Where-Object { $_ -match 'msedgewebview2' }).Count -gt 0) "$($seen.Count) distinct endpoints"
+    Check 'offline : no TCP connection of the app left this machine' ($away.Count -eq 0) ($away -join '; ')
+}
+
+# --- fixtures ----------------------------------------------------------------------------
+function New-ChangeRepo($name, $riltraHome, [switch]$Dirty) {
+    $r = Join-Path $extra $name
+    New-Item -ItemType Directory (Join-Path $r 'src'), (Join-Path $r 'tests') -Force | Out-Null
+    Set-Content (Join-Path $r 'src\lib.rs') "pub fn load() -> u32 { helper() }`nfn helper() -> u32 { 1 }`npub fn other() -> u32 { load() }"
+    Set-Content (Join-Path $r 'tests\lib_test.rs') "#[test]`nfn loads() {}"
+    Set-Content (Join-Path $r 'AGENTS.md') @'
+# Checks
+
+```sh
+cargo test
+```
+'@
+    & $git -C $r init -q
+    & $git -C $r config core.autocrlf false
+    & $git -C $r add -A
+    & $git -C $r -c user.name=t -c user.email=t@example.invalid commit -q -m base
+    & $git -C $r branch start
+    $env:RILTRA_HOME = $riltraHome
+    & $core init --repo $r --name $name | Out-Null
+    & $core index --repo $name | Out-Null
+    $env:RILTRA_HOME = $null
+    if ($Dirty) {
+        Set-Content (Join-Path $r 'src\lib.rs') "pub fn load() -> u32 { helper() + 1 }`nfn helper() -> u32 { 1 }`npub fn other() -> u32 { load() }"
+        Set-Content (Join-Path $r 'src\staged.rs') 'pub fn staged() {}'
+        & $git -C $r add src/staged.rs
+        Set-Content (Join-Path $r 'notes.txt') 'untracked'
+    }
+    $r
+}
+function Copies { @(Get-ChildItem (Join-Path $data 'tmp\app-*\sidecar-*\riltra-changes-*\index') -ErrorAction SilentlyContinue) }
+function Index-State($repo) { $f = Get-Item (Join-Path $repo '.git\index') -Force; "$(Sha $f.FullName) $($f.LastWriteTimeUtc.Ticks)" }
+function Choose-Scope($scope) {
+    Page-Eval "(() => { const s = document.getElementById('scope'); s.value = '$scope'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null
+}
+function Load-Scope($scope) {
+    Choose-Scope $scope
+    $null = Tab-To "e.id === 'load-changes'"
+    Key 'Enter'
+}
+function Wait-Reports($pattern, $seconds = 30) {
+    [bool](Wait-Until { if ((Text 'changes-state') -match $pattern -and (Page-Eval "!!document.getElementById('disclaimer')")) { $true } } $seconds)
+}
+function Open-Changes {
+    $null = Tab-To "e.id === 'nav-changes'"
+    Key 'Enter'
+}
+
+function Test-Changes {
+    $home9 = Join-Path $extra 'changes-home'
+    New-Item -ItemType Directory $home9 | Out-Null
+    $chg = New-ChangeRepo 'chg' $home9 -Dirty
+    $null = New-ChangeRepo 'chgold' $home9 -Dirty
+    $null = New-ChangeRepo 'chgnew' $home9 -Dirty
+    foreach ($pair in @(@('chgold', 5), @('chgnew', 7))) {
+        $db = Join-Path $home9 "index\$($pair[0]).db"
+        $bytes = [IO.File]::ReadAllBytes($db); $bytes[60] = 0; $bytes[61] = 0; $bytes[62] = 0; $bytes[63] = $pair[1]
+        [IO.File]::WriteAllBytes($db, $bytes)
+    }
+    $null = New-ChangeRepo 'proof' $home9
+    Set-Content (Join-Path $Work 'unproof.py') @'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+print(c.execute("DELETE FROM meta WHERE key = 'graph_proof'").rowcount)
+c.commit()
+c.close()
+'@
+    $deleted = python -B (Join-Path $Work 'unproof.py') (Join-Path $home9 'index\proof.db')
+    Check 'proof : the fixture index lost its graph proof' ($deleted -eq '1') "rows deleted: $deleted"
+    $big = New-ChangeRepo 'big' $home9
+    [IO.File]::WriteAllText((Join-Path $big 'src\many.rs'), ((0..39999 | ForEach-Object { "fn f$_() {}" }) -join "`n"))
+    $hook = Join-Path $Work 'hook-changes.log'
+    [IO.File]::WriteAllText((Join-Path $chg '.git\hooks\post-index-change'), "#!/bin/sh`necho fired >> `"$($hook.Replace('\','/'))`"`n")
+    $untouched = Snapshot $chg
+    $userIndex = Index-State $chg
+
+    @{ data_folder = $home9 } | ConvertTo-Json | Set-Content (Join-Path $data 'preference.json')
+    $app = Start-App $null
+
+    # --- graph proof ----------------------------------------------------------------------
+    Select-Repo 'chg'
+    $null = Wait-Until { if (Page-Eval "!!document.querySelector('.areas .row')") { $true } } 20
+    Check 'control, proof : a healthy index shows no proof notice' (-not (Page-Eval "!!document.getElementById('proof-strip')"))
+    Select-Repo 'proof'
+    Check 'proof : the window says why relations are withheld' (Wait-Text 'proof-strip' 'graph proof check, so none are shown') (Text 'proof-strip')
+    $rows = Page-Eval "[...document.querySelectorAll('.areas .row')].map(r => r.innerText).join(' / ')"
+    Check 'proof : areas stay listed, without relation counts' ($rows -match 'src' -and $rows -match 'definitions' -and $rows -notmatch 'proven in') ($rows -replace '\s+', ' ')
+    Page-Eval "document.querySelector('.areas .row').click(); true" | Out-Null
+    $side = Wait-Until { $t = Page-Eval "document.querySelector('aside').innerText"; if ($t -match 'Withheld') { $t } } 10
+    Check 'proof : the inspector withholds relations and names the proof' ($side -match 'Withheld: graph_proof incompatible' -and $side -match 'graph_proof\s+incompatible') ($side -replace '\s+', ' ')
+    Check 'proof : the omission is listed' ((Body) -match 'graph_proof_incompatible')
+    Shot '12-proof'
+    $null = Page-Eval "document.querySelector('#proof-strip .command button').focus(); true"
+    $copied = Check-Copy 'proof : the full reindex command is copied' 'riltra index --full --repo proof'
+    Set-Content (Join-Path $extra 'line.ps1') "Set-Alias riltra '$($core.Replace("'", "''"))'`n$copied`nexit `$LASTEXITCODE"
+    $env:RILTRA_HOME = $home9
+    $p = Start-Process pwsh -ArgumentList '-NoProfile', '-File', 'line.ps1' -WorkingDirectory $extra -Wait -PassThru -WindowStyle Hidden
+    $env:RILTRA_HOME = $null
+    Click 'reload'
+    $healed = [bool](Wait-Until { if (Page-Eval "!document.getElementById('proof-strip') && /graph_proof\s+current/.test(document.querySelector('aside')?.innerText ?? '')") { $true } } 20)
+    Check 'proof : after that command the proof is current' ($p.ExitCode -eq 0 -and $healed) "exit $($p.ExitCode)"
+
+    # --- changes and test candidates, by keyboard ------------------------------------------
+    Select-Repo 'chg'
+    $null = Wait-Until { if ((Text 'index-status') -match 'Index: ') { $true } } 20
+    Open-Changes
+    Check 'changes : both reports load for scope all' (Wait-Reports 'scope all\s.*3 files') (Text 'changes-state')
+    Check 'changes : freshness and load time are shown' ((Text 'changes-state') -match 'index_freshness: stale' -and (Text 'changes-state') -match 'loaded \d') (Text 'changes-state')
+    $files = Text 'files'
+    Check 'changes : touched definitions with caller edges or the reason' ($files -match 'load[\s\S]*inbound_edges 1' -and $files -match 'staged[\s\S]*callers: added') ($files -replace '\s+', ' ')
+    Check 'changes : a file that is not analysed stays listed' ($files -match 'notes\.txt[\s\S]*symbols not-established[\s\S]*language-unsupported')
+    $candidates = Text 'candidates-list'
+    Check 'checks : a candidate with its basis and reason' ($candidates -match 'tests/lib_test\.rs' -and $candidates -match 'basis path-convention' -and $candidates -match 'same-stem') ($candidates -replace '\s+', ' ')
+    Check 'checks : the disclaimer is shown in full' ((Text 'disclaimer') -match 'riltra ran no test.*project''s required checks still apply\.')
+    Check 'checks : traversed of total definitions' ((Text 'traversed') -match 'traversed_definitions \d+ of total_definitions 2') (Text 'traversed')
+    Check 'checks : coverage limits are listed' ((Text 'limits') -match 'file-not-analysed')
+    $side = Page-Eval "document.querySelector('aside').innerText"
+    Check 'checks : the project instruction is quoted with its line' ($side -match 'AGENTS\.md:\d+' -and $side -match 'cargo test')
+    $null = Page-Eval "document.querySelector('aside .command button').focus(); true"
+    $null = Check-Copy 'checks : the command is copied, never run' 'riltra index --repo chg'
+    Shot '13-changes'
+
+    Load-Scope 'staged'
+    Check 'changes : scope staged' (Wait-Reports 'scope staged\s.*1 files') (Text 'changes-state')
+    Load-Scope 'unstaged'
+    Check 'changes : scope unstaged' (Wait-Reports 'scope unstaged\s.*2 files') (Text 'changes-state')
+    Choose-Scope 'compare'
+    $null = Tab-To "e.id === 'base'"
+    $null = Page-Send 'Input.insertText' @{ text = 'start' }
+    Key 'Enter'
+    Check 'changes : scope compare with a base' (Wait-Reports 'scope compare start\s.*3 files') (Text 'changes-state')
+    Page-Eval "(() => { const b = document.getElementById('base'); b.value = ''; b.dispatchEvent(new Event('input', { bubbles: true })); b.focus(); return true })()" | Out-Null
+    $null = Page-Send 'Input.insertText' @{ text = 'no-such-ref' }
+    Key 'Enter'
+    Check 'changes : an unknown base is an error, not an empty list' (Wait-Text 'changes-state' 'unknown ref' 30) (Text 'changes-state')
+    Load-Scope 'all'
+    $null = Wait-Reports 'scope all\s'
+
+    Check 'changes : Tab reaches a touched definition' (Tab-To "e.id === 'touched-0'") (Focused)
+    Key 'Enter'
+    Check 'changes : Enter opens that definition' (Has "document.activeElement.id === 'detail-title' && /src\/lib\.rs:1:/.test(document.activeElement.innerText)" 30) (Focused)
+
+    $scale = [W.V]::GetDpiForWindow($app.MainWindowHandle) / 96
+    $null = [W.V]::SetWindowPos($app.MainWindowHandle, [IntPtr]::Zero, 20, 20, [int](1024 * $scale), [int](720 * $scale), 4)
+    Start-Sleep -Milliseconds 500
+    Open-Changes
+    $null = Wait-Reports 'scope all\s'
+    No-SideScroll '1024x720 changes'
+    $null = Tab-To "e.id === 'touched-0'"
+    Key 'Enter'
+    Check '1024x720 changes : the definition is the view that shows' (Has (Shown '#detail-title') 30)
+    Open-Changes
+    $before = [double](Page-Eval 'devicePixelRatio')
+    $sent = Focus-App $app
+    foreach ($step in 1..5) { $sent = (Press-Zoom $app 0xBB) -and $sent }
+    $zoomed = [double](Page-Eval 'devicePixelRatio')
+    Check 'changes zoom 200% : reached' ([math]::Abs($zoomed / $before - 2) -lt 0.05) (Size-Text)
+    $null = Wait-Reports 'scope all\s'
+    No-SideScroll 'zoom200 changes'
+    Check 'changes zoom 200% : Tab reaches Load and a definition' ((Tab-To "e.id === 'load-changes'") -and (Tab-To "e.id === 'touched-0'")) (Focused)
+    Shot '14-changes-zoom'
+    $null = Press-Zoom $app 0x30
+
+    Select-Repo 'chgold'
+    Check 'changes, older schema : files stay, candidates are unavailable' (Wait-Text 'no-candidates' 'unavailable\. Index schema is older' 40) (Text 'no-candidates')
+    Check 'changes, older schema : caller counts marked unavailable' ((Body) -match 'caller counts are not available' -and (Text 'files') -match 'callers: index-unavailable')
+    Select-Repo 'chgnew'
+    Check 'changes, newer schema : candidates are unavailable' (Wait-Text 'no-candidates' 'unavailable\. Index schema is newer' 40) (Text 'no-candidates')
+    Check 'changes, newer schema : no reindex is offered' ((Page-Eval "document.querySelector('aside').innerText") -notmatch 'riltra index')
+
+    # --- cancel, close and kill while Git reads the private copy of the index ----------------
+    Select-Repo 'chg'
+    $null = Wait-Reports 'scope all\s' 40
+    Set-Content (Join-Path $shimDir 'hold_env.txt') 'GIT_INDEX_FILE'
+    Hold 45000
+    Click 'reload'
+    $procs = Wait-Git $app
+    Check-Running 'changes cancel' $procs
+    Check 'control, changes cancel : a private index copy exists while Git runs' ([bool](Wait-Until { if (Copies) { $true } } 10)) "$(@(Copies).Count) copies"
+    Click 'cancel-checks'
+    Click 'cancel-changes'
+    Check 'changes cancel : shown as cancelled' (Wait-Text 'changes-state' 'Cancelled' 10) (Text 'changes-state')
+    $null = Wait-Until { if (-not (Alive $procs) -and -not (Copies)) { $true } } 10
+    Check 'changes cancel : sidecar and git stopped' (-not (Alive $procs))
+    Check 'changes cancel : the index copy is removed' (-not (Copies))
+    Check 'changes cancel : the repository index is untouched' ((Index-State $chg) -eq $userIndex)
+
+    Click 'reload'
+    $procs = Wait-Git $app
+    Check-Running 'changes close' $procs
+    $null = Wait-Until { if (Copies) { $true } } 10
+    $had = @(Copies).Count
+    $below = @(Tree $app.Id)
+    $null = $app.CloseMainWindow()
+    $null = Wait-Until { if (-not (Alive $below) -and -not (Copies)) { $true } } 30
+    Check 'changes close : sidecar and git stopped' (-not (Alive $procs))
+    Check 'changes close : no index copy left' ($had -gt 0 -and -not (Copies)) "had $had"
+
+    Hold 0
+    $app = Start-App $null
+    Select-Repo 'chg'
+    $null = Wait-Until { if ((Text 'index-status') -match 'Index: ') { $true } } 20
+    Hold 45000
+    Open-Changes
+    $procs = Wait-Git $app
+    Check-Running 'changes kill' $procs
+    $null = Wait-Until { if (Copies) { $true } } 10
+    $below = @(Tree $app.Id)
+    Stop-Process -Id $app.Id -Force
+    $null = Wait-Until { if (-not (Alive $below)) { $true } } 30
+    $left = @(Copies).Count
+    Check 'changes kill : sidecar and git stopped' (-not (Alive $procs))
+    Check 'changes kill : the copy is left behind until the next start' ($left -gt 0) "$left copies"
+    Hold 0
+    Remove-Item (Join-Path $shimDir 'hold_env.txt')
+    $app = Start-App $null
+    Check 'changes kill : the next start removes the copy' ([bool](Wait-Until { if (-not (Copies)) { $true } } 15))
+
+    # --- an answer larger than the app reads ------------------------------------------------
+    Select-Repo 'big'
+    $null = Wait-Until { if ((Text 'index-status') -match 'Index: ') { $true } } 30
+    Open-Changes
+    Check 'payload : an oversize answer is refused by name' (Wait-Text 'changes-state' 'payload_too_large' 60) (Text 'changes-state')
+    Note "payload : app working set after refusing: $([math]::Round((Get-Process -Id $app.Id).WorkingSet64 / 1MB)) MiB"
+    Select-Repo 'chg'
+    Check 'payload : the next repository loads normally' (Wait-Reports 'scope all\s.*3 files' 40) (Text 'changes-state')
+    Close-App $app
+
+    $moved = @(Changed $untouched (Snapshot $chg))
+    Check 'changes : source, .git and index of the repository unchanged' ($untouched.Count -gt 5 -and $moved.Count -eq 0) "$($untouched.Count) files; changed: $($moved -join ' ')"
+    Check 'changes : post-index-change hook never ran' (-not (Test-Path $hook))
+}

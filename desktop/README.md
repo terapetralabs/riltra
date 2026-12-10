@@ -18,6 +18,7 @@ released. See the open licence decision in `docs/licensing.md`.
 | `testkit/gitshim` | a slow `git` for tests, never bundled |
 | `e2e/installed.ps1` | install, drive, check that nothing changed, uninstall |
 | `e2e/installed.ps1` §7–10 | default folder without `APPDATA`; cancel during a hung start (the installed sidecar is swapped for the slow shim and put back); the copied command run in PowerShell; Cancel, window close and forced kill while Git runs |
+| `e2e/changes.ps1` | graph proof, Changes by keyboard, cancel/close/kill with an index copy, oversize answer, sockets of the app |
 | `e2e/ui.ps1` | the Code flow and Overview by keyboard, at 1024×720 and 200% zoom |
 
 ## Build and test
@@ -67,7 +68,11 @@ while it runs.
 
 ## Known limits
 
-- Changes, Knowledge and Back/Forward are not built. Linked notes are listed as the
+- Knowledge and Back/Forward are not built.
+- An answer over 8 MiB is refused (`payload_too_large`): a change with many thousands of
+  definitions cannot be shown.
+- The package test cannot cut the network; it samples the TCP endpoints of the app's
+  processes and does not see UDP or DNS. Linked notes are listed as the
   definition packet sends them and cannot be opened, so `confirm_state` is not shown.
 - Core 0.4.2 does not name the calling definition: callers and impact paths show the file
   and the byte range of the call.

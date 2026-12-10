@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The first flow against the real bundled core: `desktop/prepare-core.mjs` must have put
+//! it in `binaries/`, or `RILTRA_TEST_CORE` names it. Everything is written under temp.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use riltra_desktop::session::{self, Cmd, Config, FolderState, Panel, Target, View};
+use riltra_desktop::sidecar::Launch;
+use riltra_desktop::verdict::IndexState;
+use tokio::sync::mpsc;
+
+fn core() -> PathBuf {
+    let path = std::env::var_os("RILTRA_TEST_CORE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("binaries/riltra-core-x86_64-pc-windows-msvc.exe")
+        });
+    assert!(path.is_file(), "no core at {}", path.display());
+    path
+}
+
+fn ok(command: &mut Command) -> String {
+    let out = command.output().expect("run");
+    assert!(
+        out.status.success(),
+        "{command:?}: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn real_git() -> PathBuf {
+    let exe = if cfg!(windows) { "git.exe" } else { "git" };
+    std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|d| d.join(exe))
+        .find(|p| p.is_file())
+        .expect("git on PATH")
+}
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    /// `home` registers `one` and `two` (indexed) and `bare` (never indexed); `other` is a
+    /// second data folder that registers only `three`.
+    fn new(name: &str) -> Fixture {
+        let root = std::env::temp_dir().join(format!("riltra-flow-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let fx = Fixture { root };
+        for dir in ["home", "other", "empty", "temp", "shim"] {
+            std::fs::create_dir_all(fx.path(dir)).unwrap();
+        }
+        for (repo, home, index) in [
+            ("one", "home", true),
+            ("two", "home", true),
+            ("bare", "home", false),
+            ("three", "other", true),
+        ] {
+            fx.repo(repo);
+            fx.riltra(
+                home,
+                &[
+                    "init",
+                    "--repo",
+                    fx.path(repo).to_str().unwrap(),
+                    "--name",
+                    repo,
+                ],
+            );
+            if index {
+                fx.riltra(home, &["index", "--repo", repo]);
+            }
+        }
+        let shim_crate = Path::new(env!("CARGO_MANIFEST_DIR")).join("../testkit/gitshim");
+        let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("gitshim");
+        ok(Command::new(env!("CARGO"))
+            .args(["build", "--release", "--offline", "--manifest-path"])
+            .arg(shim_crate.join("Cargo.toml"))
+            .arg("--target-dir")
+            .arg(&target));
+        let built = target
+            .join("release")
+            .join(if cfg!(windows) { "git.exe" } else { "git" });
+        std::fs::copy(&built, fx.path("shim").join(built.file_name().unwrap())).unwrap();
+        std::fs::write(fx.path("shim/real_git.txt"), real_git().to_str().unwrap()).unwrap();
+        fx.hold(0);
+        fx
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    fn hold(&self, ms: u64) {
+        std::fs::write(self.path("shim/hold_ms.txt"), ms.to_string()).unwrap();
+    }
+
+    fn repo(&self, name: &str) {
+        let dir = self.path(name);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/main.rs"),
+            format!("fn main() {{ {name}(); }}\nfn {name}() {{}}\n"),
+        )
+        .unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        ] {
+            ok(Command::new(real_git()).arg("-C").arg(&dir).args(args));
+        }
+    }
+
+    fn riltra(&self, home: &str, args: &[&str]) {
+        ok(Command::new(core())
+            .args(args)
+            .env("RILTRA_HOME", self.path(home)));
+    }
+
+    fn app(&self, saved: Option<&str>) -> App {
+        let path = std::env::join_paths(
+            std::iter::once(self.path("shim"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let config = Config {
+            launch: Launch {
+                bin: core(),
+                temp_root: self.path("temp"),
+                env: vec![("PATH".into(), path.into_string().unwrap())],
+            },
+            env_home: None,
+            base: Some(self.path("no-appdata").to_str().unwrap().into()),
+            timeout: Duration::from_secs(30),
+        };
+        let (cmds, rx) = mpsc::unbounded_channel();
+        let (tx, views) = mpsc::unbounded_channel();
+        let task = tokio::spawn(session::run(config, rx, move |v| {
+            let _ = tx.send(v);
+        }));
+        cmds.send(Cmd::Folder(Ok(saved.map(|s| self.path(s))))).ok();
+        App {
+            cmds,
+            views,
+            task,
+            seen: Vec::new(),
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+struct App {
+    cmds: mpsc::UnboundedSender<Cmd>,
+    views: mpsc::UnboundedReceiver<View>,
+    task: tokio::task::JoinHandle<()>,
+    seen: Vec<View>,
+}
+
+impl App {
+    fn send(&self, cmd: Cmd) {
+        assert!(self.cmds.send(cmd).is_ok(), "session is running");
+    }
+
+    async fn until(&mut self, what: &str, test: impl Fn(&View) -> bool) -> View {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            let view = tokio::time::timeout_at(deadline.into(), self.views.recv())
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for {what}: {:?}", self.seen.last()))
+                .expect("session ended");
+            self.seen.push(view.clone());
+            if test(&view) {
+                return view;
+            }
+        }
+    }
+
+    /// Both panels of the selected repository have an answer.
+    async fn loaded(&mut self, repo: &str) -> View {
+        let done = |p: &Panel| matches!(p, Panel::Done { .. });
+        self.until(repo, |v| {
+            v.repo.as_deref() == Some(repo) && done(&v.status) && done(&v.map)
+        })
+        .await
+    }
+
+    async fn stop(self) {
+        self.cmds.send(Cmd::Shutdown).ok();
+        tokio::time::timeout(Duration::from_secs(20), self.task)
+            .await
+            .expect("shutdown")
+            .unwrap();
+    }
+
+    /// No snapshot ever showed a payload that belongs to another repository.
+    fn assert_no_foreign_payload(&self) {
+        for view in &self.seen {
+            for panel in [&view.status, &view.map] {
+                if let Panel::Done {
+                    data: Some(data), ..
+                } = panel
+                {
+                    let from = data["repo"].as_str().or(data["name"].as_str());
+                    assert_eq!(from, view.repo.as_deref(), "stale payload in {view:?}");
+                }
+            }
+        }
+    }
+}
+
+fn index_of(panel: &Panel) -> &IndexState {
+    match panel {
+        Panel::Done { index, .. } => index,
+        other => panic!("not done: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_folder_empty_registry_and_broken_registry_differ() {
+    let fx = Fixture::new("folders");
+    let mut app = fx.app(Some("nowhere"));
+    let v = app
+        .until("unavailable", |v| {
+            !matches!(v.folder, FolderState::Queued | FolderState::Checking)
+        })
+        .await;
+    assert_eq!(
+        v.folder,
+        FolderState::Unavailable {
+            cause: "folder does not exist".into()
+        }
+    );
+    assert!(!fx.path("nowhere").exists(), "the check must not create it");
+
+    app.send(Cmd::Folder(Ok(Some(fx.path("empty")))));
+    let v = app.until("empty", |v| v.folder == FolderState::Empty).await;
+    assert!(v.repos.is_empty());
+    assert_eq!(v.core_version, "0.4.2");
+
+    std::fs::write(fx.path("empty/registry.json"), "{not json").unwrap();
+    app.send(Cmd::Retry);
+    app.until(
+        "failed",
+        |v| matches!(&v.folder, FolderState::Failed { error, .. } if error == "store_error"),
+    )
+    .await;
+
+    // The default folder may be absent: an empty registry, and still absent afterwards.
+    app.send(Cmd::Folder(Ok(None)));
+    app.until("default empty", |v| v.folder == FolderState::Empty)
+        .await;
+    assert!(!fx.path("no-appdata").exists());
+
+    app.send(Cmd::Folder(Err("unreadable".into())));
+    app.until("preference", |v| {
+        matches!(v.folder, FolderState::Unavailable { .. })
+    })
+    .await;
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_index_stale_and_schema_mismatch_are_distinct_states() {
+    let fx = Fixture::new("states");
+    let mut app = fx.app(Some("home"));
+    let v = app.until("ready", |v| v.folder == FolderState::Ready).await;
+    assert_eq!(
+        v.repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        ["bare", "one", "two"]
+    );
+    assert_eq!(v.repo, None, "no repository is chosen for the user");
+
+    app.send(Cmd::Select("bare".into()));
+    let v = app.loaded("bare").await;
+    assert_eq!(index_of(&v.status), &IndexState::NoIndex);
+    assert_eq!(index_of(&v.map), &IndexState::NoIndex);
+
+    std::fs::write(fx.path("one/src/new.rs"), "fn n() {}\n").unwrap();
+    for args in [
+        &["add", "-A"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-qm",
+            "next",
+        ],
+    ] {
+        ok(Command::new(real_git())
+            .arg("-C")
+            .arg(fx.path("one"))
+            .args(args));
+    }
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    assert!(
+        matches!(index_of(&v.status), IndexState::Stale { reasons } if reasons.iter().any(|r| r == "head-changed"))
+    );
+
+    // Only the version number in the SQLite header (bytes 60..64) is changed.
+    let db = fx.path("home/index/two.db");
+    for (version, expected) in [
+        (5u32, IndexState::SchemaOlder),
+        (7, IndexState::SchemaNewer),
+    ] {
+        let mut bytes = std::fs::read(&db).unwrap();
+        bytes[60..64].copy_from_slice(&version.to_be_bytes());
+        std::fs::write(&db, bytes).unwrap();
+        app.send(Cmd::Select("bare".into()));
+        app.loaded("bare").await;
+        app.send(Cmd::Select("two".into()));
+        let v = app.loaded("two").await;
+        assert_eq!(index_of(&v.status), &expected);
+        assert_eq!(index_of(&v.map), &expected);
+    }
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_for_the_previous_repository_or_folder_never_appears() {
+    let fx = Fixture::new("stale");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+
+    // Control: left alone, a slow request does arrive. One query calls git many times.
+    fx.hold(300);
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    fx.hold(20_000);
+    app.send(Cmd::Select("two".into()));
+    app.until("running", |v| {
+        v.status == Panel::Loading && v.map == Panel::Queued
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    fx.hold(0);
+    let started = Instant::now();
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "waited for the old request"
+    );
+
+    fx.hold(20_000);
+    app.send(Cmd::Select("two".into()));
+    app.until("running", |v| v.status == Panel::Loading).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    fx.hold(0);
+    app.send(Cmd::Folder(Ok(Some(fx.path("other")))));
+    let switched = app.seen.len();
+    let v = app
+        .until("new folder", |v| {
+            v.folder == FolderState::Ready && v.folder_path.ends_with("other")
+        })
+        .await;
+    assert_eq!(v.repo, None);
+    assert_eq!((&v.status, &v.map), (&Panel::Idle, &Panel::Idle));
+    assert_eq!(
+        v.repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        ["three"]
+    );
+    app.send(Cmd::Select("three".into()));
+    app.loaded("three").await;
+    // Nothing from the old folder turns up later either.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), app.views.recv())
+            .await
+            .is_err()
+    );
+    assert!(app.seen[switched..]
+        .iter()
+        .all(|v| v.repo.as_deref() != Some("two")));
+    app.assert_no_foreign_payload();
+    app.stop().await;
+    assert_eq!(
+        std::fs::read_dir(fx.path("temp")).unwrap().count(),
+        0,
+        "temp folders left"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_and_timeout_end_the_request_and_the_next_one_works() {
+    let fx = Fixture::new("cancel");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+
+    fx.hold(20_000);
+    app.send(Cmd::Select("one".into()));
+    app.until("running", |v| v.status == Panel::Loading).await;
+    app.send(Cmd::Cancel(Target::Map));
+    app.until("queued one cancelled", |v| {
+        v.map == Panel::Cancelled && v.status == Panel::Loading
+    })
+    .await;
+    app.send(Cmd::Cancel(Target::Status));
+    app.until("running one cancelled", |v| v.status == Panel::Cancelled)
+        .await;
+
+    app.send(Cmd::Timeout(Duration::from_secs(2)));
+    app.send(Cmd::Reload);
+    app.until("timeout", |v| v.status == Panel::TimedOut).await;
+
+    fx.hold(0);
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    app.send(Cmd::Reload);
+    app.loaded("one").await;
+
+    app.send(Cmd::Timeout(Duration::ZERO));
+    app.send(Cmd::Retry);
+    app.until("folder timeout", |v| {
+        v.folder == FolderState::TimedOut && v.repos.is_empty()
+    })
+    .await;
+    app.stop().await;
+    assert_eq!(
+        std::fs::read_dir(fx.path("temp")).unwrap().count(),
+        0,
+        "temp folders left"
+    );
+}
+
+/// The default folder the adapter shows is the one the core really uses.
+#[test]
+fn the_default_folder_matches_the_core() {
+    let fx = Fixture::new("parity");
+    let base = fx.path("base");
+    std::fs::create_dir_all(&base).unwrap();
+    let key = if cfg!(windows) { "APPDATA" } else { "HOME" };
+    ok(Command::new(core())
+        .args(["init", "--name", "p", "--repo"])
+        .arg(fx.path("one"))
+        .env_remove("RILTRA_HOME")
+        .env(key, &base));
+    let choice = riltra_desktop::folder::resolve(None, None, base.to_str());
+    assert!(
+        choice.path.join("registry.json").is_file(),
+        "{}",
+        choice.path.display()
+    );
+}

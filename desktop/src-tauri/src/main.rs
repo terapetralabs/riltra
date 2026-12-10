@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The window: a thin set of commands over `riltra_desktop::session`. The page gets no
+//! filesystem or process permission; the folder picker runs here.
+#![windows_subsystem = "windows"]
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use riltra_desktop::session::{self, Cmd, Config, Target, View};
+use riltra_desktop::sidecar::Launch;
+use riltra_desktop::{folder, temp};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
+use tokio::sync::mpsc;
+
+/// The request timeout of the design for repo list, status and map.
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Running {
+    cmds: mpsc::UnboundedSender<Cmd>,
+    task: Option<tauri::async_runtime::JoinHandle<()>>,
+    preference: PathBuf,
+    instance: PathBuf,
+    lock: Option<std::fs::File>,
+}
+
+#[derive(Default)]
+struct App {
+    running: Mutex<Option<Running>>,
+    view: Arc<Mutex<Option<View>>>,
+}
+
+fn send(app: &App, cmd: Cmd) -> Result<(), String> {
+    let guard = app.running.lock().unwrap();
+    let running = guard.as_ref().ok_or("not ready")?;
+    running.cmds.send(cmd).map_err(|_| "session ended".into())
+}
+
+fn start(handle: &AppHandle) -> Result<(), String> {
+    let data = handle
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+    let temp_root = data.join("tmp");
+    temp::sweep(&temp_root);
+    let millis = std::time::UNIX_EPOCH
+        .elapsed()
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let (instance, lock) = temp::claim(&temp_root, &format!("{}-{millis}", std::process::id()))
+        .map_err(|e| format!("temp: {e}"))?;
+
+    let preference = data.join("preference.json");
+    let base = if cfg!(windows) { "APPDATA" } else { "HOME" };
+    let config = Config {
+        launch: Launch {
+            // Only the binary installed next to this executable; nothing configurable.
+            bin: std::env::current_exe()
+                .map_err(|e| e.to_string())?
+                .with_file_name(if cfg!(windows) {
+                    "riltra-core.exe"
+                } else {
+                    "riltra-core"
+                }),
+            temp_root: instance.clone(),
+            env: Vec::new(),
+        },
+        env_home: std::env::var("RILTRA_HOME").ok(),
+        base: std::env::var(base).ok(),
+        timeout: TIMEOUT,
+    };
+
+    let (cmds, rx) = mpsc::unbounded_channel();
+    let _ = cmds.send(Cmd::Folder(folder::load_saved(&preference)));
+    let latest = handle.state::<App>().view.clone();
+    let window = handle.clone();
+    let task = tauri::async_runtime::spawn(session::run(config, rx, move |view| {
+        *latest.lock().unwrap() = Some(view.clone());
+        let _ = window.emit("view", view);
+    }));
+    *handle.state::<App>().running.lock().unwrap() = Some(Running {
+        cmds,
+        task: Some(task),
+        preference,
+        instance,
+        lock: Some(lock),
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn view(app: State<'_, App>) -> Option<View> {
+    app.view.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn select(app: State<'_, App>, name: String) -> Result<(), String> {
+    send(&app, Cmd::Select(name))
+}
+
+#[tauri::command]
+fn reload(app: State<'_, App>) -> Result<(), String> {
+    send(&app, Cmd::Reload)
+}
+
+#[tauri::command]
+fn retry(app: State<'_, App>) -> Result<(), String> {
+    send(&app, Cmd::Retry)
+}
+
+#[tauri::command]
+fn cancel(app: State<'_, App>, target: Target) -> Result<(), String> {
+    send(&app, Cmd::Cancel(target))
+}
+
+/// Save the choice, then switch. A choice that cannot be saved is not applied.
+fn apply(app: &App, chosen: Option<PathBuf>) -> Result<(), String> {
+    let preference = {
+        let guard = app.running.lock().unwrap();
+        guard.as_ref().ok_or("not ready")?.preference.clone()
+    };
+    folder::save(&preference, chosen.as_deref())?;
+    send(app, Cmd::Folder(Ok(chosen)))
+}
+
+#[tauri::command]
+fn choose_folder(handle: AppHandle) {
+    let after = handle.clone();
+    handle.dialog().file().pick_folder(move |picked| {
+        let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+            return;
+        };
+        if let Err(e) = apply(&after.state::<App>(), Some(path)) {
+            let _ = after.emit("problem", e);
+        }
+    });
+}
+
+#[tauri::command]
+fn use_default(app: State<'_, App>) -> Result<(), String> {
+    apply(&app, None)
+}
+
+/// Stop the sidecar, wait for it, then remove this instance's temp folder.
+async fn shut_down(handle: &AppHandle) {
+    let running = handle.state::<App>().running.lock().unwrap().take();
+    if let Some(mut running) = running {
+        let _ = running.cmds.send(Cmd::Shutdown);
+        if let Some(task) = running.task.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(15), task).await;
+        }
+        drop(running.lock.take());
+        let _ = std::fs::remove_dir_all(&running.instance);
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(App::default())
+        .invoke_handler(tauri::generate_handler![
+            view,
+            select,
+            reload,
+            retry,
+            cancel,
+            choose_folder,
+            use_default
+        ])
+        .setup(|app| Ok(start(app.handle())?))
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let handle = window.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    shut_down(&handle).await;
+                    handle.exit(0);
+                });
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("tauri");
+}

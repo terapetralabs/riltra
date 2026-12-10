@@ -1,0 +1,21 @@
+{
+  "name": "riltra-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7",
+    "svelte": "^5",
+    "svelte-check": "^4",
+    "typescript": "^6",
+    "vite": "^8"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "productName": "Riltra Desktop P0",
+  "version": "0.1.0",
+  "identifier": "dev.riltra.desktop.p0",
+  "build": {
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [{ "title": "Riltra", "width": 1280, "height": 800, "minWidth": 800, "minHeight": 560 }],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico"],
+    "externalBin": ["binaries/riltra-core"],
+    "windows": { "nsis": { "installMode": "currentUser" } }
+  }
+}

@@ -1,0 +1,397 @@
+# SPDX-License-Identifier: Apache-2.0
+# Install the package, drive the first flow in the installed app with fixtures of its own,
+# check that nothing it read changed, then uninstall. PowerShell 7, a normal user, a
+# terminal that sees the real %LOCALAPPDATA% and HKCU.
+#   -Installer  the NSIS setup to test
+#   -Work       a folder that does not exist yet; fixtures and the transcript go there
+#   -Shim       testkit/gitshim built in release (git.exe)
+param(
+    [Parameter(Mandatory)][string]$Installer,
+    [Parameter(Mandatory)][string]$Work,
+    [Parameter(Mandatory)][string]$Shim,
+    [string]$CoreSha = '5476f012ccacfab5f0678b6e3e4b5d78d4419ba12f53cc4d21c3a889d6d32556'
+)
+$ErrorActionPreference = 'Stop'
+$product = 'Riltra Desktop P0'
+$install = Join-Path $env:LOCALAPPDATA $product
+$data = Join-Path $env:LOCALAPPDATA 'dev.riltra.desktop.p0'
+$vendorKey = 'HKCU:\Software\riltra'
+$port = 9224
+$script:pass = 0; $script:fail = 0
+
+if (Test-Path $Work) { throw "work folder exists: $Work" }
+if ((Test-Path $install) -or (Test-Path $data)) { throw "already installed or data present: $install ; $data" }
+New-Item -ItemType Directory $Work | Out-Null
+$Work = (Resolve-Path $Work).Path
+Start-Transcript (Join-Path $Work 'transcript.txt') | Out-Null
+
+function Check($name, [bool]$ok, $detail = '') {
+    if ($ok) { $script:pass++ } else { $script:fail++ }
+    Write-Host ("{0} {1} :: {2}" -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $name, $detail)
+}
+function Note($text) { Write-Host "OBS  $text" }
+function Sha($path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLower() }
+function Wait-Until([scriptblock]$test, [int]$seconds = 20) {
+    $end = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $end) { $v = & $test; if ($v) { return $v }; Start-Sleep -Milliseconds 150 }
+    return $null
+}
+function Tree([int]$rootPid) {
+    $all = Get-CimInstance Win32_Process
+    $out = @(); $queue = [Collections.Generic.Queue[int]]::new(); $queue.Enqueue($rootPid)
+    while ($queue.Count) {
+        $p = $queue.Dequeue()
+        foreach ($c in $all | Where-Object { $_.ParentProcessId -eq $p -and $_.ProcessId -ne $p }) { $out += $c; $queue.Enqueue($c.ProcessId) }
+    }
+    $out
+}
+function Alive($procs) {
+    $now = Get-CimInstance Win32_Process
+    @($procs | Where-Object { $p = $_; $now | Where-Object { $_.ProcessId -eq $p.ProcessId -and $_.CreationDate -eq $p.CreationDate } })
+}
+
+# --- the page, through the WebView2 debugging port ------------------------------------
+function Page-Eval([string]$js) {
+    $page = Wait-Until { try { @(Invoke-RestMethod "http://127.0.0.1:$port/json" -TimeoutSec 2 | Where-Object { $_.type -eq 'page' })[0] } catch {} } 20
+    if (-not $page) { throw 'no page on the debugging port' }
+    $ws = [Net.WebSockets.ClientWebSocket]::new(); $none = [Threading.CancellationToken]::None
+    # `GetResult` of a plain task writes an object to the pipeline: discard it, or every
+    # value returned here becomes an array, and an array of "false" is true.
+    $null = $ws.ConnectAsync([uri]$page.webSocketDebuggerUrl, $none).GetAwaiter().GetResult()
+    $msg = @{ id = 1; method = 'Runtime.evaluate'; params = @{ expression = $js; returnByValue = $true } } | ConvertTo-Json -Depth 4 -Compress
+    $null = $ws.SendAsync([ArraySegment[byte]]::new([Text.Encoding]::UTF8.GetBytes($msg)), 'Text', $true, $none).GetAwaiter().GetResult()
+    $buf = [byte[]]::new(65536); $all = [IO.MemoryStream]::new()
+    do { $r = $ws.ReceiveAsync([ArraySegment[byte]]::new($buf), $none).GetAwaiter().GetResult(); $all.Write($buf, 0, $r.Count) } until ($r.EndOfMessage)
+    $ws.Dispose()
+    $reply = [Text.Encoding]::UTF8.GetString($all.ToArray()) | ConvertFrom-Json
+    if ($reply.result.exceptionDetails) { throw "page script failed: $($reply.result.exceptionDetails.exception.description)" }
+    $reply.result.result.value
+}
+function Shot($name) {
+    $page = @(Invoke-RestMethod "http://127.0.0.1:$port/json" -TimeoutSec 5 | Where-Object { $_.type -eq 'page' })[0]
+    $ws = [Net.WebSockets.ClientWebSocket]::new(); $none = [Threading.CancellationToken]::None
+    $null = $ws.ConnectAsync([uri]$page.webSocketDebuggerUrl, $none).GetAwaiter().GetResult()
+    $null = $ws.SendAsync([ArraySegment[byte]]::new([Text.Encoding]::UTF8.GetBytes('{"id":1,"method":"Page.captureScreenshot"}')), 'Text', $true, $none).GetAwaiter().GetResult()
+    $buf = [byte[]]::new(65536); $all = [IO.MemoryStream]::new()
+    do { $r = $ws.ReceiveAsync([ArraySegment[byte]]::new($buf), $none).GetAwaiter().GetResult(); $all.Write($buf, 0, $r.Count) } until ($r.EndOfMessage)
+    $ws.Dispose()
+    $png = ([Text.Encoding]::UTF8.GetString($all.ToArray()) | ConvertFrom-Json).result.data
+    [IO.File]::WriteAllBytes((Join-Path $Work "$name.png"), [Convert]::FromBase64String($png))
+}
+function Text($id) { Page-Eval "document.getElementById('$id')?.innerText ?? ''" }
+function Body { Page-Eval 'document.body.innerText' }
+function Wait-Text($id, $pattern, $seconds = 20) { [bool](Wait-Until { if ((Text $id) -match $pattern) { $true } } $seconds) }
+function Click($id) {
+    if (-not (Wait-Until { Page-Eval "!!document.getElementById('$id') && !document.getElementById('$id').disabled" } 15)) { throw "no button: $id" }
+    Page-Eval "document.getElementById('$id').click(); true" | Out-Null
+}
+function Expanded { (Page-Eval "document.getElementById('settings').getAttribute('aria-expanded')") -eq 'true' }
+# The folder card also shows by itself while there is no usable folder, so go by the button.
+function Open-Settings { if (-not (Expanded)) { Click 'settings' } }
+function Close-Settings { if (Expanded) { Click 'settings' } }
+function Select-Repo($name) {
+    if (-not (Wait-Until { Page-Eval "[...document.getElementById('repo').options].some(o => o.value === '$name') && !document.getElementById('repo').disabled" } 15)) { throw "no repository: $name" }
+    Page-Eval "(() => { const s = document.getElementById('repo'); s.value = '$name'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()" | Out-Null
+}
+function Repo-Options { Page-Eval "[...document.getElementById('repo').options].map(o => o.value).filter(Boolean).join(',')" }
+# Record every state the page ever renders from now on: selected repository and the text.
+function Watch-Page { Page-Eval "window.__seen = []; window.__watch?.disconnect(); window.__watch = new MutationObserver(() => window.__seen.push((document.getElementById('repo')?.value ?? '') + '|' + document.body.innerText)); window.__watch.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true }); true" | Out-Null }
+function Seen { @(Page-Eval 'window.__seen') }
+
+# The native folder picker, through UI Automation.
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -Namespace W -Name U -MemberDefinition @'
+[DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] public static extern IntPtr SendText(IntPtr window, int message, IntPtr w, string l);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, int message, IntPtr w, IntPtr l);
+'@
+function Choose-Folder($app, $path) {
+    Open-Settings
+    Click 'choose'
+    $A = [Windows.Automation.AutomationElement]
+    $scope = [Windows.Automation.TreeScope]
+    function Cond($property, $value) { [Windows.Automation.PropertyCondition]::new($property, $value) }
+    $dialog = Wait-Until {
+        foreach ($w in $A::RootElement.FindAll($scope::Children, (Cond $A::ProcessIdProperty $app.Id))) {
+            if ($w.Current.ClassName -eq '#32770') { return $w }
+            $d = $w.FindFirst($scope::Descendants, (Cond $A::ClassNameProperty '#32770'))
+            if ($d) { return $d }
+        }
+    } 20
+    if (-not $dialog) { throw 'no folder dialog' }
+    # The picker's name box and button are plain Win32 controls: window messages.
+    $hwnd = [IntPtr]$dialog.Current.NativeWindowHandle
+    $box = Wait-Until {
+        $h = [W.U]::GetDlgItem($hwnd, 1152)
+        if ($h -ne [IntPtr]::Zero) {
+            $inner = [W.U]::FindWindowEx($h, [IntPtr]::Zero, 'Edit', $null)
+            if ($inner -ne [IntPtr]::Zero) { $inner } else { $h }
+        }
+    } 10
+    if (-not $box) { throw 'no folder name box in the dialog' }
+    $null = [W.U]::SendText($box, 0x000C, [IntPtr]::Zero, $path)           # WM_SETTEXT
+    $null = [W.U]::PostMessage([W.U]::GetDlgItem($hwnd, 1), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)  # BM_CLICK
+    if (-not (Wait-Until { if (Page-Eval "document.getElementById('folder-path')?.innerText === '$($path.Replace('\','\\'))'") { $true } } 15)) { throw "the app did not take the folder $path" }
+}
+
+# Launched through WMI: no process tree inherited from this terminal. The slow git is first
+# on PATH, which the sidecar inherits from the app; the app itself has no test hooks.
+function Start-App([string]$riltraHome, [string]$appData = $env:APPDATA) {
+    $vars = @(Get-ChildItem env: | Where-Object { $_.Name -notin 'RILTRA_HOME', 'PATH', 'APPDATA' } | ForEach-Object { "$($_.Name)=$($_.Value)" })
+    $vars += "PATH=$shimDir;$env:PATH", "APPDATA=$appData", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=$port"
+    if ($riltraHome) { $vars += "RILTRA_HOME=$riltraHome" }
+    $startup = New-CimInstance -CimClass (Get-CimClass Win32_ProcessStartup) -Property @{ EnvironmentVariables = [string[]]$vars } -ClientOnly
+    $made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$install\riltra-desktop.exe`""; ProcessStartupInformation = $startup }
+    if ($made.ReturnValue -ne 0) { throw "launch failed: $($made.ReturnValue)" }
+    $p = Get-Process -Id $made.ProcessId
+    if (-not (Wait-Until { try { Page-Eval "!!document.getElementById('settings')" } catch {} } 30)) { throw 'page did not come up' }
+    $p
+}
+function Close-App($app) {
+    $below = @(Tree $app.Id)
+    $null = $app.CloseMainWindow()
+    $gone = Wait-Until { if (-not (Get-Process -Id $app.Id -ErrorAction SilentlyContinue) -and -not (Alive @($below | Where-Object Name -in 'riltra-core.exe', 'git.exe'))) { $true } } 25
+    Check 'close : app, sidecar and git gone' ([bool]$gone) $app.Id
+}
+function Hold($ms) { Set-Content (Join-Path $shimDir 'hold_ms.txt') "$ms" }
+# Wait until a real git runs under the app's sidecar; returns the sidecar and its children.
+function Wait-Git($app) {
+    $procs = Wait-Until {
+        $side = @(Tree $app.Id | Where-Object Name -eq 'riltra-core.exe')[0]
+        if ($side) {
+            $t = @(Tree $side.ProcessId)
+            if ($t | Where-Object { $_.CommandLine -match 'hash-object --stdin' }) { , (@($side) + $t) }
+        }
+    } 20
+    if (-not $procs) { throw 'git never ran under the sidecar' }
+    $procs
+}
+
+# Every file under the given folders: content hash and write time. WAL/SHM kept apart.
+function Snapshot($folders) {
+    $state = @{}
+    foreach ($f in Get-ChildItem -LiteralPath $folders -Recurse -Force -File) {
+        $state[$f.FullName] = "$(Sha $f.FullName) $($f.LastWriteTimeUtc.Ticks)"
+    }
+    $state
+}
+function Changed($before, $after) {
+    @(@($before.Keys) + @($after.Keys) | Sort-Object -Unique | Where-Object { $before[$_] -ne $after[$_] })
+}
+
+try {
+    # --- 0. fixtures ------------------------------------------------------------------
+    $git = (Get-Command git).Source
+    $shimDir = Join-Path $Work 'shim'
+    $repos = Join-Path $Work 'repos'; $homes = Join-Path $Work 'homes'
+    $h = Join-Path $homes 'main'; $other = Join-Path $homes 'other'; $empty = Join-Path $homes 'empty'
+    $missing = Join-Path $homes 'missing'; $hookLog = Join-Path $Work 'hook-fired.log'
+    New-Item -ItemType Directory $shimDir, $repos, $h, $other, $empty | Out-Null
+    Copy-Item $Shim (Join-Path $shimDir 'git.exe')
+    Set-Content (Join-Path $shimDir 'real_git.txt') $git
+    Hold 0
+
+    Check 'running as a normal user' (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')) $env:USERNAME
+    Note "installer sha256=$(Sha $Installer)  pwsh $($PSVersionTable.PSVersion)  git $(& $git --version)"
+    $i = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
+    $core = Join-Path $install 'riltra-core.exe'
+    Check 'installed per user' ($i.ExitCode -eq 0 -and (Test-Path $core)) $install
+    Check 'installed core is the released v0.4.2 binary' ((Sha $core) -eq $CoreSha) (Sha $core)
+    Get-ChildItem $install -File | ForEach-Object { Note "installed $($_.Name) sha256=$(Sha $_.FullName)" }
+
+    function New-Repo($name, $riltraHome, [switch]$NoIndex) {
+        $r = Join-Path $repos $name
+        New-Item -ItemType Directory (Join-Path $r 'src\util') -Force | Out-Null
+        Set-Content (Join-Path $r 'src\main.rs') "mod util;`nfn main() { util::text::trim(`"a`"); }"
+        Set-Content (Join-Path $r 'src\util\mod.rs') 'pub mod text;'
+        Set-Content (Join-Path $r 'src\util\text.rs') 'pub fn trim(s: &str) -> &str { s.trim() }'
+        & $git -C $r init -q
+        & $git -C $r config core.autocrlf false
+        & $git -C $r add -A
+        & $git -C $r -c user.name=t -c user.email=t@example.invalid commit -q -m base
+        $env:RILTRA_HOME = $riltraHome
+        & $core init --repo $r --name $name | Out-Null
+        if (-not $NoIndex) { & $core index --repo $name | Out-Null }
+        $env:RILTRA_HOME = $null
+        $r
+    }
+    $one = New-Repo 'one' $h; $two = New-Repo 'two' $h
+    $null = New-Repo 'bare' $h -NoIndex
+    $null = New-Repo 'old' $h; $null = New-Repo 'new' $h
+    $null = New-Repo 'three' $other
+    $env:RILTRA_HOME = $h
+    '{"id":"trial-note","kind":"decision","title":"trial note","body":"b","status":"active","author":"t","evidence":[]}' | & $core knowledge create --repo one --input - | Out-Null
+    $env:RILTRA_HOME = $null
+    Check 'fixture has a knowledge store' (Test-Path (Join-Path $h 'knowledge\one.db'))
+    # two: a commit after indexing makes it stale. old/new: only the version in the header.
+    Add-Content (Join-Path $two 'src\main.rs') 'fn later() {}'
+    & $git -C $two -c user.name=t -c user.email=t@example.invalid commit -q -am later
+    foreach ($pair in @(@('old', 5), @('new', 7))) {
+        $db = Join-Path $h "index\$($pair[0]).db"
+        $bytes = [IO.File]::ReadAllBytes($db); $bytes[60] = 0; $bytes[61] = 0; $bytes[62] = 0; $bytes[63] = $pair[1]
+        [IO.File]::WriteAllBytes($db, $bytes)
+    }
+    # one: dirty in every way, plus a hook that records any write of the index.
+    Add-Content (Join-Path $one 'src\util\text.rs') 'pub fn unstaged() {}'
+    Add-Content (Join-Path $one 'src\util\mod.rs') 'pub fn staged() {}'
+    & $git -C $one add src/util/mod.rs
+    Set-Content (Join-Path $one 'untracked.txt') 'x'
+    (Get-Item (Join-Path $one 'src\main.rs')).LastWriteTime = (Get-Date).AddMinutes(-5)
+    [IO.File]::WriteAllText((Join-Path $one '.git\hooks\post-index-change'), "#!/bin/sh`necho fired >> `"$($hookLog.Replace('\','/'))`"`n")
+
+    $before = Snapshot $repos, $homes
+
+    # --- 1. data folder states -----------------------------------------------------------
+    New-Item -ItemType Directory $data | Out-Null
+    @{ data_folder = $missing } | ConvertTo-Json | Set-Content (Join-Path $data 'preference.json')
+    $app = Start-App $other
+    Check 'missing folder : reported as unavailable' (Wait-Text 'folder-state' 'Data folder unavailable: folder does not exist') (Text 'folder-state')
+    Check 'missing folder : source is the saved choice, no silent fallback' ((Text 'folder-origin') -eq 'Saved choice' -and (Repo-Options) -eq '') (Text 'folder-path')
+    Check 'missing folder : not created' (-not (Test-Path $missing))
+    $side = @(Tree $app.Id | Where-Object Name -eq 'riltra-core.exe')
+    Check 'missing folder : no sidecar started' ($side.Count -eq 0)
+    Shot '1-missing-folder'
+
+    Open-Settings
+    Click 'use-default'
+    Check 'use default : the inherited RILTRA_HOME applies' ([bool](Wait-Until { if ((Text 'folder-origin') -eq 'Inherited RILTRA_HOME' -and (Repo-Options) -eq 'three') { $true } })) (Text 'folder-path')
+    $side = @(Tree $app.Id | Where-Object Name -eq 'riltra-core.exe')[0]
+    Check 'running sidecar is the installed core' ($side.ExecutablePath -eq $core -and (Sha $side.ExecutablePath) -eq $CoreSha) "pid=$($side.ProcessId)"
+
+    Choose-Folder $app $empty
+    Check 'empty registry : "No registered repositories"' (Wait-Text 'folder-state' 'No registered repositories') (Text 'folder-state')
+    Check 'empty registry : differs from the missing folder' ((Text 'folder-state') -notmatch 'unavailable')
+
+    Choose-Folder $app $h
+    Check 'chosen folder : its five repositories' ([bool](Wait-Until { if ((Repo-Options) -eq 'bare,new,old,one,two') { $true } })) (Repo-Options)
+    Check 'chosen folder : saved as the preference' ((Get-Content (Join-Path $data 'preference.json') -Raw | ConvertFrom-Json).data_folder -eq $h)
+    Close-Settings
+
+    # --- 2. index states ------------------------------------------------------------------
+    Select-Repo 'bare'
+    Check 'no index : top bar' (Wait-Text 'index-status' 'No index for this repository') (Text 'index-status')
+    Check 'no index : map is unavailable, not an empty list' (Wait-Text 'map-state' 'Map unavailable\. No index') (Text 'map-state')
+    Check 'no index : remediation command' ((Text 'strip') -match 'riltra index --repo bare')
+    Shot '2-no-index'
+    Select-Repo 'two'
+    Check 'stale : reasons shown' (Wait-Text 'index-status' 'stale:.*head-changed') (Text 'index-status')
+    Select-Repo 'old'
+    Check 'older schema' (Wait-Text 'map-state' 'older than this viewer') (Text 'map-state')
+    Select-Repo 'new'
+    Check 'newer schema' (Wait-Text 'map-state' 'newer than this viewer') (Text 'map-state')
+    Check 'newer schema : no reindex suggested' ((Text 'strip') -notmatch 'riltra index')
+
+    Select-Repo 'one'
+    Check 'overview : status is shown' (Wait-Text 'index-status' 'Index: (fresh|stale)') (Text 'index-status')
+    $areas = Wait-Until { $n = Page-Eval "document.querySelectorAll('.areas .row').length"; if ($n -gt 0) { $n } }
+    Check 'overview : areas listed' ($areas -ge 2) "$areas areas"
+    Page-Eval "document.querySelector('.areas .row').click(); true" | Out-Null
+    Check 'overview : inspector shows the chosen area' ([bool](Wait-Until { if ((Page-Eval "document.querySelector('aside').innerText") -match 'Entry points[\s\S]*main') { $true } }))
+    Shot '3-overview'
+
+    # --- 3. switching while a query runs ------------------------------------------------------
+    Hold 45000
+    Select-Repo 'two'
+    $procs = Wait-Git $app
+    Hold 0
+    Watch-Page
+    $t = Get-Date
+    Select-Repo 'one'
+    Check 'repo switch : the new repository answers without waiting' ([bool](Wait-Until { if ((Text 'index-status') -match 'Index: (fresh|stale)' -and (Page-Eval "document.querySelectorAll('.areas .row').length") -gt 0) { $true } } 15)) ("{0:N1}s" -f ((Get-Date) - $t).TotalSeconds)
+    Check 'repo switch : old sidecar and git stopped' (-not (Alive $procs)) (($procs.ProcessId) -join ',')
+    Start-Sleep -Seconds 4
+    $seen = Seen
+    $bad = @($seen | Where-Object { $_ -match '^one\|' -and ($_ -match 'repos\\two' -or $_ -match 'head-changed') })
+    Check 'repo switch : nothing of the old repository was ever rendered' ($seen.Count -gt 0 -and $bad.Count -eq 0) "$($seen.Count) renders"
+
+    Hold 45000
+    Select-Repo 'two'
+    $procs = Wait-Git $app
+    Hold 0
+    Open-Settings
+    Watch-Page
+    Click 'use-default'
+    Check 'folder switch : only the new folder''s repositories' ([bool](Wait-Until { if ((Repo-Options) -eq 'three') { $true } } 15)) (Repo-Options)
+    Check 'folder switch : old sidecar and git stopped' (-not (Alive $procs))
+    Start-Sleep -Seconds 4
+    $seen = Seen
+    # From the first render that no longer has the old selection, nothing of it comes back.
+    $first = 0; while ($first -lt $seen.Count -and $seen[$first] -match '^two\|') { $first++ }
+    $later = @($seen | Select-Object -Skip $first)
+    $bad = @($later | Where-Object { $_ -match '^two\|' -or $_ -match 'repos\\two' -or $_ -match 'head-changed' })
+    Check 'folder switch : nothing of the old folder was rendered afterwards' ($later.Count -gt 0 -and $bad.Count -eq 0) "$($later.Count) renders after the switch"
+    Check 'folder switch : the folder shown is the inherited one' ((Text 'folder-origin') -eq 'Inherited RILTRA_HOME') (Text 'folder-path')
+
+    # --- 4. timeout and the next query ---------------------------------------------------------
+    Choose-Folder $app $h
+    $null = Wait-Until { if ((Repo-Options) -match 'one') { $true } }
+    Close-Settings
+    Hold 45000
+    Select-Repo 'one'
+    $procs = Wait-Git $app
+    Check 'timeout : shown after the 10 s limit' (Wait-Text 'index-status' 'Timed out' 20) (Text 'index-status')
+    Check 'timeout : sidecar and git stopped' (-not (Alive $procs))
+    Hold 0
+    $null = Wait-Until { if ((Text 'map-state') -notmatch 'Queued|Loading') { $true } } 20
+    Click 'reload'
+    Check 'timeout : reload works on a new sidecar' (Wait-Text 'index-status' 'Index: (fresh|stale)') (Text 'index-status')
+    Close-App $app
+    Check 'close : no instance temp folder left' (@(Get-ChildItem (Join-Path $data 'tmp') -ErrorAction SilentlyContinue).Count -eq 0)
+
+    # --- 5. restart: saved choice, then default -------------------------------------------------
+    $app = Start-App $other
+    Check 'restart : the saved choice wins over the inherited variable' ([bool](Wait-Until { if ((Repo-Options) -eq 'bare,new,old,one,two') { $true } }))
+    Close-App $app
+    Remove-Item (Join-Path $data 'preference.json')
+    # The default is under %APPDATA%: point that at the fixtures, not at the real profile.
+    $appData = Join-Path $Work 'appdata'
+    New-Item -ItemType Directory $appData | Out-Null
+    $default = Join-Path $appData 'riltra'
+    $app = Start-App $null $appData
+    Check 'default folder absent : empty registry' (Wait-Text 'folder-state' 'No registered repositories') (Text 'folder-state')
+    Check 'default folder : source says Default and it stays absent' ((Text 'folder-origin') -eq 'Default' -and (Text 'folder-path') -eq $default -and -not (Test-Path $default)) (Text 'folder-path')
+    Close-App $app
+
+    # --- 6. read-only ----------------------------------------------------------------------------
+    $after = Snapshot $repos, $homes
+    $changed = Changed $before $after
+    $companions = @($changed | Where-Object { $_ -match '\.db-(wal|shm)$' })
+    $real = @($changed | Where-Object { $_ -notmatch '\.db-(wal|shm)$' })
+    Note "files compared: $($before.Count) before, $($after.Count) after; WAL/SHM changes: $(($companions | ForEach-Object { $_.Substring($Work.Length) }) -join ' ')"
+    foreach ($group in @{ '.git/index' = '[\\]\.git[\\]index$'; 'source and .git' = '[\\]repos[\\]'; 'registry' = 'registry\.json$'; 'index databases' = '\\index\\[^\\]+\.db$'; 'knowledge' = '\\knowledge\\[^\\]+\.db$' }.GetEnumerator()) {
+        $population = @($before.Keys | Where-Object { $_ -match $group.Value })
+        $hit = @($real | Where-Object { $_ -match $group.Value })
+        Check "read-only : $($group.Key) unchanged" ($population.Count -gt 0 -and $hit.Count -eq 0) "$($population.Count) files; changed: $($hit -join ' ')"
+    }
+    Check 'read-only : nothing else changed' ($real.Count -eq 0) ($real -join ' ')
+    Check 'read-only : post-index-change hook never ran' (-not (Test-Path $hookLog))
+    # Control: a plain `git status` on the same repository is seen by both detectors.
+    & $git -C $one status | Out-Null
+    $moved = Changed $after (Snapshot $repos, $homes)
+    Check 'control : plain git status is detected' (($moved -match '[\\]one[\\]\.git[\\]index$') -and (Test-Path $hookLog)) ($moved -join ' ')
+}
+catch {
+    Check 'run finished without an exception' $false "$_ at line $($_.InvocationInfo.ScriptLineNumber)"
+}
+finally {
+    $env:RILTRA_HOME = $null
+    Get-Process riltra-desktop -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$install\*" } | Stop-Process -Force
+    # The silent uninstaller gives up while a file of the package still runs.
+    $null = Wait-Until { if (-not (Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$install\*" })) { $true } } 30
+    $un =Join-Path $install 'uninstall.exe'
+    if (Test-Path $un) { Start-Process $un -ArgumentList '/S' -Wait; $null = Wait-Until { if (-not (Test-Path $install)) { $true } } 60 }
+    Check 'uninstall : program folder gone' (-not (Test-Path $install))
+    $entry = Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall -ErrorAction SilentlyContinue | Where-Object { $_.GetValue('DisplayName') -eq $product }
+    Check 'uninstall : HKCU uninstall entry gone' (-not $entry)
+    # The silent uninstaller keeps these two; they are test data here.
+    if (Test-Path $data) { Note "left by the uninstaller, removed: $data"; Remove-Item -Recurse -Force $data }
+    if (Test-Path "$vendorKey\$product") {
+        Note "left by the uninstaller, removed: $vendorKey\$product"
+        Remove-Item -Recurse "$vendorKey\$product"
+        $v = Get-Item $vendorKey
+        if ($v.SubKeyCount -eq 0 -and $v.ValueCount -eq 0) { Remove-Item $vendorKey }
+    }
+    Write-Host "E2E-DONE pass=$script:pass fail=$script:fail"
+    Stop-Transcript | Out-Null
+}

@@ -867,3 +867,32 @@ The remaining optional SPDX expressions are reviewed as exact alternatives in th
 | Package | Version | License | Origin | Distribution |
 |---|---|---|---|---|
 | regex | 1.13.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex (crates.io) | Shipped in the core build; pattern matching for `grep`. Linear-time engine, no backtracking; the compiled pattern size is limited. Already in the lock file as a transitive dependency; now a direct one. |
+
+## Desktop viewer (`desktop/`, not part of any release)
+
+Direct dependencies, versions as locked on 2026-12-10. Licences are the ones declared in
+package metadata.
+
+| Package | Version | License | Origin |
+|---|---|---|---|
+| tauri | 2.13.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| tauri-build | 2.8.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| tauri-plugin-dialog | 2.9.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace |
+| rmcp (client features) | 3.9.0 | Apache-2.0 | https://github.com/modelcontextprotocol/rust-sdk |
+| tokio | 1.54.1 | MIT | https://github.com/tokio-rs/tokio |
+| serde | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
+| process-wrap | 10.0.2 | Apache-2.0 OR MIT | https://github.com/watchexec/process-wrap |
+| windows | 0.62.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| @tauri-apps/api (npm) | 2.13.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| svelte (npm, build) | 5.60.2 | MIT | https://github.com/sveltejs/svelte |
+| vite (npm, build) | 8.4.2 | MIT | https://github.com/vitejs/vite |
+| @sveltejs/vite-plugin-svelte (npm, build) | 7.3.3 | MIT | https://github.com/sveltejs/vite-plugin-svelte |
+| svelte-check (npm, build) | 4.7.9 | MIT | https://github.com/sveltejs/language-tools |
+| typescript (npm, build) | 6.0.3 | Apache-2.0 | https://github.com/microsoft/TypeScript |
+
+**Open decision, not accepted yet:** Tauri brings five transitive crates under MPL-2.0
+(cssparser 0.38.0, cssparser-macros 0.7.1, selectors 0.41.0, dtoa-short 0.3.5,
+option-ext 0.2.0). MPL-2.0 is file-level copyleft, outside the "permissive only" rule.
+No desktop package is distributed until the owner decides. A full transitive inventory
+and the licence texts for the installer are also still missing.

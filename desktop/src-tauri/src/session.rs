@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The one owner of what the window shows (UI design, sections 3 and 4): one sidecar, one
+//! request in flight, one queue slot per panel, kill and restart on cancel, timeout, repo
+//! change or folder change. The window renders snapshots and keeps no results of its own,
+//! so a reply for an earlier selection has nowhere to appear.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use rmcp::model::ServerResult;
+use rmcp::service::ServiceError;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
+
+use crate::folder::{self, Origin};
+use crate::sidecar::{Launch, Sidecar};
+use crate::verdict::{self, IndexState};
+use crate::CORE_VERSION;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Target {
+    Folder,
+    Status,
+    Map,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum FolderState {
+    Queued,
+    Checking,
+    Ready,
+    Empty,
+    Unavailable { cause: String },
+    Failed { error: String, message: String },
+    Cancelled,
+    TimedOut,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum Panel {
+    Idle,
+    Queued,
+    Loading,
+    /// `data` is the backend payload unchanged; absent when the index state is an error.
+    Done {
+        index: IndexState,
+        data: Option<Value>,
+    },
+    Failed {
+        error: String,
+        message: String,
+    },
+    Cancelled,
+    TimedOut,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Repo {
+    pub name: String,
+    pub root: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct View {
+    /// Grows with every snapshot; the window drops older ones.
+    pub seq: u64,
+    pub folder_path: String,
+    pub folder_origin: Origin,
+    pub folder: FolderState,
+    pub core_version: String,
+    pub repos: Vec<Repo>,
+    pub repo: Option<String>,
+    pub status: Panel,
+    pub map: Panel,
+}
+
+#[derive(Clone)]
+pub struct Config {
+    pub launch: Launch,
+    /// Inherited `RILTRA_HOME` and the base of the default folder.
+    pub env_home: Option<String>,
+    pub base: Option<String>,
+    pub timeout: Duration,
+}
+
+pub enum Cmd {
+    /// Use this saved folder (`None`: no saved choice). `Err` is an unreadable preference.
+    Folder(Result<Option<PathBuf>, String>),
+    Retry,
+    Select(String),
+    Reload,
+    Cancel(Target),
+    /// Replace the request timeout (tests).
+    Timeout(Duration),
+    Shutdown,
+}
+
+/// The request in flight. Dropping it with its sidecar is how a reply is discarded.
+struct Flight {
+    target: Target,
+    reply: oneshot::Receiver<Result<ServerResult, ServiceError>>,
+    deadline: Instant,
+}
+
+enum Wake {
+    Cmd(Option<Cmd>),
+    Reply(Target, Result<(bool, String), String>),
+    Timeout(Target),
+}
+
+async fn answer(flight: &mut Option<Flight>) -> Wake {
+    let Some(f) = flight else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        // A reply that arrives after the deadline is a timeout too.
+        got = &mut f.reply => if Instant::now() >= f.deadline {
+            Wake::Timeout(f.target)
+        } else {
+            Wake::Reply(f.target, match got {
+                Ok(Ok(result)) => text_of(result),
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(_) => Err("transport closed".into()),
+            })
+        },
+        _ = tokio::time::sleep_until(f.deadline) => Wake::Timeout(f.target),
+    }
+}
+
+/// `(isError, text)` of a tool result.
+fn text_of(result: ServerResult) -> Result<(bool, String), String> {
+    let value = serde_json::to_value(&result).map_err(|e| e.to_string())?;
+    let text = value["content"][0]["text"]
+        .as_str()
+        .ok_or("unexpected result shape")?;
+    Ok((value["isError"].as_bool().unwrap_or(false), text.into()))
+}
+
+/// Backend or transport text, cut and stripped of control characters before display.
+fn clean(message: &str) -> String {
+    message
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(300)
+        .collect()
+}
+
+struct Session<E: Fn(View)> {
+    config: Config,
+    emit: E,
+    view: View,
+    saved: Result<Option<PathBuf>, String>,
+    sidecar: Option<Sidecar>,
+    flight: Option<Flight>,
+    /// One entry per target at most; targets run in the order they were asked for.
+    queue: VecDeque<Target>,
+}
+
+impl<E: Fn(View)> Session<E> {
+    fn publish(&mut self) {
+        self.view.seq += 1;
+        (self.emit)(self.view.clone());
+    }
+
+    fn panel(&mut self, target: Target) -> Option<&mut Panel> {
+        match target {
+            Target::Folder => None,
+            Target::Status => Some(&mut self.view.status),
+            Target::Map => Some(&mut self.view.map),
+        }
+    }
+
+    fn set(&mut self, target: Target, panel: Panel) {
+        if let Some(slot) = self.panel(target) {
+            *slot = panel;
+        }
+    }
+
+    async fn stop(&mut self) {
+        self.flight = None;
+        if let Some(sidecar) = self.sidecar.take() {
+            sidecar.kill().await;
+        }
+    }
+
+    fn enqueue(&mut self, target: Target) {
+        self.queue.retain(|t| *t != target);
+        self.queue.push_back(target);
+        if self.flight.as_ref().is_none_or(|f| f.target != target) {
+            match target {
+                Target::Folder => self.view.folder = FolderState::Queued,
+                _ => self.set(target, Panel::Queued),
+            }
+        }
+    }
+
+    /// Forget everything that belongs to the repository on screen.
+    async fn leave_repo(&mut self) {
+        self.queue.retain(|t| *t == Target::Folder);
+        if self
+            .flight
+            .as_ref()
+            .is_some_and(|f| f.target != Target::Folder)
+        {
+            self.stop().await;
+        }
+        self.view.status = Panel::Idle;
+        self.view.map = Panel::Idle;
+    }
+
+    async fn open_folder(&mut self) {
+        // Old results go first, so no snapshot pairs them with the new folder.
+        self.queue.clear();
+        self.stop().await;
+        self.view.repos.clear();
+        self.view.repo = None;
+        self.view.status = Panel::Idle;
+        self.view.map = Panel::Idle;
+
+        let saved = self.saved.clone();
+        let choice = folder::resolve(
+            saved.as_ref().ok().and_then(|s| s.as_deref()),
+            self.config.env_home.as_deref(),
+            self.config.base.as_deref(),
+        );
+        self.view.folder_path = choice.path.display().to_string();
+        self.view.folder_origin = choice.origin;
+        match saved.map(|_| folder::check(&choice)).and_then(|r| r) {
+            Ok(()) => self.enqueue(Target::Folder),
+            Err(cause) => self.view.folder = FolderState::Unavailable { cause },
+        }
+        self.publish();
+    }
+
+    async fn command(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Folder(saved) => {
+                self.saved = saved;
+                self.open_folder().await;
+            }
+            Cmd::Retry => self.open_folder().await,
+            Cmd::Select(name) => {
+                if !self.view.repos.iter().any(|r| r.name == name) {
+                    return;
+                }
+                self.leave_repo().await;
+                self.view.repo = Some(name);
+                self.enqueue(Target::Status);
+                self.enqueue(Target::Map);
+                self.publish();
+            }
+            Cmd::Reload => {
+                if self.view.repo.is_some() {
+                    self.enqueue(Target::Status);
+                    self.enqueue(Target::Map);
+                    self.publish();
+                }
+            }
+            Cmd::Cancel(target) => {
+                let running = self.flight.as_ref().is_some_and(|f| f.target == target);
+                if !running && !self.queue.contains(&target) {
+                    return;
+                }
+                self.queue.retain(|t| *t != target);
+                if running {
+                    self.stop().await;
+                }
+                match target {
+                    Target::Folder => self.view.folder = FolderState::Cancelled,
+                    _ => self.set(target, Panel::Cancelled),
+                }
+                self.publish();
+            }
+            Cmd::Timeout(timeout) => self.config.timeout = timeout,
+            Cmd::Shutdown => unreachable!("handled by the loop"),
+        }
+    }
+
+    fn fail(&mut self, target: Target, error: &str, message: &str) {
+        let (error, message) = (error.to_string(), clean(message));
+        match target {
+            Target::Folder => self.view.folder = FolderState::Failed { error, message },
+            _ => self.set(target, Panel::Failed { error, message }),
+        }
+    }
+
+    /// Start the next queued request. A sidecar is started when there is none.
+    async fn start_next(&mut self) {
+        let Some(target) = self.queue.pop_front() else {
+            return;
+        };
+        if self.sidecar.is_none() {
+            // shortcut: commands wait while the sidecar starts (tens of milliseconds).
+            let home = self.saved.as_ref().ok().and_then(|s| s.as_deref());
+            let spawned = tokio::time::timeout(
+                Duration::from_secs(10),
+                Sidecar::spawn(&self.config.launch, home),
+            )
+            .await
+            .unwrap_or_else(|_| Err("timeout".into()));
+            match spawned {
+                Ok(sidecar) => {
+                    self.view.core_version = sidecar.version.clone();
+                    self.sidecar = Some(sidecar);
+                }
+                Err(e) => {
+                    self.fail(target, "sidecar_start", &e);
+                    return self.publish();
+                }
+            }
+        }
+        let repo = self.view.repo.clone().unwrap_or_default();
+        let (tool, args) = match target {
+            Target::Folder => ("riltra_repo_list", json!({})),
+            Target::Status => ("riltra_repo_status", json!({ "repo": repo })),
+            Target::Map => ("riltra_project_map", json!({ "repo": repo })),
+        };
+        let sent = match &self.sidecar {
+            Some(sidecar) => sidecar.send(tool, args).await,
+            None => Err("no sidecar".into()),
+        };
+        match sent {
+            Ok(handle) => {
+                self.flight = Some(Flight {
+                    target,
+                    reply: handle.rx,
+                    deadline: Instant::now() + self.config.timeout,
+                });
+                match target {
+                    Target::Folder => self.view.folder = FolderState::Checking,
+                    _ => self.set(target, Panel::Loading),
+                }
+            }
+            Err(e) => {
+                self.stop().await;
+                self.fail(target, "sidecar_lost", &e);
+            }
+        }
+        self.publish();
+    }
+
+    async fn finish(&mut self, target: Target, outcome: Result<(bool, String), String>) {
+        self.flight = None;
+        let (is_error, text) = match outcome {
+            Ok(reply) => reply,
+            Err(e) => {
+                // A sidecar that died is replaced before the next request.
+                self.stop().await;
+                self.fail(target, "sidecar_lost", &e);
+                return self.publish();
+            }
+        };
+        let payload: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if is_error {
+            let kind = payload["kind"].as_str().unwrap_or("error");
+            match verdict::from_error(kind) {
+                Some(index) if target != Target::Folder => {
+                    self.set(target, Panel::Done { index, data: None });
+                }
+                _ => self.fail(target, kind, payload["message"].as_str().unwrap_or(&text)),
+            }
+        } else if !payload.is_object() {
+            self.fail(
+                target,
+                "invalid_response",
+                "the core did not answer with JSON",
+            );
+        } else {
+            match target {
+                Target::Folder => self.accept_repos(&payload),
+                Target::Status => {
+                    let index = verdict::from_status(&payload);
+                    self.set(
+                        target,
+                        Panel::Done {
+                            index,
+                            data: Some(payload),
+                        },
+                    );
+                }
+                Target::Map => {
+                    let index = verdict::from_map(&payload);
+                    self.set(
+                        target,
+                        Panel::Done {
+                            index,
+                            data: Some(payload),
+                        },
+                    );
+                }
+            }
+        }
+        self.publish();
+    }
+
+    fn accept_repos(&mut self, payload: &Value) {
+        let Some(list) = payload["repos"].as_array() else {
+            return self.fail(Target::Folder, "invalid_response", "no repository list");
+        };
+        self.view.repos = list
+            .iter()
+            .filter_map(|r| {
+                Some(Repo {
+                    name: r["name"].as_str()?.into(),
+                    root: r["root"].as_str().unwrap_or_default().into(),
+                })
+            })
+            .collect();
+        self.view.folder = if self.view.repos.is_empty() {
+            FolderState::Empty
+        } else {
+            FolderState::Ready
+        };
+    }
+
+    async fn time_out(&mut self, target: Target) {
+        self.stop().await;
+        match target {
+            Target::Folder => self.view.folder = FolderState::TimedOut,
+            _ => self.set(target, Panel::TimedOut),
+        }
+        self.publish();
+    }
+}
+
+/// Run until `Shutdown` or until the sender is dropped; the sidecar is gone on return.
+/// The first command should be `Cmd::Folder`.
+pub async fn run(
+    config: Config,
+    mut cmds: mpsc::UnboundedReceiver<Cmd>,
+    emit: impl Fn(View) + Send + 'static,
+) {
+    let view = View {
+        seq: 0,
+        folder_path: String::new(),
+        folder_origin: Origin::Default,
+        folder: FolderState::Queued,
+        core_version: CORE_VERSION.into(),
+        repos: Vec::new(),
+        repo: None,
+        status: Panel::Idle,
+        map: Panel::Idle,
+    };
+    let mut session = Session {
+        config,
+        emit,
+        view,
+        saved: Ok(None),
+        sidecar: None,
+        flight: None,
+        queue: VecDeque::new(),
+    };
+    loop {
+        // Take every waiting command before starting the next request.
+        if session.flight.is_none() && cmds.is_empty() && !session.queue.is_empty() {
+            session.start_next().await;
+            continue;
+        }
+        let wake = tokio::select! {
+            biased;
+            cmd = cmds.recv() => Wake::Cmd(cmd),
+            wake = answer(&mut session.flight) => wake,
+        };
+        match wake {
+            Wake::Cmd(None | Some(Cmd::Shutdown)) => break,
+            Wake::Cmd(Some(cmd)) => session.command(cmd).await,
+            Wake::Reply(target, outcome) => session.finish(target, outcome).await,
+            Wake::Timeout(target) => session.time_out(target).await,
+        }
+    }
+    session.stop().await;
+}

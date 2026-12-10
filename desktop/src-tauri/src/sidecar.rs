@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+//! One bundled `riltra mcp` process: fixed argv, no shell, a kill-on-close job object that
+//! is assigned before the process runs, and its own temp folder.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
+use rmcp::model::{CallToolRequest, CallToolRequestParams, ClientRequest};
+use rmcp::service::{PeerRequestOptions, RequestHandle, RunningService};
+use rmcp::{RoleClient, ServiceExt};
+use serde_json::Value;
+
+/// The tools the first flow needs. Everything else is refused here, whoever asks.
+pub const ALLOWLIST: [&str; 3] = [
+    "riltra_repo_list",
+    "riltra_repo_status",
+    "riltra_project_map",
+];
+
+#[derive(Clone)]
+pub struct Launch {
+    pub bin: PathBuf,
+    /// Folder of this app instance; every sidecar gets its own TMP/TEMP below it.
+    pub temp_root: PathBuf,
+    /// Extra environment for the sidecar. Empty in the app.
+    pub env: Vec<(String, String)>,
+}
+
+pub struct Sidecar {
+    child: Box<dyn ChildWrapper>,
+    service: RunningService<RoleClient, ()>,
+    pub version: String,
+    temp: PathBuf,
+}
+
+impl Sidecar {
+    /// `home` is set as `RILTRA_HOME` only for a saved choice; otherwise the sidecar
+    /// inherits the environment of the app as it is.
+    pub async fn spawn(launch: &Launch, home: Option<&Path>) -> Result<Sidecar, String> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp = launch.temp_root.join(format!("sidecar-{n}"));
+        std::fs::create_dir_all(&temp).map_err(|e| format!("temp: {e}"))?;
+        let spawned = Sidecar::spawn_in(launch, home, &temp).await;
+        if spawned.is_err() {
+            remove_temp(&temp).await;
+        }
+        spawned
+    }
+
+    async fn spawn_in(
+        launch: &Launch,
+        home: Option<&Path>,
+        temp: &Path,
+    ) -> Result<Sidecar, String> {
+        let mut command = CommandWrap::with_new(&launch.bin, |c| {
+            c.args(["mcp", "--all-tools"])
+                .envs(launch.env.iter().map(|(k, v)| (k, v)))
+                .env("TMP", temp)
+                .env("TEMP", temp)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            if let Some(home) = home {
+                c.env("RILTRA_HOME", home);
+            }
+        });
+        command.wrap(KillOnDrop);
+        // shortcut: Windows only. The design leaves process lifetime on macOS and Linux
+        // open; it must be decided before a package for them exists.
+        #[cfg(windows)]
+        {
+            // The flags go through the wrapper: `JobObject` sets them itself, and starts
+            // the child suspended until the job is assigned.
+            command.wrap(process_wrap::tokio::CreationFlags(
+                windows::Win32::System::Threading::CREATE_NO_WINDOW,
+            ));
+            command.wrap(process_wrap::tokio::JobObject);
+        }
+        let mut child = command.spawn().map_err(|e| format!("spawn: {e}"))?;
+        let stdout = child.stdout().take().ok_or("no stdout")?;
+        let stdin = child.stdin().take().ok_or("no stdin")?;
+        let service = ().serve((stdout, stdin)).await.map_err(|e| format!("initialize: {e}"))?;
+        let info = serde_json::to_value(service.peer_info()).map_err(|e| e.to_string())?;
+        let version = info["serverInfo"]["version"].as_str().unwrap_or("?").into();
+        Ok(Sidecar {
+            child,
+            service,
+            version,
+            temp: temp.to_path_buf(),
+        })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id().unwrap_or(0)
+    }
+
+    pub async fn send(&self, tool: &str, args: Value) -> Result<RequestHandle<RoleClient>, String> {
+        if !ALLOWLIST.contains(&tool) {
+            return Err(format!("tool not allowed: {tool}"));
+        }
+        let mut params = CallToolRequestParams::new(tool.to_string());
+        params.arguments = args.as_object().cloned();
+        self.service
+            .peer()
+            .send_cancellable_request(
+                ClientRequest::CallToolRequest(CallToolRequest::new(params)),
+                PeerRequestOptions::no_options(),
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Kill without waiting for the server to finish anything, then remove its temp folder.
+    pub async fn kill(mut self) {
+        let _ = self.child.start_kill();
+        // With a job object this returns only when every process of the job has exited.
+        let _ = self.child.wait().await;
+        let _ = self.service.cancel().await;
+        remove_temp(&self.temp).await;
+    }
+}
+
+/// shortcut: a few retries for a handle that closes late; what stays is removed with the
+/// instance folder on exit, or by the next start.
+async fn remove_temp(temp: &Path) {
+    for _ in 0..20 {
+        match std::fs::remove_dir_all(temp) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+}

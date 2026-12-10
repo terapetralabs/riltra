@@ -1,0 +1,101 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script lang="ts">
+  import type { Area } from "./types";
+
+  // One `riltra_project_map` payload: shown as it came, in backend order.
+  let { map }: { map: any } = $props();
+
+  let chosen = $state<string | null>(null);
+  let candidates = $state(false);
+  const areas = $derived(map.areas as Area[]);
+  const area = $derived(areas.find((a) => a.area === chosen) ?? null);
+  const links = $derived(
+    (map.links as any[]).filter((l) => area && (l.from === area.area || l.to === area.area)),
+  );
+  const nameMatches = $derived(
+    (map.candidate_links as any[]).filter((l) => area && (l.from === area.area || l.to === area.area)),
+  );
+  const incompatible = $derived(map.graph_proof === "incompatible");
+  const n = (value: number | boolean | null) => (value === null ? "unavailable" : String(value));
+</script>
+
+<div class="overview">
+  <section aria-labelledby="areas-title" class="areas">
+    <h2 id="areas-title">Overview</h2>
+    <p class="muted">{map.grouping.note}</p>
+    {#if incompatible}
+      <p class="warn">graph_proof: incompatible. Relations are withheld.</p>
+    {/if}
+    {#if areas.length === 0}
+      <p>No areas in this report.</p>
+    {/if}
+    <ul>
+      {#each areas as a (a.area)}
+        <li>
+          <button class="row" aria-pressed={a.area === chosen} onclick={() => (chosen = a.area)}>
+            <span class="mono">{a.area}</span>
+            <span class="muted">
+              {a.files} files · {a.definitions} definitions
+              {#if !incompatible}
+                · proven in {n(a.proven_in)} / out {n(a.proven_out)} · unresolved {n(a.unresolved_calls)}
+              {/if}
+            </span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+    {#if map.omissions.length}
+      <h3>Omissions</h3>
+      <ul>
+        {#each map.omissions as o}
+          <li>{o.section}: {o.reason}, {o.omitted_count === null ? "Omitted count unavailable" : o.omitted_count}</li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+
+  <aside aria-label="Details">
+    {#if area}
+      <h3 class="mono">{area.area}</h3>
+      <p class="muted">{area.languages.join(", ")}</p>
+
+      <h4>Entry points</h4>
+      {#each area.entry_points as e}
+        <p class="mono">{e.name ?? ""} {e.path}{e.line === null ? "" : `:${e.line}`}<br /><span class="muted">{e.basis}</span></p>
+      {:else}<p class="muted">None reported.</p>{/each}
+
+      <h4>Hubs</h4>
+      {#each area.hubs as h}
+        <p class="mono">{h.name ?? ""} {h.path}:{h.line}<br /><span class="muted">{h.kind}, inbound_proven {h.inbound_proven}</span></p>
+      {:else}<p class="muted">None reported.</p>{/each}
+
+      <h4>Proven relations</h4>
+      {#if incompatible}
+        <p class="muted">Withheld: graph_proof incompatible.</p>
+      {:else}
+        {#each links as l}
+          <p class="mono">{l.from} → {l.to}<br /><span class="muted">{l.kind} × {l.count}</span></p>
+        {:else}<p class="muted">No proven links for this area in this report.</p>{/each}
+
+        <label><input type="checkbox" bind:checked={candidates} /> Show name-match candidates</label>
+        {#if candidates}
+          {#each nameMatches as l}
+            <p class="mono">{l.from} → {l.to}<br /><span class="muted">{l.basis}, name_matches {l.name_matches}</span></p>
+          {:else}<p class="muted">No candidates for this area.</p>{/each}
+        {/if}
+      {/if}
+    {:else}
+      <p class="muted">Select an area.</p>
+    {/if}
+
+    <h4>Report</h4>
+    <dl>
+      <dt>snapshot</dt><dd>{map.snapshot.status} (id {n(map.snapshot.id)})</dd>
+      <dt>graph_proof</dt><dd>{map.graph_proof ?? "unavailable"}</dd>
+      <dt>edges read / total</dt><dd>{n(map.completeness.edges_read)} / {n(map.completeness.edges_total)}</dd>
+      <dt>proven_total</dt><dd>{n(map.completeness.proven_total)}</dd>
+      <dt>proven_complete</dt><dd>{n(map.completeness.proven_complete)}</dd>
+    </dl>
+    <p class="muted">{map.note}</p>
+  </aside>
+</div>

@@ -1,0 +1,49 @@
+# Riltra desktop viewer (P0 foundation, Windows only)
+
+A read-only window over the bundled `riltra mcp`: data folder → repository → index status →
+Overview list. Nothing here is released. See the open licence decision in
+`docs/licensing.md`.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `src-tauri/src/session.rs` | the one owner of what the window shows: queue, cancel, timeout, selection |
+| `src-tauri/src/sidecar.rs` | the core process: job object, own temp folder, tool allowlist |
+| `src-tauri/src/folder.rs` | which Riltra data folder is used |
+| `src-tauri/src/verdict.rs` | index states, including the schema mismatch shapes |
+| `src-tauri/src/temp.rs` | removal of temp folders left by a killed instance |
+| `src/` | Svelte page; renders snapshots, holds no results |
+| `testkit/gitshim` | a slow `git` for tests, never bundled |
+| `e2e/installed.ps1` | install, drive, check that nothing changed, uninstall |
+
+## Build and test
+
+Needs Node, a stable Rust toolchain, `tauri-cli` 2, and the released Riltra v0.4.2
+Windows binary.
+
+```
+npm ci
+node prepare-core.mjs <path to riltra.exe>
+npm run check
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo tauri build
+```
+
+`npm run build` comes before the Rust commands: the build embeds `dist/`.
+
+Installed package test, as a normal user in PowerShell 7:
+
+```
+cargo build --release --manifest-path testkit/gitshim/Cargo.toml
+pwsh -File e2e/installed.ps1 -Installer <setup.exe> -Work <new folder> -Shim testkit/gitshim/target/release/git.exe
+```
+
+## Known limits
+
+- Only Overview exists. Changes, Code, Knowledge, search and Back/Forward are not built.
+- Process lifetime is designed for Windows only.
+- The silent uninstaller keeps the app data folder and a registry key under `HKCU\Software`.
+- Layout at 1024 × 720, 200 % text zoom and keyboard-only use have not been checked.

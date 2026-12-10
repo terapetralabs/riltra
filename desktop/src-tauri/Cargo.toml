@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# The desktop viewer. Its own workspace: the core build and CI do not compile it.
+[package]
+name = "riltra-desktop"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+rmcp = { version = "=3.9.0", default-features = false, features = ["client", "transport-async-rw"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "io-util"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+process-wrap = { version = "=10.0.2", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Threading"] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

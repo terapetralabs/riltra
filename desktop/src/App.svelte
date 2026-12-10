@@ -3,6 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import Code from "./Code.svelte";
+  import { shellArg } from "./command";
   import Overview from "./Overview.svelte";
   import type { View } from "./types";
   import { busy, focusLater, indexWords, stateWords as words } from "./words";
@@ -155,7 +156,8 @@
       {#if strip.kind === "schema-newer"}
         <p>Update the viewer. Do not reindex with this core.</p>
       {:else}
-        {@render command(`riltra index --repo ${view.repo}`)}
+        {@render command(`riltra index --repo ${shellArg(view.repo)}`)}
+        {#if shellArg(view.repo) !== view.repo}<p class="muted">Quoted for PowerShell.</p>{/if}
       {/if}
     </div>
   {/if}

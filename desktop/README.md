@@ -30,7 +30,7 @@ node prepare-core.mjs <path to riltra.exe>
 npm run check
 npm run build
 node notices.mjs
-node --test notices.test.mjs
+node --test notices.test.mjs command.test.mjs
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 python -B e2e/test_scan_paths.py

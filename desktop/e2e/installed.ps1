@@ -541,9 +541,21 @@ try {
     Check 'copy control : an unquoted name is detected' (Test-Path (Join-Path $run 'canary'))
     Close-App $app
 
-    # --- 10. job object: window closed, then process killed, both while git runs --------------------
+    # --- 10. job object: cancel, window closed, process killed, each while git runs --------------------
     @{ data_folder = $h } | ConvertTo-Json | Set-Content (Join-Path $data 'preference.json')
     $app = Start-App $null
+    Hold 45000
+    Select-Repo 'one'
+    $procs = Wait-Git $app
+    Hold 0
+    Click 'cancel-status'
+    Check 'job object, cancel : the status request is cancelled' (Wait-Text 'index-status' 'Cancelled' 5) (Text 'index-status')
+    $null = Wait-Until { if (-not (Alive $procs)) { $true } } 10
+    foreach ($name in 'riltra-core.exe', 'git.exe') {
+        $mine = @($procs | Where-Object Name -eq $name)
+        $left = @(Alive $mine)
+        Check "job object, cancel : $name under the sidecar stopped" ($mine.Count -gt 0 -and $left.Count -eq 0) "$($mine.Count) were running; left: $($left.ProcessId -join ',')"
+    }
     End-While-Busy 'window closed' $app { param($a) $null = $a.CloseMainWindow() }
     Check 'job object, window closed : no instance temp folder left' (@(Get-ChildItem (Join-Path $data 'tmp') -ErrorAction SilentlyContinue).Count -eq 0)
     $app = Start-App $null

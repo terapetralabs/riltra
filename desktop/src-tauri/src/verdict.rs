@@ -77,6 +77,27 @@ pub fn from_map(payload: &Value) -> IndexState {
     classify(status, &snapshot["reasons"])
 }
 
+/// A success payload of a code tool: search and query say `freshness` as a string, the
+/// relation tools as an object, a packet per anchor. An ambiguous anchor has none.
+pub fn from_code(payload: &Value) -> IndexState {
+    let anchor = &payload["anchors"][0];
+    if anchor["status"] == "no-index" {
+        return IndexState::NoIndex;
+    }
+    let (status, reasons) = if payload["freshness"].is_string() {
+        (&payload["freshness"], &payload["reasons"])
+    } else if payload["freshness"].is_object() {
+        (
+            &payload["freshness"]["status"],
+            &payload["freshness"]["reasons"],
+        )
+    } else {
+        let evidence = &anchor["context_evidence"];
+        (&evidence["freshness"], &evidence["freshness_reasons"])
+    };
+    classify(status.as_str().unwrap_or("not-reported"), reasons)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,6 +131,29 @@ mod tests {
                 status: "later".into(),
                 reasons: vec!["new".into()]
             }
+        );
+    }
+
+    #[test]
+    fn code_payloads_report_freshness_in_three_shapes() {
+        let stale = IndexState::Stale {
+            reasons: vec!["r".into()],
+        };
+        for payload in [
+            json!({"freshness": "stale", "reasons": ["r"]}),
+            json!({"freshness": {"status": "stale", "reasons": ["r"]}}),
+            json!({"anchors": [{"status": "resolved",
+                   "context_evidence": {"freshness": "stale", "freshness_reasons": ["r"]}}]}),
+        ] {
+            assert_eq!(from_code(&payload), stale, "{payload}");
+        }
+        assert_eq!(
+            from_code(&json!({"freshness": "unknown", "reasons": ["no-index"]})),
+            IndexState::NoIndex
+        );
+        assert_eq!(
+            from_code(&json!({"anchors": [{"status": "no-index"}]})),
+            IndexState::NoIndex
         );
     }
 

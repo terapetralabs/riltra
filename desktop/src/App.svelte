@@ -2,8 +2,10 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
+  import Code from "./Code.svelte";
   import Overview from "./Overview.svelte";
-  import type { IndexState, Panel, View } from "./types";
+  import type { View } from "./types";
+  import { busy, focusLater, indexWords, stateWords as words } from "./words";
 
   // The window renders snapshots from the adapter and keeps no results of its own.
   let view = $state<View | null>(null);
@@ -21,22 +23,21 @@
   listen<View>("view", (e) => show(e.payload)).then(async () => show(await invoke<View | null>("view")));
   listen<string>("problem", (e) => (problem = e.payload));
 
-  const words: Record<string, string> = {
-    queued: "Queued",
-    loading: "Loading",
-    cancelled: "Cancelled",
-    "timed-out": "Timed out",
-  };
-  const busy = (p: Panel) => p.state === "loading" || p.state === "queued";
+  let screen = $state<"overview" | "code">("overview");
+  let text = $state("");
+  let mode = $state<"name" | "words">("name");
 
-  function indexWords(index: IndexState): string {
-    switch (index.kind) {
-      case "fresh": return "fresh";
-      case "stale": return `stale: ${index.reasons.join(", ")}`;
-      case "no-index": return "No index for this repository";
-      case "schema-older": return "Index schema is older than this viewer";
-      case "schema-newer": return "Index schema is newer than this viewer";
-      case "unknown": return `${index.status} (unknown to this viewer): ${index.reasons.join(", ")}`;
+  function search(event: Event) {
+    event.preventDefault();
+    if (!view?.repo || !text.trim()) return;
+    screen = "code";
+    call("search", { text, mode });
+  }
+  function shortcut(event: KeyboardEvent) {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      document.querySelector<HTMLInputElement>("#query")?.select();
+      focusLater("#query");
     }
   }
 
@@ -55,9 +56,14 @@
   const announcement = $derived.by(() => {
     if (!view) return "Starting";
     const status = view.status.state === "done" ? indexWords(view.status.index) : (words[view.status.state] ?? view.status.state);
-    return `Data folder ${view.folder.state}. ${view.repo ? `${view.repo}: ${status}` : "No repository selected"}`;
+    const code = screen !== "code" ? "" : view.detail.state !== "idle"
+      ? `Definition ${view.detail.state === "done" ? (view.detail.data?.anchors?.[0]?.status ?? "") : view.detail.state}.`
+      : view.search.state === "done" ? `${view.search.data?.total ?? 0} results.` : `Search ${view.search.state}.`;
+    return `Data folder ${view.folder.state}. ${view.repo ? `${view.repo}: ${status}.` : "No repository selected."} ${code}`;
   });
 </script>
+
+<svelte:window onkeydown={shortcut} />
 
 {#snippet command(text: string)}
   <p class="command">
@@ -82,6 +88,17 @@
       {#each view?.repos ?? [] as r (r.name)}<option value={r.name}>{r.name}</option>{/each}
     </select>
   </label>
+  <nav aria-label="Views">
+    <button id="nav-overview" aria-current={screen === "overview" ? "page" : undefined} onclick={() => (screen = "overview")}>Overview</button>
+    <button id="nav-code" aria-current={screen === "code" ? "page" : undefined} onclick={() => (screen = "code")}>Code</button>
+  </nav>
+  <form role="search" onsubmit={search}>
+    <input id="query" aria-label="Search definitions (Ctrl+K)" placeholder="Search (Ctrl+K)" maxlength="200" disabled={!view?.repo} bind:value={text} />
+    <select id="query-mode" aria-label="Search by" disabled={!view?.repo} bind:value={mode}>
+      <option value="name">Name</option>
+      <option value="words">Words</option>
+    </select>
+  </form>
   <span id="index-status" class="grow">
     {#if view?.repo}
       Index:
@@ -148,7 +165,9 @@
       <p>Choose a repository.</p>
     {:else}
       <p class="muted mono">{plain(repo?.root ?? "")}</p>
-      {#if view.map.state === "done"}
+      {#if screen === "code"}
+        {#key view.repo}<Code {view} {call} {copy} />{/key}
+      {:else if view.map.state === "done"}
         {#if view.map.data && (view.map.index.kind === "fresh" || view.map.index.kind === "stale" || view.map.index.kind === "unknown")}
           {#key view.repo}<Overview map={view.map.data} />{/key}
         {:else}

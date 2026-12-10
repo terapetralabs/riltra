@@ -12,11 +12,15 @@ use rmcp::service::{PeerRequestOptions, RequestHandle, RunningService};
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::Value;
 
-/// The tools the first flow needs. Everything else is refused here, whoever asks.
-pub const ALLOWLIST: [&str; 3] = [
+/// The tools the built flows need. Everything else is refused here, whoever asks,
+/// `riltra_code_semantic` (which can start a provider) included.
+pub const ALLOWLIST: [&str; 6] = [
     "riltra_repo_list",
     "riltra_repo_status",
     "riltra_project_map",
+    "riltra_code_search",
+    "riltra_code_query",
+    "riltra_code_packet",
 ];
 
 #[derive(Clone)]
@@ -132,5 +136,13 @@ async fn remove_temp(temp: &Path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_provider_tool_is_not_allowed() {
+        assert!(!super::ALLOWLIST.contains(&"riltra_code_semantic"));
     }
 }

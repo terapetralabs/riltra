@@ -8,7 +8,7 @@
   },
   "app": {
     "withGlobalTauri": false,
-    "windows": [{ "title": "Riltra", "width": 1280, "height": 800, "minWidth": 800, "minHeight": 560 }],
+    "windows": [{ "title": "Riltra", "width": 1280, "height": 800, "minWidth": 800, "minHeight": 560, "zoomHotkeysEnabled": true }],
     "security": {
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost"
     }

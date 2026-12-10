@@ -24,8 +24,8 @@ header {
   padding: 8px 16px; background: var(--chrome); border-bottom: 1px solid var(--line);
 }
 .grow { flex: 1; }
-button, select { font: inherit; color: var(--text); background: var(--canvas); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; }
-button:disabled, select:disabled { color: var(--disabled); }
+button, select, input { font: inherit; color: var(--text); background: var(--canvas); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; }
+button:disabled, select:disabled, input:disabled { color: var(--disabled); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 main, .card { padding: 16px; }
 .strip { margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); }
@@ -38,10 +38,24 @@ dd { margin: 0; }
 .row { display: block; width: 100%; text-align: left; margin-bottom: 4px; background: transparent; }
 .row span { display: block; }
 .row[aria-pressed="true"] { background: var(--selected); border-color: var(--accent); }
+nav, form { display: flex; flex-wrap: wrap; gap: 4px; }
+input#query { width: 16em; max-width: 100%; }
+[aria-current="page"] { border-color: var(--accent); background: var(--selected); }
+pre { margin: 0; padding: 8px; overflow: auto; max-height: 50vh; background: var(--canvas); border: 1px solid var(--line); tab-size: 4; font-family: ui-monospace, Consolas, monospace; }
+h2[tabindex] { overflow-wrap: anywhere; }
+dd { overflow-wrap: anywhere; }
+/* Narrow: one thing at a time. The detail replaces the results until "Back to results". */
+.code, .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; }
+.code.away .results { display: none; }
+.code:not(.away) .detail { display: none; }
 .overview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 aside { background: var(--chrome); padding: 0 16px 16px; border: 1px solid var(--line); }
 @media (min-width: 1200px) {
   .overview { grid-template-columns: minmax(0, 1fr) 320px; }
+  .code { grid-template-columns: minmax(240px, 1fr) minmax(0, 3fr); }
+  .body { grid-template-columns: minmax(0, 1fr) 320px; }
+  .code.away .results, .code:not(.away) .detail { display: block; }
+  .back { display: none; }
 }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

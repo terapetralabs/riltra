@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use riltra_desktop::session::{self, Cmd, Config, Target, View};
+use riltra_desktop::session::{self, Cmd, Config, Mode, Pick, Target, View};
 use riltra_desktop::sidecar::Launch;
 use riltra_desktop::{folder, temp};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
@@ -111,6 +111,16 @@ fn retry(app: State<'_, App>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn search(app: State<'_, App>, text: String, mode: Mode) -> Result<(), String> {
+    send(&app, Cmd::Search { text, mode })
+}
+
+#[tauri::command]
+fn open(app: State<'_, App>, from: Pick, list: u64, index: usize) -> Result<(), String> {
+    send(&app, Cmd::Open { from, list, index })
+}
+
+#[tauri::command]
 fn cancel(app: State<'_, App>, target: Target) -> Result<(), String> {
     send(&app, Cmd::Cancel(target))
 }
@@ -164,6 +174,8 @@ fn main() {
             view,
             select,
             reload,
+            search,
+            open,
             retry,
             cancel,
             choose_folder,

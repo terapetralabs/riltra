@@ -1,0 +1,84 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script lang="ts">
+  import Waiting from "./Waiting.svelte";
+  import type { View } from "./types";
+  import { focusLater, indexWords } from "./words";
+
+  // One `riltra_code_packet` answer: candidates to choose from, or a definition with the
+  // source the backend checked against its index. All text is rendered as text.
+  let { view, call, copy }: {
+    view: View;
+    call: (command: string, args?: Record<string, unknown>) => void;
+    copy: (text: string) => void;
+  } = $props();
+
+  const packet = $derived(view.detail.state === "done" ? view.detail.data : null);
+  const anchor = $derived(packet?.anchors?.[0] ?? null);
+  const context = $derived(anchor?.context?.data ?? null);
+  const snippet = $derived(packet?.snippets?.find((s: any) => s.id === anchor?.snippet_id) ?? null);
+  const at = (a: { path: string; line: number; col: number }) => `${a.path}:${a.line}:${a.col}`;
+
+  function choose(index: number) {
+    if (view.detail.state !== "done") return;
+    call("open", { from: "candidates", list: view.detail.list, index });
+    focusLater("#detail-title");
+  }
+</script>
+
+<h2 id="detail-title" tabindex="-1">
+  {#if anchor?.status === "ambiguous"}Choose a definition{:else if anchor?.resolved}<span class="mono">{at(anchor.resolved)}</span>{:else}Definition{/if}
+</h2>
+
+{#if view.detail.state !== "done"}
+  <Waiting panel={view.detail} name="detail" label="Definition" {call} />
+{:else if !anchor || view.detail.index.kind === "no-index"}
+  <p id="detail-state">Definition unavailable. {indexWords(view.detail.index)}</p>
+{:else if anchor.status === "ambiguous"}
+  <p id="detail-state">status: ambiguous · {anchor.total} candidates{#if anchor.candidates_truncated}, list truncated{/if}. Nothing is chosen for you.</p>
+  <ul id="candidates">
+    {#each anchor.candidates as c, i}
+      <li>
+        <button class="row" onclick={() => choose(i)}>
+          <span class="mono">{at(c)}</span>
+          <span class="muted">{c.kind} · {c.reason}</span>
+        </button>
+      </li>
+    {/each}
+  </ul>
+{:else if anchor.status !== "resolved"}
+  <p id="detail-state">status: {anchor.status}</p>
+{:else}
+  <div class="body">
+    <div class="content">
+      <h3>Source</h3>
+      {#if snippet?.status === "available"}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrollable box must be reachable) -->
+        <pre id="source" tabindex="0" aria-label="Source of the definition">{snippet.text}</pre>
+      {:else}
+        <p id="source-state" class="warn">Source not included: {anchor.source_reason ?? snippet?.reason ?? "not reported"}</p>
+      {/if}
+    </div>
+
+    <aside id="inspector" aria-label="Evidence">
+      <h3>Evidence</h3>
+      <p class="mono">{at(anchor.resolved)} <button id="copy-anchor" onclick={() => copy(at(anchor.resolved))}>Copy anchor</button></p>
+      <dl>
+        <dt>precision</dt><dd>{anchor.context_evidence?.precision ?? "unavailable"}</dd>
+        <dt>verification</dt><dd>{context?.verification ?? "unavailable"}</dd>
+        <dt>freshness</dt><dd>{anchor.context_evidence?.freshness ?? "unavailable"} {anchor.context_evidence?.freshness_reasons?.join(", ")}</dd>
+        <dt>anchor</dt><dd>{context?.anchor?.kind ?? "unavailable"}</dd>
+        {#if context?.anchor?.anchor_uncertainty}<dt>uncertainty</dt><dd>{context.anchor.anchor_uncertainty}</dd>{/if}
+        <dt>snapshot</dt><dd>{packet.snapshot?.id ?? "unavailable"}</dd>
+        <dt>context</dt><dd>{anchor.context?.status} {anchor.context?.reason ?? ""}</dd>
+        <dt>linked notes</dt><dd>{context?.knowledge?.status ?? "unavailable"} {context?.knowledge?.reason ?? ""}</dd>
+        {#if snippet}
+          <dt>source check</dt><dd>{snippet.check ?? "none"} ({snippet.status})</dd>
+          <dt>digest</dt><dd class="mono">{snippet.digest ?? "none"} {snippet.digest_algorithm ?? ""}</dd>
+          <dt>digest use</dt><dd>{snippet.digest_purpose ?? ""}</dd>
+          <dt>bytes</dt><dd>{snippet.returned_range ? `${snippet.returned_range.start}–${snippet.returned_range.end} of ${snippet.requested_range.start}–${snippet.requested_range.end}` : "none"}</dd>
+        {/if}
+        {#if packet.truncation?.truncated}<dt>truncated</dt><dd>{packet.truncation.reasons.join(", ")}</dd>{/if}
+      </dl>
+    </aside>
+  </div>
+{/if}

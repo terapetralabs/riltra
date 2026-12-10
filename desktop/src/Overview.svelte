@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
   import type { Area } from "./types";
+  import { focusLater } from "./words";
 
   // One `riltra_project_map` payload: shown as it came, in backend order.
   let { map }: { map: any } = $props();
@@ -16,6 +17,11 @@
     (map.candidate_links as any[]).filter((l) => area && (l.from === area.area || l.to === area.area)),
   );
   const incompatible = $derived(map.graph_proof === "incompatible");
+  function choose(name: string) {
+    chosen = name;
+    focusLater("#area-title");
+  }
+  const back = () => focusLater(`[data-area="${CSS.escape(chosen ?? "")}"]`);
   const n = (value: number | boolean | null) => (value === null ? "unavailable" : String(value));
 </script>
 
@@ -32,7 +38,7 @@
     <ul>
       {#each areas as a (a.area)}
         <li>
-          <button class="row" aria-pressed={a.area === chosen} onclick={() => (chosen = a.area)}>
+          <button class="row" data-area={a.area} aria-pressed={a.area === chosen} onclick={() => choose(a.area)}>
             <span class="mono">{a.area}</span>
             <span class="muted">
               {a.files} files · {a.definitions} definitions
@@ -56,7 +62,8 @@
 
   <aside aria-label="Details">
     {#if area}
-      <h3 class="mono">{area.area}</h3>
+      <button class="back" id="back-areas" onclick={back}>Back to areas</button>
+      <h3 class="mono" id="area-title" tabindex="-1">{area.area}</h3>
       <p class="muted">{area.languages.join(", ")}</p>
 
       <h4>Entry points</h4>

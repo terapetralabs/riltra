@@ -941,7 +941,3 @@ Remapping is best effort, so `e2e/installed.ps1` scans the installer, its decomp
 payload and the installed files for the builder's profile and checkout paths, as UTF-8
 and UTF-16. That scan, the installed notices and the release gate must all pass on the
 same build before it is shared.
-
-Last local candidate that passed all three (2026-12-10): installer SHA-256
-`95083bd0898a2ce72b77ddb0cd7511158d0b81d8da869c7172d7bb67b6f5fe1f`. It has not been
-shared.

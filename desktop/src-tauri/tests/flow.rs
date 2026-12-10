@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use riltra_desktop::session::{self, Cmd, Config, FolderState, Panel, Target, View};
+use riltra_desktop::session::{self, Cmd, Config, FolderState, Mode, Panel, Pick, Target, View};
 use riltra_desktop::sidecar::Launch;
 use riltra_desktop::verdict::IndexState;
 use tokio::sync::mpsc;
@@ -106,6 +106,12 @@ impl Fixture {
         std::fs::write(
             dir.join("src/main.rs"),
             format!("fn main() {{ {name}(); }}\nfn {name}() {{}}\n"),
+        )
+        .unwrap();
+        // Two definitions of one name in one file: a selector without a column is ambiguous.
+        std::fs::write(
+            dir.join("src/two.rs"),
+            "struct A; struct B;\nimpl A { fn new() -> A { A } }\nimpl B { fn new() -> B { B } }\n",
         )
         .unwrap();
         for args in [
@@ -214,7 +220,7 @@ impl App {
     /// No snapshot ever showed a payload that belongs to another repository.
     fn assert_no_foreign_payload(&self) {
         for view in &self.seen {
-            for panel in [&view.status, &view.map] {
+            for panel in [&view.status, &view.map, &view.search, &view.detail] {
                 if let Panel::Done {
                     data: Some(data), ..
                 } = panel
@@ -442,6 +448,181 @@ async fn cancel_and_timeout_end_the_request_and_the_next_one_works() {
         0,
         "temp folders left"
     );
+}
+
+/// The payload and list id of a finished panel.
+fn done(panel: &Panel) -> (u64, &serde_json::Value) {
+    match panel {
+        Panel::Done {
+            list,
+            data: Some(data),
+            ..
+        } => (*list, data),
+        other => panic!("not done with data: {other:?}"),
+    }
+}
+
+impl App {
+    async fn searched(&mut self, text: &str, mode: Mode) -> View {
+        self.send(Cmd::Search {
+            text: text.into(),
+            mode,
+        });
+        self.until(text, |v| {
+            v.query.as_ref().is_some_and(|q| q.text == text.trim())
+                && matches!(v.search, Panel::Done { .. })
+        })
+        .await
+    }
+
+    async fn opened(&mut self, from: Pick, list: u64, index: usize) -> View {
+        self.send(Cmd::Open { from, list, index });
+        self.until("detail running", |v| {
+            matches!(v.detail, Panel::Queued | Panel::Loading)
+        })
+        .await;
+        self.until("detail", |v| matches!(v.detail, Panel::Done { .. }))
+            .await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_candidates_detail_and_source() {
+    let fx = Fixture::new("code");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    // A name result has a column, so it opens directly, with its source.
+    let v = app.searched("  one ", Mode::Name).await;
+    let (list, found) = done(&v.search);
+    assert_eq!(found["results"][0]["name"], "one");
+    let v = app.opened(Pick::Results, list, 0).await;
+    let (_, packet) = done(&v.detail);
+    assert_eq!(packet["anchors"][0]["status"], "resolved");
+    assert_eq!(packet["snippets"][0]["text"], "fn one() {}");
+    assert_eq!(packet["snippets"][0]["check"], "index-digest-match");
+
+    // A words result has no column: the backend answers with candidates, none is chosen.
+    let v = app.searched("new", Mode::Words).await;
+    assert_eq!(v.detail, Panel::Idle, "a new search drops the old detail");
+    let (list, found) = done(&v.search);
+    assert_eq!(found["total"], 2);
+    let v = app.opened(Pick::Results, list, 0).await;
+    let (candidates, packet) = done(&v.detail);
+    assert_eq!(packet["anchors"][0]["status"], "ambiguous");
+    assert_eq!(packet["anchors"][0]["total"], 2);
+    let v = app.opened(Pick::Candidates, candidates, 1).await;
+    let (_, packet) = done(&v.detail);
+    assert_eq!(packet["anchors"][0]["resolved"]["line"], 3);
+
+    // A click on a list that is no longer shown does nothing.
+    app.send(Cmd::Open {
+        from: Pick::Candidates,
+        list: candidates,
+        index: 0,
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), app.views.recv())
+            .await
+            .is_err()
+    );
+
+    // Source edited after indexing is not shown as the indexed code.
+    std::fs::write(
+        fx.path("one/src/main.rs"),
+        "fn main() {}\nfn one() { edited() }\n",
+    )
+    .unwrap();
+    let v = app.searched("one", Mode::Name).await;
+    let (list, _) = done(&v.search);
+    let v = app.opened(Pick::Results, list, 0).await;
+    let (_, packet) = done(&v.detail);
+    assert_eq!(packet["anchors"][0]["source_included"], false);
+    assert_eq!(packet["anchors"][0]["source_reason"], "source-changed");
+
+    // No index is a state, not an empty result.
+    app.send(Cmd::Select("bare".into()));
+    app.loaded("bare").await;
+    let v = app.searched("one", Mode::Name).await;
+    assert_eq!(index_of(&v.search), &IndexState::NoIndex);
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_for_an_earlier_search_or_selection_never_appears() {
+    let fx = Fixture::new("search-stale");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    // Control: left alone, a slow search does arrive.
+    fx.hold(300);
+    app.searched("main", Mode::Name).await;
+
+    // A newer search replaces the running one without waiting for it.
+    fx.hold(20_000);
+    app.send(Cmd::Search {
+        text: "main".into(),
+        mode: Mode::Name,
+    });
+    app.until("running", |v| v.search == Panel::Loading).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    fx.hold(0);
+    let started = Instant::now();
+    let from = app.seen.len();
+    app.searched("one", Mode::Name).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "waited for the old search"
+    );
+    for view in &app.seen[from..] {
+        if let Panel::Done {
+            data: Some(data), ..
+        } = &view.search
+        {
+            assert_eq!(data["query"]["symbol"], "one", "an earlier search appeared");
+        }
+    }
+
+    // Changing the repository drops the running search with everything of the old one.
+    fx.hold(20_000);
+    app.send(Cmd::Search {
+        text: "main".into(),
+        mode: Mode::Name,
+    });
+    app.until("running", |v| v.search == Panel::Loading).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    fx.hold(0);
+    app.send(Cmd::Select("two".into()));
+    let v = app.loaded("two").await;
+    assert_eq!(
+        (&v.query, &v.search, &v.detail),
+        (&None, &Panel::Idle, &Panel::Idle)
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), app.views.recv())
+            .await
+            .is_err()
+    );
+    app.assert_no_foreign_payload();
+
+    // Blank, over-long and control-character queries are not sent.
+    for text in ["   ".to_string(), "x".repeat(201), "a\u{7}b".to_string()] {
+        app.send(Cmd::Search {
+            text,
+            mode: Mode::Name,
+        });
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), app.views.recv())
+            .await
+            .is_err()
+    );
+    app.stop().await;
 }
 
 /// The default folder the adapter shows is the one the core really uses.

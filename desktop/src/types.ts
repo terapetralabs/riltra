@@ -8,7 +8,7 @@ export type IndexState =
 
 export type Panel =
   | { state: "idle" | "queued" | "loading" | "cancelled" | "timed-out" }
-  | { state: "done"; index: IndexState; data: any }
+  | { state: "done"; list: number; index: IndexState; data: any }
   | { state: "failed"; error: string; message: string };
 
 export type FolderState =
@@ -26,6 +26,9 @@ export interface View {
   repo: string | null;
   status: Panel;
   map: Panel;
+  query: { text: string; mode: "name" | "words" } | null;
+  search: Panel;
+  detail: Panel;
 }
 
 export interface Area {

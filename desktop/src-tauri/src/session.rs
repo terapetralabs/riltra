@@ -26,6 +26,31 @@ pub enum Target {
     Folder,
     Status,
     Map,
+    Search,
+    Detail,
+}
+
+/// Search by definition name, or by words (`riltra_code_query`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Name,
+    Words,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Query {
+    pub text: String,
+    pub mode: Mode,
+}
+
+/// The list a definition was picked from. The window names a row; the selector is read
+/// here from the payload the backend sent.
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pick {
+    Results,
+    Candidates,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -49,6 +74,8 @@ pub enum Panel {
     Loading,
     /// `data` is the backend payload unchanged; absent when the index state is an error.
     Done {
+        /// Changes with every answer; a click names the list it was made on.
+        list: u64,
         index: IndexState,
         data: Option<Value>,
     },
@@ -78,6 +105,9 @@ pub struct View {
     pub repo: Option<String>,
     pub status: Panel,
     pub map: Panel,
+    pub query: Option<Query>,
+    pub search: Panel,
+    pub detail: Panel,
 }
 
 #[derive(Clone)]
@@ -95,6 +125,15 @@ pub enum Cmd {
     Retry,
     Select(String),
     Reload,
+    Search {
+        text: String,
+        mode: Mode,
+    },
+    Open {
+        from: Pick,
+        list: u64,
+        index: usize,
+    },
     Cancel(Target),
     /// Replace the request timeout (tests).
     Timeout(Duration),
@@ -160,6 +199,8 @@ struct Session<E: Fn(View)> {
     flight: Option<Flight>,
     /// One entry per target at most; targets run in the order they were asked for.
     queue: VecDeque<Target>,
+    /// What the detail panel was asked about.
+    selector: Option<Value>,
 }
 
 impl<E: Fn(View)> Session<E> {
@@ -173,7 +214,60 @@ impl<E: Fn(View)> Session<E> {
             Target::Folder => None,
             Target::Status => Some(&mut self.view.status),
             Target::Map => Some(&mut self.view.map),
+            Target::Search => Some(&mut self.view.search),
+            Target::Detail => Some(&mut self.view.detail),
         }
+    }
+
+    /// The selection behind these panels changed: their requests are not waited for.
+    async fn drop_panels(&mut self, targets: &[Target]) {
+        self.queue.retain(|t| !targets.contains(t));
+        if self
+            .flight
+            .as_ref()
+            .is_some_and(|f| targets.contains(&f.target))
+        {
+            self.stop().await;
+        }
+        for target in targets {
+            self.set(*target, Panel::Idle);
+        }
+    }
+
+    /// The selector behind a row of a list that is still shown.
+    fn picked(&self, from: Pick, list: u64, index: usize) -> Option<Value> {
+        let panel = match from {
+            Pick::Results => &self.view.search,
+            Pick::Candidates => &self.view.detail,
+        };
+        let Panel::Done {
+            list: shown,
+            data: Some(data),
+            ..
+        } = panel
+        else {
+            return None;
+        };
+        if *shown != list {
+            return None;
+        }
+        let selector = match from {
+            Pick::Results => {
+                let row = data["results"].get(index)?;
+                match self.view.query.as_ref()?.mode {
+                    Mode::Name => json!({ "path": row["path"],
+                        "line": row["span"]["start_line"], "col": row["span"]["start_col"] }),
+                    // No column in this list: ambiguity is for the backend to report.
+                    Mode::Words => json!({ "target": row["name"],
+                        "in": row["path"], "kind": row["kind"] }),
+                }
+            }
+            Pick::Candidates => {
+                let row = data["anchors"][0]["candidates"].get(index)?;
+                json!({ "path": row["path"], "line": row["line"], "col": row["col"] })
+            }
+        };
+        Some(selector)
     }
 
     fn set(&mut self, target: Target, panel: Panel) {
@@ -210,8 +304,16 @@ impl<E: Fn(View)> Session<E> {
         {
             self.stop().await;
         }
+        self.forget();
+    }
+
+    fn forget(&mut self) {
         self.view.status = Panel::Idle;
         self.view.map = Panel::Idle;
+        self.view.query = None;
+        self.view.search = Panel::Idle;
+        self.view.detail = Panel::Idle;
+        self.selector = None;
     }
 
     async fn open_folder(&mut self) {
@@ -220,8 +322,7 @@ impl<E: Fn(View)> Session<E> {
         self.stop().await;
         self.view.repos.clear();
         self.view.repo = None;
-        self.view.status = Panel::Idle;
-        self.view.map = Panel::Idle;
+        self.forget();
 
         let saved = self.saved.clone();
         let choice = folder::resolve(
@@ -259,6 +360,33 @@ impl<E: Fn(View)> Session<E> {
                 if self.view.repo.is_some() {
                     self.enqueue(Target::Status);
                     self.enqueue(Target::Map);
+                    if self.view.query.is_some() {
+                        self.enqueue(Target::Search);
+                    }
+                    if self.selector.is_some() {
+                        self.enqueue(Target::Detail);
+                    }
+                    self.publish();
+                }
+            }
+            Cmd::Search { text, mode } => {
+                let text = text.trim().to_string();
+                let valid = !text.is_empty()
+                    && text.chars().count() <= 200
+                    && !text.chars().any(char::is_control);
+                if valid && self.view.repo.is_some() {
+                    self.drop_panels(&[Target::Search, Target::Detail]).await;
+                    self.selector = None;
+                    self.view.query = Some(Query { text, mode });
+                    self.enqueue(Target::Search);
+                    self.publish();
+                }
+            }
+            Cmd::Open { from, list, index } => {
+                if let Some(selector) = self.picked(from, list, index) {
+                    self.drop_panels(&[Target::Detail]).await;
+                    self.selector = Some(selector);
+                    self.enqueue(Target::Detail);
                     self.publish();
                 }
             }
@@ -320,6 +448,20 @@ impl<E: Fn(View)> Session<E> {
             Target::Folder => ("riltra_repo_list", json!({})),
             Target::Status => ("riltra_repo_status", json!({ "repo": repo })),
             Target::Map => ("riltra_project_map", json!({ "repo": repo })),
+            Target::Search => match &self.view.query {
+                Some(Query {
+                    text,
+                    mode: Mode::Words,
+                }) => ("riltra_code_query", json!({ "repo": repo, "text": text })),
+                query => (
+                    "riltra_code_search",
+                    json!({ "repo": repo, "query": query.as_ref().map(|q| &q.text) }),
+                ),
+            },
+            Target::Detail => (
+                "riltra_code_packet",
+                json!({ "repo": repo, "anchors": [self.selector] }),
+            ),
         };
         let sent = match &self.sidecar {
             Some(sidecar) => sidecar.send(tool, args).await,
@@ -361,7 +503,7 @@ impl<E: Fn(View)> Session<E> {
             let kind = payload["kind"].as_str().unwrap_or("error");
             match verdict::from_error(kind) {
                 Some(index) if target != Target::Folder => {
-                    self.set(target, Panel::Done { index, data: None });
+                    self.accept(target, index, None);
                 }
                 _ => self.fail(target, kind, payload["message"].as_str().unwrap_or(&text)),
             }
@@ -372,31 +514,24 @@ impl<E: Fn(View)> Session<E> {
                 "the core did not answer with JSON",
             );
         } else {
-            match target {
-                Target::Folder => self.accept_repos(&payload),
-                Target::Status => {
-                    let index = verdict::from_status(&payload);
-                    self.set(
-                        target,
-                        Panel::Done {
-                            index,
-                            data: Some(payload),
-                        },
-                    );
-                }
-                Target::Map => {
-                    let index = verdict::from_map(&payload);
-                    self.set(
-                        target,
-                        Panel::Done {
-                            index,
-                            data: Some(payload),
-                        },
-                    );
-                }
+            let index = match target {
+                Target::Folder => None,
+                Target::Status => Some(verdict::from_status(&payload)),
+                Target::Map => Some(verdict::from_map(&payload)),
+                Target::Search | Target::Detail => Some(verdict::from_code(&payload)),
+            };
+            match index {
+                Some(index) => self.accept(target, index, Some(payload)),
+                None => self.accept_repos(&payload),
             }
         }
         self.publish();
+    }
+
+    fn accept(&mut self, target: Target, index: IndexState, data: Option<Value>) {
+        // The sequence number of the snapshot that first shows this answer.
+        let list = self.view.seq + 1;
+        self.set(target, Panel::Done { list, index, data });
     }
 
     fn accept_repos(&mut self, payload: &Value) {
@@ -446,6 +581,9 @@ pub async fn run(
         repo: None,
         status: Panel::Idle,
         map: Panel::Idle,
+        query: None,
+        search: Panel::Idle,
+        detail: Panel::Idle,
     };
     let mut session = Session {
         config,
@@ -455,6 +593,7 @@ pub async fn run(
         sidecar: None,
         flight: None,
         queue: VecDeque::new(),
+        selector: None,
     };
     loop {
         // Take every waiting command before starting the next request.

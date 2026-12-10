@@ -109,6 +109,11 @@ c.close()
     Check 'proof : the fixture index lost its graph proof' ($deleted -eq '1') "rows deleted: $deleted"
     $big = New-ChangeRepo 'big' $home9
     [IO.File]::WriteAllText((Join-Path $big 'src\many.rs'), ((0..39999 | ForEach-Object { "fn f$_() {}" }) -join "`n"))
+    # A change with nothing to suggest, and more files than one report lists.
+    $nocand = New-ChangeRepo 'nocand' $home9
+    foreach ($n in 1..60) { Set-Content (Join-Path $nocand "extra$n.txt") 'untracked' }
+    # Two areas with a call by name between them, so the map has name-match candidates.
+    $null = New-Repo 'cand' $home9 -parent $extra
     $hook = Join-Path $Work 'hook-changes.log'
     [IO.File]::WriteAllText((Join-Path $chg '.git\hooks\post-index-change'), "#!/bin/sh`necho fired >> `"$($hook.Replace('\','/'))`"`n")
     $untouched = Snapshot $chg
@@ -139,6 +144,23 @@ c.close()
     Click 'reload'
     $healed = [bool](Wait-Until { if (Page-Eval "!document.getElementById('proof-strip') && /graph_proof\s+current/.test(document.querySelector('aside')?.innerText ?? '')") { $true } } 20)
     Check 'proof : after that command the proof is current' ($p.ExitCode -eq 0 -and $healed) "exit $($p.ExitCode)"
+    # From here on nothing may write to the data folder; the reindex above wrote by design.
+    $stores = Snapshot $home9
+
+    # --- name-match candidates stay hidden until asked --------------------------------------
+    $env:RILTRA_HOME = $home9
+    $map = & $core map --repo cand | ConvertFrom-Json
+    $env:RILTRA_HOME = $null
+    $link = @($map.candidate_links)[0]
+    Check 'control, candidates : the report holds a name-match link' ($null -ne $link) "$($link.from) -> $($link.to)"
+    Select-Repo 'cand'
+    $null = Wait-Until { if (Page-Eval "!!document.querySelector('.areas .row[data-area=""$($link.from)""]')") { $true } } 20
+    Page-Eval "document.querySelector('.areas .row[data-area=""$($link.from)""]').click(); true" | Out-Null
+    $side = Wait-Until { $t = Page-Eval "document.querySelector('aside').innerText"; if ($t -match 'Proven relations') { $t } } 10
+    Check 'candidates : hidden by default' ($side -match 'Show name-match candidates' -and $side -notmatch 'name_matches \d')
+    $null = Tab-To "e.type === 'checkbox'"
+    Key 'Space'
+    Check 'candidates : shown after asking, by keyboard' (Has "/name_matches \d/.test(document.querySelector('aside').innerText)")
 
     # --- changes and test candidates, by keyboard ------------------------------------------
     Select-Repo 'chg'
@@ -200,6 +222,11 @@ c.close()
     Check 'changes zoom 200% : Tab reaches Load and a definition' ((Tab-To "e.id === 'load-changes'") -and (Tab-To "e.id === 'touched-0'")) (Focused)
     Shot '14-changes-zoom'
     $null = Press-Zoom $app 0x30
+
+    Select-Repo 'nocand'
+    Check 'checks : an empty list says so, not that no test is needed' (Wait-Text 'no-candidates' '^\s*No test candidates returned\.\s*$' 40) (Text 'no-candidates')
+    Check 'checks : the disclaimer stays with the empty list' ((Text 'disclaimer') -match 'empty or short list does not mean no test is needed')
+    Check 'changes : a cut file list is said to be cut' ((Text 'changes-state') -match '60 files, list truncated') (Text 'changes-state')
 
     Select-Repo 'chgold'
     Check 'changes, older schema : files stay, candidates are unavailable' (Wait-Text 'no-candidates' 'unavailable\. Index schema is older' 40) (Text 'no-candidates')
@@ -269,4 +296,11 @@ c.close()
     $moved = @(Changed $untouched (Snapshot $chg))
     Check 'changes : source, .git and index of the repository unchanged' ($untouched.Count -gt 5 -and $moved.Count -eq 0) "$($untouched.Count) files; changed: $($moved -join ' ')"
     Check 'changes : post-index-change hook never ran' (-not (Test-Path $hook))
+    $after = Snapshot $home9
+    $all = @(Changed $stores $after)
+    $companions = @($all | Where-Object { $_ -match '\.db-(wal|shm)$' })
+    $written = @($all | Where-Object { $_ -notmatch '\.db-(wal|shm)$' })
+    Note "changes : WAL/SHM changes in the data folder: $($companions.Count)"
+    $population = @($stores.Keys | Where-Object { $_ -match 'registry\.json$|\\index\\[^\\]+\.db$' })
+    Check 'changes : registry and index databases unchanged' ($population.Count -ge 7 -and $written.Count -eq 0) "$($population.Count) stores; changed: $($written -join ' ')"
 }

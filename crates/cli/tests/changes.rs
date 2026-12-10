@@ -2839,6 +2839,137 @@ fn a_split_index_and_a_submodule_index_are_left_alone() {
     }
 }
 
+/// The git commands a run started, from a trace2 event file: one argv per process.
+fn traced_argvs(trace: &Path) -> Vec<Vec<String>> {
+    std::fs::read_to_string(trace)
+        .expect("trace2 file")
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|e| e["event"] == "start")
+        // A process git itself starts has a nested session id.
+        .filter(|e| !e["sid"].as_str().unwrap_or_default().contains('/'))
+        .map(|e| {
+            e["argv"]
+                .as_array()
+                .expect("argv")
+                .iter()
+                .map(|a| a.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .collect()
+}
+
+/// One content read and one hunk diff for the whole change, and one live
+/// fingerprint, however many files and definitions there are.
+#[test]
+fn git_processes_do_not_grow_with_the_number_of_changed_files() {
+    if !git_available() {
+        return;
+    }
+    let names: Vec<String> = (0..6).map(|i| format!("m{i}.py")).collect();
+    let before: Vec<String> = (0..6)
+        .map(|i| format!("def f{i}():\n    return 1\n"))
+        .collect();
+    let files: Vec<(&str, &str)> = names
+        .iter()
+        .zip(&before)
+        .map(|(n, c)| (n.as_str(), c.as_str()))
+        .collect();
+    let dir = repo(&files);
+    let home = setup(&dir);
+    let (code, _, err) = riltra(&home, &["index", "--repo", "r"]);
+    assert_eq!(code, 0, "index failed: {err}");
+    for (i, name) in names.iter().enumerate() {
+        write(&dir, name, &format!("def f{i}():\n    return 2\n"));
+    }
+    let trace = home.join("trace2.jsonl");
+    let env = [("GIT_TRACE2_EVENT", trace.display().to_string())];
+    for command in ["changes", "checks"] {
+        std::fs::remove_file(&trace).ok();
+        let (code, out, err) = riltra_env(&home, &[command, "--repo", "r"], &env);
+        assert_eq!(code, 0, "{command}: {err}");
+        assert!(out.contains("m5.py"), "{command}: {out}");
+        let argvs = traced_argvs(&trace);
+        let with = |words: &[&str]| {
+            argvs
+                .iter()
+                .filter(|argv| words.iter().all(|w| argv.iter().any(|a| a == w)))
+                .count()
+        };
+        assert_eq!(with(&["cat-file", "-s"]), 0, "{command}: {argvs:?}");
+        assert_eq!(with(&["cat-file", "blob"]), 0, "{command}: {argvs:?}");
+        assert_eq!(with(&["cat-file", "--batch"]), 1, "{command}: {argvs:?}");
+        assert_eq!(with(&["diff", "-U0"]), 1, "{command}: {argvs:?}");
+        // `checks` walks the callers of six definitions after one fingerprint.
+        let statuses = with(&["status"]);
+        assert!(statuses <= 1, "{command}: {statuses} status calls");
+    }
+}
+
+/// Names and shapes that a diff over many paths could confuse: each file keeps
+/// its own hunk count and definitions.
+#[test]
+fn each_file_keeps_its_own_hunks_when_diffed_together() {
+    if !git_available() {
+        return;
+    }
+    let dir = repo(&[
+        ("a space.py", "def a():\n    return 1\n"),
+        ("br[1].py", "def b():\n    return 1\n"),
+        ("br1.py", "def c():\n    return 1\n"),
+        ("café.py", "def d():\n    return 1\n"),
+        ("gone.py", "def e():\n    return 1\n"),
+        ("noeol.py", "def f():\n    return 1"),
+        (
+            "two.py",
+            "def g():\n    return 1\n\n\ndef h():\n    return 1\n",
+        ),
+        // A file that becomes a directory: its pathspec also matches the file below.
+        ("swap", "x = 1\n"),
+    ]);
+    let home = setup(&dir);
+    write(&dir, "a space.py", "def a():\n    return 2\n");
+    write(&dir, "br[1].py", "def b():\n    return 2\n");
+    write(&dir, "br1.py", "def c():\n    return 2\n");
+    write(&dir, "café.py", "def d():\n    return 2\n");
+    std::fs::remove_file(dir.join("gone.py")).unwrap();
+    write(&dir, "noeol.py", "def f():\n    return 2");
+    write(
+        &dir,
+        "two.py",
+        "def g():\n    return 2\n\n\ndef h():\n    return 2\n",
+    );
+    std::fs::remove_file(dir.join("swap")).unwrap();
+    std::fs::create_dir(dir.join("swap")).unwrap();
+    // Unlike `gone.py`, so that git does not pair the two as a rename.
+    write(
+        &dir,
+        "swap/in.py",
+        "class Other:\n    value = 41\n    name = 9\n",
+    );
+    git(&dir, &["add", "-A"]);
+    let (code, doc, err) = changes(&home, &["--scope", "staged"]);
+    assert_eq!(code, 0, "{err}");
+    for (path, name) in [
+        ("a space.py", "a"),
+        ("br[1].py", "b"),
+        ("br1.py", "c"),
+        ("café.py", "d"),
+        ("noeol.py", "f"),
+    ] {
+        let f = file(&doc, path);
+        assert_eq!(f["hunks"], json!(1), "{path}: {f}");
+        assert_eq!(names(f), [name], "{path}: {f}");
+    }
+    assert_eq!(file(&doc, "two.py")["hunks"], json!(2), "{doc}");
+    assert_eq!(names(file(&doc, "two.py")), ["g", "h"], "{doc}");
+    assert_eq!(file(&doc, "gone.py")["hunks"], json!(1), "{doc}");
+    assert_eq!(file(&doc, "swap/in.py")["hunks"], json!(1), "{doc}");
+    // The one-path diff of `swap` also matches `swap/in.py`, so both sections count.
+    // Recorded as it is: this change does not alter output.
+    assert_eq!(file(&doc, "swap")["hunks"], json!(2), "{doc}");
+}
+
 /// A linked worktree keeps its index under the main repository's git directory.
 #[test]
 fn a_linked_worktree_index_is_left_alone() {

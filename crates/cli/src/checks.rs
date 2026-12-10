@@ -493,14 +493,14 @@ fn walk(
     tx: &rusqlite::Transaction<'_>,
     repo: &str,
     canon: &Path,
-    snapshot: &store::Snapshot,
+    p: &Present,
     target: &Target,
     started: Instant,
 ) -> Result<Walk, String> {
     let Ok(rel) = semantic::validate_snapshot_rel(&target.path) else {
         return Ok(Walk::AnchorUnavailable);
     };
-    if store::file_identity(tx, snapshot.id, &rel)?.is_none() {
+    if store::file_identity(tx, p.snapshot.id, &rel)?.is_none() {
         return Ok(Walk::AnchorUnavailable);
     }
     let anchor = index::snapshot_def_anchor(
@@ -529,7 +529,8 @@ fn walk(
         tx,
         repo,
         canon,
-        snapshot.clone(),
+        p.snapshot.clone(),
+        (p.freshness.clone(), p.freshness_reasons.clone()),
         anchor,
         &request,
         started,
@@ -692,7 +693,7 @@ fn assemble_at(
             tx,
             repo,
             &structure.canon,
-            &p.snapshot,
+            p,
             &target,
             clock.traversal_start(),
         )? {

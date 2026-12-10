@@ -7,14 +7,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use riltra_desktop::session::{self, Cmd, Config, Mode, Pick, Target, View};
-use riltra_desktop::sidecar::Launch;
+use riltra_desktop::session::{self, Cmd, Config, Mode, Pick, Scope, Target, View};
+use riltra_desktop::sidecar::{self, Launch};
 use riltra_desktop::{folder, temp};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::mpsc;
 
-/// The design's request timeout; only changes and checks (not built) get 60 s.
+/// The design's request timeout; changes and checks get six times as long.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Running {
@@ -65,6 +65,7 @@ fn start(handle: &AppHandle) -> Result<(), String> {
                     "riltra-core"
                 }),
             temp_root: instance.clone(),
+            max_line: sidecar::MAX_LINE,
             env: Vec::new(),
         },
         env_home: std::env::var("RILTRA_HOME").ok(),
@@ -131,6 +132,11 @@ fn impact(app: State<'_, App>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn changes(app: State<'_, App>, scope: Scope, base: Option<String>) -> Result<(), String> {
+    send(&app, Cmd::Changes { scope, base })
+}
+
+#[tauri::command]
 fn cancel(app: State<'_, App>, target: Target) -> Result<(), String> {
     send(&app, Cmd::Cancel(target))
 }
@@ -188,6 +194,7 @@ fn main() {
             open,
             relations,
             impact,
+            changes,
             retry,
             cancel,
             choose_folder,

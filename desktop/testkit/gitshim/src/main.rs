@@ -10,7 +10,12 @@ fn main() {
     let dir = dir.parent().expect("dir");
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
     let real = read("real_git.txt").trim().to_string();
-    let hold: u64 = read("hold_ms.txt").trim().parse().unwrap_or(0);
+    let mut hold: u64 = read("hold_ms.txt").trim().parse().unwrap_or(0);
+    // `hold_env.txt` names a variable: then only calls that carry it are held.
+    let only = read("hold_env.txt").trim().to_string();
+    if !only.is_empty() && std::env::var_os(&only).is_none() {
+        hold = 0;
+    }
     if hold > 0 {
         // Needs no repository: callers name theirs with `-C`, not the working directory.
         let held = Command::new(&real)

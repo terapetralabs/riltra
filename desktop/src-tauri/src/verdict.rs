@@ -15,6 +15,10 @@ pub enum IndexState {
     NoIndex,
     SchemaOlder,
     SchemaNewer,
+    /// `changes` kept its Git facts but read nothing from the index.
+    Unavailable {
+        reasons: Vec<String>,
+    },
     /// A value this viewer does not know is shown as it came.
     Unknown {
         status: String,
@@ -75,6 +79,27 @@ pub fn from_map(payload: &Value) -> IndexState {
         }
     }
     classify(status, &snapshot["reasons"])
+}
+
+/// `riltra_code_changes` and `riltra_change_checks` success payloads: a schema mismatch is
+/// only in the reasons, under `unavailable` (changes) or `unknown` (checks).
+pub fn from_change(payload: &Value) -> IndexState {
+    let index = &payload["index_freshness"];
+    let status = index["status"].as_str().unwrap_or("missing");
+    match classify(status, &index["reasons"]) {
+        IndexState::Unknown { status, reasons } => {
+            if reasons.iter().any(|r| r == "schema-outdated") {
+                IndexState::SchemaOlder
+            } else if reasons.iter().any(|r| r == "schema-ahead") {
+                IndexState::SchemaNewer
+            } else if status == "unavailable" {
+                IndexState::Unavailable { reasons }
+            } else {
+                IndexState::Unknown { status, reasons }
+            }
+        }
+        known => known,
+    }
 }
 
 /// A success payload of a code tool: search and query say `freshness` as a string, the
@@ -155,6 +180,26 @@ mod tests {
             from_code(&json!({"anchors": [{"status": "no-index"}]})),
             IndexState::NoIndex
         );
+    }
+
+    #[test]
+    fn change_payloads() {
+        let with = |status: &str, reasons: &[&str]| {
+            from_change(&json!({"index_freshness": {"status": status, "reasons": reasons}}))
+        };
+        assert_eq!(with("no-index", &[]), IndexState::NoIndex);
+        assert_eq!(
+            with("unavailable", &["schema-outdated"]),
+            IndexState::SchemaOlder
+        );
+        assert_eq!(with("unknown", &["schema-ahead"]), IndexState::SchemaNewer);
+        assert_eq!(
+            with("unavailable", &["graph-proof-incompatible"]),
+            IndexState::Unavailable {
+                reasons: vec!["graph-proof-incompatible".into()]
+            }
+        );
+        assert!(matches!(with("later", &[]), IndexState::Unknown { .. }));
     }
 
     #[test]

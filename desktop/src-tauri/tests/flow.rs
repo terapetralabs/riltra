@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use riltra_desktop::session::{self, Cmd, Config, FolderState, Mode, Panel, Pick, Target, View};
+use riltra_desktop::session::{
+    self, Cmd, Config, FolderState, Mode, Panel, Pick, Scope, Target, View,
+};
 use riltra_desktop::sidecar::Launch;
 use riltra_desktop::verdict::IndexState;
 use tokio::sync::mpsc;
@@ -43,6 +45,7 @@ fn real_git() -> PathBuf {
 
 struct Fixture {
     root: PathBuf,
+    max_line: std::cell::Cell<usize>,
 }
 
 impl Fixture {
@@ -51,7 +54,10 @@ impl Fixture {
     fn new(name: &str) -> Fixture {
         let root = std::env::temp_dir().join(format!("riltra-flow-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let fx = Fixture { root };
+        let fx = Fixture {
+            root,
+            max_line: riltra_desktop::sidecar::MAX_LINE.into(),
+        };
         for dir in ["home", "other", "empty", "temp", "shim"] {
             std::fs::create_dir_all(fx.path(dir)).unwrap();
         }
@@ -108,6 +114,9 @@ impl Fixture {
             format!("fn main() {{ {name}(); }}\nfn {name}() {{}}\n"),
         )
         .unwrap();
+        // Indexed with the repository, so `checks` can suggest it for `main.rs`.
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(dir.join("tests/main_test.rs"), "#[test]\nfn t() {}\n").unwrap();
         // Two definitions of one name in one file: a selector without a column is ambiguous.
         std::fs::write(
             dir.join("src/two.rs"),
@@ -170,6 +179,7 @@ impl Fixture {
             launch: Launch {
                 bin,
                 temp_root: self.path("temp"),
+                max_line: self.max_line.get(),
                 env: vec![("PATH".into(), path.into_string().unwrap())],
             },
             env_home: None,
@@ -251,6 +261,8 @@ impl App {
                 &view.callers,
                 &view.callees,
                 &view.impact,
+                &view.changes,
+                &view.checks,
             ] {
                 if let Panel::Done {
                     data: Some(data), ..
@@ -804,6 +816,244 @@ async fn cancel_folder_change_and_timeout_apply_while_the_sidecar_starts() {
         0,
         "temp folders left"
     );
+}
+
+fn git_in(dir: &Path, args: &[&str]) {
+    ok(Command::new(real_git()).arg("-C").arg(dir).args(args));
+}
+
+impl Fixture {
+    /// One unstaged edit, one staged file and a test file with a matching name.
+    fn dirty(&self, repo: &str) {
+        let dir = self.path(repo);
+        std::fs::write(
+            dir.join("src/main.rs"),
+            format!("fn main() {{ {repo}(); }}\nfn {repo}() {{ let _ = 1; }}\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/staged.rs"), "fn staged() {}\n").unwrap();
+        git_in(&dir, &["add", "src/staged.rs"]);
+    }
+
+    /// Private index copies that the core currently has under the app's temp folder.
+    fn index_copies(&self) -> usize {
+        std::fs::read_dir(self.path("temp"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(|sidecar| std::fs::read_dir(sidecar.path()).into_iter().flatten())
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("riltra-changes-")
+            })
+            .filter(|e| e.path().join("index").is_file())
+            .count()
+    }
+}
+
+fn changes(scope: Scope, base: Option<&str>) -> Cmd {
+    Cmd::Changes {
+        scope,
+        base: base.map(String::from),
+    }
+}
+
+fn both_done(v: &View) -> bool {
+    matches!(v.changes, Panel::Done { .. }) && matches!(v.checks, Panel::Done { .. })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_then_checks_by_scope_and_a_definition_opens() {
+    let fx = Fixture::new("changes");
+    fx.dirty("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    assert_eq!(
+        (&v.changes, &v.checks),
+        (&Panel::Idle, &Panel::Idle),
+        "changes is asked for on its own"
+    );
+
+    app.send(changes(Scope::All, None));
+    let v = app.until("both", both_done).await;
+    assert!(
+        app.seen
+            .iter()
+            .any(|v| matches!(v.changes, Panel::Done { .. })
+                && !matches!(v.checks, Panel::Done { .. })),
+        "changes is answered before checks"
+    );
+    let (list, all) = done(&v.changes);
+    assert_eq!(all["scope"], "all");
+    assert_eq!(all["total_files"], 2);
+    let (_, checks) = done(&v.checks);
+    assert!(checks["disclaimer"]
+        .as_str()
+        .unwrap()
+        .contains("ran no test"));
+    assert_eq!(checks["test_candidates"][0]["basis"], "path-convention");
+    assert!(matches!(index_of(&v.changes), IndexState::Stale { .. }));
+
+    // The first definition of the list, in the order of the payload.
+    let name = all["files"][0]["definitions"][0]["name"]
+        .as_str()
+        .map(String::from)
+        .or_else(|| {
+            all["files"][1]["definitions"][0]["name"]
+                .as_str()
+                .map(String::from)
+        })
+        .unwrap();
+    let v = app.opened(Pick::Changes, list, 0).await;
+    let (_, packet) = done(&v.detail);
+    assert_eq!(packet["anchors"][0]["status"], "resolved", "{name}");
+
+    for (scope, base, files) in [
+        (Scope::Unstaged, None, 1),
+        (Scope::Staged, None, 1),
+        (Scope::Compare, Some(" HEAD "), 2),
+    ] {
+        app.send(changes(scope, base));
+        app.until("reset", |v| v.changes == Panel::Queued).await;
+        let v = app.until("scope", both_done).await;
+        assert_eq!(done(&v.changes).1["total_files"], files, "{scope:?}");
+    }
+
+    // An unknown ref is the core's answer; a missing or option-like one is never sent.
+    app.send(changes(Scope::Compare, Some("no-such-ref")));
+    app.until("bad ref", |v| {
+        matches!(&v.changes, Panel::Failed { message, .. } if message.contains("no-such-ref"))
+            && matches!(v.checks, Panel::Failed { .. })
+    })
+    .await;
+    for cmd in [
+        changes(Scope::Compare, None),
+        changes(Scope::Compare, Some("  ")),
+        changes(Scope::Compare, Some("-x")),
+        changes(Scope::All, Some("HEAD")),
+    ] {
+        app.send(cmd);
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), app.views.recv())
+            .await
+            .is_err()
+    );
+
+    // Without an index, files still come from Git and the state says why callers are missing.
+    app.send(Cmd::Select("bare".into()));
+    app.loaded("bare").await;
+    fx.dirty("bare");
+    app.send(changes(Scope::All, None));
+    let v = app.until("bare", both_done).await;
+    assert_eq!(index_of(&v.changes), &IndexState::NoIndex);
+    assert_eq!(done(&v.changes).1["total_files"], 2);
+
+    // The same two requests with an older and a newer index schema (header bytes 60..64).
+    fx.dirty("two");
+    let db = fx.path("home/index/two.db");
+    for (version, expected) in [
+        (5u32, IndexState::SchemaOlder),
+        (7, IndexState::SchemaNewer),
+    ] {
+        let mut bytes = std::fs::read(&db).unwrap();
+        bytes[60..64].copy_from_slice(&version.to_be_bytes());
+        std::fs::write(&db, bytes).unwrap();
+        app.send(Cmd::Select("bare".into()));
+        app.loaded("bare").await;
+        app.send(Cmd::Select("two".into()));
+        app.loaded("two").await;
+        app.send(changes(Scope::All, None));
+        let v = app.until("schema", both_done).await;
+        assert_eq!(index_of(&v.changes), &expected);
+        assert_eq!(index_of(&v.checks), &expected);
+        assert_eq!(done(&v.changes).1["total_files"], 2);
+    }
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_during_changes_leaves_the_index_and_no_copy() {
+    let fx = Fixture::new("changes-cancel");
+    fx.dirty("one");
+    let index = fx.path("one/.git/index");
+    let before = (
+        std::fs::read(&index).unwrap(),
+        std::fs::metadata(&index).unwrap().modified().unwrap(),
+    );
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    std::fs::write(fx.path("shim/hold_env.txt"), "GIT_INDEX_FILE").unwrap();
+    fx.hold(20_000);
+    app.send(changes(Scope::All, None));
+    app.until("running", |v| v.changes == Panel::Loading).await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while fx.index_copies() == 0 {
+        assert!(Instant::now() < deadline, "no private index copy appeared");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let started = Instant::now();
+    app.send(Cmd::Cancel(Target::Checks));
+    app.send(Cmd::Cancel(Target::Changes));
+    app.until("cancelled", |v| v.changes == Panel::Cancelled)
+        .await;
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(fx.index_copies(), 0, "the copy of the index is removed");
+    assert_eq!(
+        (
+            std::fs::read(&index).unwrap(),
+            std::fs::metadata(&index).unwrap().modified().unwrap()
+        ),
+        before
+    );
+
+    // A changes request has six times the base limit, then times out like the others.
+    app.send(Cmd::Timeout(Duration::from_millis(500)));
+    let started = Instant::now();
+    app.send(Cmd::Reload);
+    app.send(Cmd::Cancel(Target::Status));
+    app.send(Cmd::Cancel(Target::Map));
+    app.send(Cmd::Cancel(Target::Checks));
+    app.until("timed out", |v| v.changes == Panel::TimedOut)
+        .await;
+    assert!(
+        started.elapsed() > Duration::from_millis(2_500),
+        "timed out before six times the base limit"
+    );
+    assert_eq!(fx.index_copies(), 0);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_oversize_answer_is_refused_and_the_next_request_works() {
+    let fx = Fixture::new("payload");
+    let many: String = (0..300).map(|i| format!("fn f{i}() {{}}\n")).collect();
+    std::fs::write(fx.path("one/src/many.rs"), many).unwrap();
+    fx.max_line.set(32 * 1024);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    app.send(changes(Scope::All, None));
+    app.send(Cmd::Cancel(Target::Checks));
+    app.until(
+        "refused",
+        |v| matches!(&v.changes, Panel::Failed { error, .. } if error == "payload_too_large"),
+    )
+    .await;
+    app.send(Cmd::Select("two".into()));
+    app.loaded("two").await;
+    app.stop().await;
 }
 
 /// The default folder the adapter shows is the one the core really uses.

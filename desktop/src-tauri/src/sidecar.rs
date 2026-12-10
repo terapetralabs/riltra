@@ -2,8 +2,13 @@
 //! One bundled `riltra mcp` process: fixed argv, no shell, a kill-on-close job object that
 //! is assigned before the process runs, and its own temp folder.
 
+use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::task::{ready, Context, Poll};
 use std::time::Duration;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
@@ -11,11 +16,12 @@ use rmcp::model::{CallToolRequest, CallToolRequestParams, ClientRequest};
 use rmcp::service::{PeerRequestOptions, RequestHandle, RunningService};
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::Value;
+use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::oneshot;
 
 /// The tools the built flows need. Everything else is refused here, whoever asks,
 /// `riltra_code_semantic` (which can start a provider) included.
-pub const ALLOWLIST: [&str; 9] = [
+pub const ALLOWLIST: [&str; 11] = [
     "riltra_repo_list",
     "riltra_repo_status",
     "riltra_project_map",
@@ -25,13 +31,47 @@ pub const ALLOWLIST: [&str; 9] = [
     "riltra_code_callers",
     "riltra_code_callees",
     "riltra_code_impact",
+    "riltra_code_changes",
+    "riltra_change_checks",
 ];
+
+/// The longest answer (one protocol line) the app reads into memory.
+pub const MAX_LINE: usize = 8 * 1024 * 1024;
+
+/// The sidecar's stdout, ending in an error once a line passes `max`.
+struct Capped<R> {
+    inner: R,
+    line: usize,
+    max: usize,
+    over: Arc<AtomicBool>,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for Capped<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        ready!(Pin::new(&mut self.inner).poll_read(cx, buf))?;
+        for &byte in &buf.filled()[before..] {
+            self.line = if byte == b'\n' { 0 } else { self.line + 1 };
+            if self.line > self.max {
+                self.over.store(true, Ordering::Relaxed);
+                return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+}
 
 #[derive(Clone)]
 pub struct Launch {
     pub bin: PathBuf,
     /// Folder of this app instance; every sidecar gets its own TMP/TEMP below it.
     pub temp_root: PathBuf,
+    /// `MAX_LINE` in the app.
+    pub max_line: usize,
     /// Extra environment for the sidecar. Empty in the app.
     pub env: Vec<(String, String)>,
 }
@@ -46,6 +86,7 @@ pub struct Sidecar {
     service: RunningService<RoleClient, ()>,
     pub version: String,
     temp: PathBuf,
+    over: Arc<AtomicBool>,
 }
 
 impl Sidecar {
@@ -58,7 +99,7 @@ impl Sidecar {
         abort: oneshot::Receiver<()>,
     ) -> Result<Sidecar, Startup> {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let temp = launch.temp_root.join(format!("sidecar-{n}"));
         std::fs::create_dir_all(&temp).map_err(|e| Startup::Failed(format!("temp: {e}")))?;
         // Leaving the `select!` drops an unfinished start, which kills its process.
@@ -107,6 +148,13 @@ impl Sidecar {
         let mut child = command.spawn().map_err(|e| format!("spawn: {e}"))?;
         let stdout = child.stdout().take().ok_or("no stdout")?;
         let stdin = child.stdin().take().ok_or("no stdin")?;
+        let over = Arc::new(AtomicBool::new(false));
+        let stdout = Capped {
+            inner: stdout,
+            line: 0,
+            max: launch.max_line,
+            over: over.clone(),
+        };
         let service = ().serve((stdout, stdin)).await.map_err(|e| format!("initialize: {e}"))?;
         let info = serde_json::to_value(service.peer_info()).map_err(|e| e.to_string())?;
         let version = info["serverInfo"]["version"].as_str().unwrap_or("?").into();
@@ -115,7 +163,13 @@ impl Sidecar {
             service,
             version,
             temp: temp.to_path_buf(),
+            over,
         })
+    }
+
+    /// An answer was longer than the limit; the connection is gone.
+    pub fn overflowed(&self) -> bool {
+        self.over.load(Ordering::Relaxed)
     }
 
     pub fn pid(&self) -> u32 {

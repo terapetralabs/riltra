@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rmcp::model::ServerResult;
 use rmcp::service::ServiceError;
@@ -32,6 +32,25 @@ pub enum Target {
     Callers,
     Callees,
     Impact,
+    Changes,
+    Checks,
+}
+
+/// Which change `changes` and `checks` describe.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    All,
+    Unstaged,
+    Staged,
+    Compare,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Changeset {
+    pub scope: Scope,
+    /// Set for `compare` only.
+    pub base: Option<String>,
 }
 
 /// Search by definition name, or by words (`riltra_code_query`).
@@ -56,6 +75,8 @@ pub enum Pick {
     Results,
     Candidates,
     Callees,
+    /// A definition of the `changes` list, counted across its files.
+    Changes,
 }
 
 /// Everything that hangs on the open definition.
@@ -89,6 +110,8 @@ pub enum Panel {
     Done {
         /// Changes with every answer; a click names the list it was made on.
         list: u64,
+        /// When the answer arrived, in milliseconds since 1970.
+        at: u64,
         index: IndexState,
         data: Option<Value>,
     },
@@ -124,6 +147,9 @@ pub struct View {
     pub callers: Panel,
     pub callees: Panel,
     pub impact: Panel,
+    pub changeset: Option<Changeset>,
+    pub changes: Panel,
+    pub checks: Panel,
 }
 
 #[derive(Clone)]
@@ -149,6 +175,11 @@ pub enum Cmd {
         from: Pick,
         list: u64,
         index: usize,
+    },
+    /// The definitions a git change touches, then the test candidates for it.
+    Changes {
+        scope: Scope,
+        base: Option<String>,
     },
     /// Ask for callers and callees, or for impact, of the open definition.
     Relations,
@@ -255,6 +286,8 @@ impl<E: Fn(View)> Session<E> {
             Target::Callers => Some(&mut self.view.callers),
             Target::Callees => Some(&mut self.view.callees),
             Target::Impact => Some(&mut self.view.impact),
+            Target::Changes => Some(&mut self.view.changes),
+            Target::Checks => Some(&mut self.view.checks),
         }
     }
 
@@ -279,6 +312,7 @@ impl<E: Fn(View)> Session<E> {
             Pick::Results => &self.view.search,
             Pick::Candidates => &self.view.detail,
             Pick::Callees => &self.view.callees,
+            Pick::Changes => &self.view.changes,
         };
         let Panel::Done {
             list: shown,
@@ -308,6 +342,18 @@ impl<E: Fn(View)> Session<E> {
             }
             // Only a name as written: the backend resolves it or lists candidates.
             Pick::Callees => json!({ "target": data["edges"].get(index)?["callee_name"] }),
+            // No column here either.
+            Pick::Changes => {
+                let (file, row) = data["files"]
+                    .as_array()?
+                    .iter()
+                    .flat_map(|f| {
+                        let rows = f["definitions"].as_array().into_iter().flatten();
+                        rows.map(move |d| (f, d))
+                    })
+                    .nth(index)?;
+                json!({ "target": row["name"], "in": file["path"], "kind": row["kind"] })
+            }
         };
         Some(selector)
     }
@@ -394,6 +440,9 @@ impl<E: Fn(View)> Session<E> {
         self.view.callers = Panel::Idle;
         self.view.callees = Panel::Idle;
         self.view.impact = Panel::Idle;
+        self.view.changeset = None;
+        self.view.changes = Panel::Idle;
+        self.view.checks = Panel::Idle;
         self.selector = None;
     }
 
@@ -452,6 +501,10 @@ impl<E: Fn(View)> Session<E> {
                         self.drop_panels(&OF_DEFINITION).await;
                         self.enqueue(Target::Detail);
                     }
+                    if self.view.changeset.is_some() {
+                        self.enqueue(Target::Changes);
+                        self.enqueue(Target::Checks);
+                    }
                     self.publish();
                 }
             }
@@ -466,6 +519,27 @@ impl<E: Fn(View)> Session<E> {
                     self.selector = None;
                     self.view.query = Some(Query { text, mode });
                     self.enqueue(Target::Search);
+                    self.publish();
+                }
+            }
+            Cmd::Changes { scope, base } => {
+                let base = base.map(|b| b.trim().to_string());
+                let valid = match (scope, &base) {
+                    (Scope::Compare, Some(b)) => {
+                        !b.is_empty()
+                            && !b.starts_with('-')
+                            && b.chars().count() <= 200
+                            && !b.chars().any(char::is_control)
+                    }
+                    (Scope::Compare, None) => false,
+                    (_, base) => base.is_none(),
+                };
+                if valid && self.view.repo.is_some() {
+                    self.drop_panels(&[Target::Changes, Target::Checks]).await;
+                    self.view.changeset = Some(Changeset { scope, base });
+                    // `changes` first: `checks` takes longer.
+                    self.enqueue(Target::Changes);
+                    self.enqueue(Target::Checks);
                     self.publish();
                 }
             }
@@ -552,6 +626,20 @@ impl<E: Fn(View)> Session<E> {
                 };
                 (tool, args)
             }
+            Target::Changes | Target::Checks => {
+                let mut args = json!({ "repo": repo });
+                if let Some(set) = &self.view.changeset {
+                    args["scope"] = json!(set.scope);
+                    if let Some(base) = &set.base {
+                        args["base"] = json!(base);
+                    }
+                }
+                let tool = match target {
+                    Target::Changes => "riltra_code_changes",
+                    _ => "riltra_change_checks",
+                };
+                (tool, args)
+            }
         };
         let sent = match &self.sidecar {
             Some(sidecar) => sidecar.send(tool, args).await,
@@ -562,7 +650,7 @@ impl<E: Fn(View)> Session<E> {
                 self.flight = Some(Flight {
                     target,
                     reply: handle.rx,
-                    deadline: Instant::now() + self.config.timeout,
+                    deadline: Instant::now() + self.limit(target),
                 });
                 match target {
                     Target::Folder => self.view.folder = FolderState::Checking,
@@ -575,6 +663,14 @@ impl<E: Fn(View)> Session<E> {
             }
         }
         self.publish();
+    }
+
+    /// `changes` and `checks` run Git over the whole change: 60 s where others get 10 s.
+    fn limit(&self, target: Target) -> Duration {
+        match target {
+            Target::Changes | Target::Checks => self.config.timeout * 6,
+            _ => self.config.timeout,
+        }
     }
 
     /// A start ended on its own. A failure belongs to the request that waits first.
@@ -605,8 +701,14 @@ impl<E: Fn(View)> Session<E> {
             Ok(reply) => reply,
             Err(e) => {
                 // A sidecar that died is replaced before the next request.
+                let too_long = self.sidecar.as_ref().is_some_and(Sidecar::overflowed);
                 self.stop().await;
-                self.fail(target, "sidecar_lost", &e);
+                if too_long {
+                    let message = "the answer is larger than this viewer reads";
+                    self.fail(target, "payload_too_large", message);
+                } else {
+                    self.fail(target, "sidecar_lost", &e);
+                }
                 return self.publish();
             }
         };
@@ -635,6 +737,7 @@ impl<E: Fn(View)> Session<E> {
                 | Target::Callers
                 | Target::Callees
                 | Target::Impact => Some(verdict::from_code(&payload)),
+                Target::Changes | Target::Checks => Some(verdict::from_change(&payload)),
             };
             match index {
                 Some(index) => self.accept(target, index, Some(payload)),
@@ -647,7 +750,16 @@ impl<E: Fn(View)> Session<E> {
     fn accept(&mut self, target: Target, index: IndexState, data: Option<Value>) {
         // The sequence number of the snapshot that first shows this answer.
         let list = self.view.seq + 1;
-        self.set(target, Panel::Done { list, index, data });
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let done = Panel::Done {
+            list,
+            at,
+            index,
+            data,
+        };
+        self.set(target, done);
     }
 
     fn accept_repos(&mut self, payload: &Value) {
@@ -707,6 +819,9 @@ pub async fn run(
         callers: Panel::Idle,
         callees: Panel::Idle,
         impact: Panel::Idle,
+        changeset: None,
+        changes: Panel::Idle,
+        checks: Panel::Idle,
     };
     let mut session = Session {
         config,

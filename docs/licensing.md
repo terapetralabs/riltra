@@ -891,8 +891,11 @@ package metadata.
 | svelte-check (npm, build) | 4.7.9 | MIT | https://github.com/sveltejs/language-tools |
 | typescript (npm, build) | 6.0.3 | Apache-2.0 | https://github.com/microsoft/TypeScript |
 
-**Open decision, not accepted yet:** Tauri brings five transitive crates under MPL-2.0
-(cssparser 0.38.0, cssparser-macros 0.7.1, selectors 0.41.0, dtoa-short 0.3.5,
-option-ext 0.2.0). MPL-2.0 is file-level copyleft, outside the "permissive only" rule.
-No desktop package is distributed until the owner decides. A full transitive inventory
-and the licence texts for the installer are also still missing.
+**Open decision for the desktop package:** Tauri brings five transitive crates under
+MPL-2.0 (cssparser 0.38.0, cssparser-macros 0.7.1, selectors 0.41.0, dtoa-short 0.3.5,
+option-ext 0.2.0). MPL-2.0 is file-level copyleft. `option-ext` is already recorded above
+for the optional semantic graph build, with the condition that an executable is offered
+only together with a notice saying where the MPL-covered source is available. Whether the
+desktop package accepts all five under the same condition is for the owner to decide; it
+is not distributed before that. A full transitive inventory and the licence texts for
+the installer are also still missing.

@@ -211,6 +211,9 @@ try {
     $clean = $LASTEXITCODE -eq 0
     $scan | ForEach-Object { Note "scan $_" }
     Check 'paths : installer, payload and installed files carry no local path' $clean ($scan | Select-Object -Last 1)
+    # The executable embeds the page compressed, so scan dist/ of the same build as well.
+    $page = @(python -B (Join-Path $PSScriptRoot 'scan_paths.py') @needles (Join-Path $PSScriptRoot '..\dist'))
+    Check 'paths : the page embedded in the executable carries no local path' ($LASTEXITCODE -eq 0) ($page | Select-Object -Last 1)
     $sdk = Join-Path $PSScriptRoot '..\third-party\webview2-sdk-LICENSE.txt'
     Check 'notices : the WebView2 licence is installed byte for byte' ((Sha (Join-Path $install 'licenses\webview2-sdk-LICENSE.txt')) -eq (Sha $sdk)) (Sha $sdk)
 

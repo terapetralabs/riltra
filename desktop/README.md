@@ -61,12 +61,13 @@ cargo build --release --manifest-path testkit/gitshim/Cargo.toml
 pwsh -File e2e/installed.ps1 -Installer <setup.exe> -Work <new folder> -Shim testkit/gitshim/target/release/git.exe
 ```
 
-It sends zoom keys to the app window, so leave the desktop alone while it runs.
+It sends a real mouse click and zoom keys to the app window, so leave the desktop alone
+while it runs.
 
 ## Known limits
 
-- Changes, Knowledge and Back/Forward are not built. Linked notes show only what the
-  definition packet says about them.
+- Changes, Knowledge and Back/Forward are not built. Of the design's linked notes only the
+  packet's knowledge status is shown, not the notes; result rows have no Copy anchor.
 - Core 0.4.2 does not name the calling definition: callers and impact paths show the file
   and the byte range of the call.
 - Process lifetime is designed for Windows only.

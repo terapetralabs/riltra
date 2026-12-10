@@ -14,7 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::mpsc;
 
-/// The request timeout of the design for repo list, status and map.
+/// The design's request timeout; only changes and checks (not built) get 60 s.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Running {

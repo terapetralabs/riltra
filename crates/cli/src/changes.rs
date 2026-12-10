@@ -764,12 +764,12 @@ fn filter_managed_paths(ctx: &Ctx, paths: &[String]) -> Result<BTreeSet<String>,
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A uniquely named directory under the system temp directory, removed when dropped.
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
     /// A new directory whose name earlier runs did not use: process id, time and a
     /// counter in the name, retried a few times before the run fails.
-    fn create() -> Result<TempDir, Failure> {
+    pub(crate) fn create() -> Result<TempDir, Failure> {
         let mut last = String::new();
         for _ in 0..3 {
             let nanos = SystemTime::now()
@@ -800,7 +800,7 @@ impl TempDir {
         ))
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }

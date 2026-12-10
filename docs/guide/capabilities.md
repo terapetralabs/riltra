@@ -407,12 +407,18 @@ Hardening. Every git call that reads repository content or state in `changes`,
 including the index freshness check, runs with the same overrides: repository
 filter drivers (clean, smudge, process) are emptied and marked not required, the
 external diff and fsmonitor hook are emptied, the pager and optional locks are
-off, and paths are literal. No repository filter, external diff or fsmonitor hook
-runs during `changes`. Three calls are not hardened, and they run no repository
-code: `git --version` (the version gate), the listing of filter driver names
-(`git config --name-only --get-regexp`), and the work-tree check (`git rev-parse
---show-toplevel`, repository discovery only). The read of `core.autocrlf` (`git
-config --get`) goes through the hardened runner. A filter-managed repository can
+off, and paths are literal. These calls also read a private copy of the index
+(`GIT_INDEX_FILE`, in the system temp directory, removed afterwards), because
+`git diff` refreshes the index it reads even with optional locks off: `changes`
+and `checks` do not write or lock the repository's index. Hooks are pointed at an
+empty directory, and `diff.autoRefreshIndex` is forced on so a file that was only
+touched is not listed. No repository filter, external diff, fsmonitor or other
+hook runs during `changes`. Four calls are not hardened, and they run no
+repository code: `git --version` (the version gate), the listing of filter driver
+names (`git config --name-only --get-regexp`), the index location (`git rev-parse
+--git-path index`), and the work-tree check (`git rev-parse --show-toplevel`,
+repository discovery only). The read of `core.autocrlf` (`git config --get`) goes
+through the hardened runner. A filter-managed repository can
 read as dirty or stale more often than `git status` would report it; that is the
 conservative side. Other commands keep the posture they had before.
 

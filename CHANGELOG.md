@@ -4,6 +4,12 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- `changes` and `checks` (CLI and MCP) no longer rewrite or lock the
+  repository's git index when the work tree is dirty, and no longer run its
+  `post-index-change` hook. They read a private copy of the index instead.
+
 ## [0.4.1] - 2026-12-09
 
 The date is the publication target.

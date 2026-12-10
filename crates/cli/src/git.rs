@@ -3,8 +3,9 @@
 //! Never executes repository code; `GIT_TERMINAL_PROMPT=0` blocks auth prompts
 //! and `--no-optional-locks` keeps status read-only.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use crate::changes::TempDir;
 use crate::json::escape;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -237,8 +238,13 @@ pub struct GitRun {
 /// required, the external diff and fsmonitor emptied, no pager, no optional locks,
 /// literal pathspecs. Built-in conversions (`core.autocrlf`, `text`/`eol`) are not
 /// drivers and keep working. Other commands keep the posture of `git_out`.
+///
+/// `git diff` refreshes the index it reads, whatever the optional-lock settings say, so
+/// every call reads a private copy: the user's index is never written or locked.
 pub struct DiffGit {
     overrides: Vec<(String, String)>,
+    /// Holds the index copy and an empty hooks directory for as long as the runner lives.
+    private: TempDir,
 }
 
 impl DiffGit {
@@ -275,9 +281,17 @@ impl DiffGit {
                 drivers.insert(name.to_string());
             }
         }
+        let private = TempDir::create().map_err(|failure| failure.message)?;
+        copy_index(root, &private.path().join("index"))?;
+        // Writing even the private copy would run the repository's `post-index-change` hook.
+        let hooks = private.path().join("hooks");
+        std::fs::create_dir(&hooks).map_err(|e| format!("cannot create a temp directory: {e}"))?;
         let mut overrides = vec![
             ("core.fsmonitor".to_string(), String::new()),
             ("diff.external".to_string(), String::new()),
+            ("core.hooksPath".to_string(), hooks.display().to_string()),
+            // A file that was only touched is not a change, whatever the repository says.
+            ("diff.autoRefreshIndex".to_string(), "true".to_string()),
         ];
         for driver in drivers {
             // An empty clean/smudge/process command means no filter; required=false
@@ -287,7 +301,7 @@ impl DiffGit {
             }
             overrides.push((format!("filter.{driver}.required"), "false".to_string()));
         }
-        Ok(DiffGit { overrides })
+        Ok(DiffGit { overrides, private })
     }
 
     /// Runs a hardened call in the repository at `root`.
@@ -366,6 +380,7 @@ impl DiffGit {
             .env("PAGER", "cat")
             // Paths reach git as literal names: a `[`, `*` or `?` in a file name is not a pattern.
             .env("GIT_LITERAL_PATHSPECS", "1")
+            .env("GIT_INDEX_FILE", self.private.path().join("index"))
             .env_remove("GIT_EXTERNAL_DIFF");
         let mut overrides = self.overrides.clone();
         overrides.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
@@ -386,6 +401,46 @@ impl DiffGit {
             Some(input) => run_with_input(cmd, input),
         }
     }
+}
+
+/// Copies the index git would use at `root` (`GIT_INDEX_FILE` and linked worktrees included)
+/// with its modification time: git compares content for an entry that is not older than the
+/// index file. A repository without an index file leaves the copy absent, which git reads
+/// as an empty index.
+fn copy_index(root: &Path, to: &Path) -> Result<(), String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["--no-optional-locks", "rev-parse", "--git-path", "index"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|e| format!("git unavailable: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git rev-parse failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let mut bytes = out.stdout;
+    while matches!(bytes.last(), Some(b'\n' | b'\r')) {
+        bytes.pop();
+    }
+    #[cfg(unix)]
+    let printed =
+        PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes));
+    #[cfg(not(unix))]
+    let printed = PathBuf::from(String::from_utf8_lossy(&bytes).into_owned());
+    let fail = |e: std::io::Error| format!("cannot copy the git index: {e}");
+    let mut from = match std::fs::File::open(root.join(printed)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(fail(e)),
+    };
+    // Content and time come from one open handle, so a concurrent `git add` cannot mix them.
+    let modified = from.metadata().and_then(|m| m.modified()).map_err(fail)?;
+    let mut copy = std::fs::File::create(to).map_err(fail)?;
+    std::io::copy(&mut from, &mut copy).map_err(fail)?;
+    copy.set_modified(modified).map_err(fail)
 }
 
 /// Runs `cmd` with `input` on its standard input. The input is written on a helper thread

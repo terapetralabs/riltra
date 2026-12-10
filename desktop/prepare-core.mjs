@@ -14,4 +14,10 @@ if (found !== SHA256) throw new Error(`not the released v0.4.2 core: sha256 ${fo
 const dir = join(dirname(fileURLToPath(import.meta.url)), "src-tauri", "binaries");
 mkdirSync(dir, { recursive: true });
 copyFileSync(source, join(dir, "riltra-core-x86_64-pc-windows-msvc.exe"));
-console.log(`core ${SHA256} ready`);
+// The core's own notices travel with it: they sit next to it in the release archive.
+const notices = join(dirname(dir), "notices", "core");
+mkdirSync(notices, { recursive: true });
+for (const name of ["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt", "sbom.cdx.json"]) {
+  copyFileSync(join(dirname(source), name), join(notices, name));
+}
+console.log(`core ${SHA256} and its notices ready`);

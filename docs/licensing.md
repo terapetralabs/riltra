@@ -891,11 +891,33 @@ package metadata.
 | svelte-check (npm, build) | 4.7.9 | MIT | https://github.com/sveltejs/language-tools |
 | typescript (npm, build) | 6.0.3 | Apache-2.0 | https://github.com/microsoft/TypeScript |
 
-**Open decision for the desktop package:** Tauri brings five transitive crates under
-MPL-2.0 (cssparser 0.38.0, cssparser-macros 0.7.1, selectors 0.41.0, dtoa-short 0.3.5,
-option-ext 0.2.0). MPL-2.0 is file-level copyleft. `option-ext` is already recorded above
-for the optional semantic graph build, with the condition that an executable is offered
-only together with a notice saying where the MPL-covered source is available. Whether the
-desktop package accepts all five under the same condition is for the owner to decide; it
-is not distributed before that. A full transitive inventory and the licence texts for
-the installer are also still missing.
+### MPL-2.0 exception (approved by the owner, 2026-12-10)
+
+The desktop build may use these exact versions under MPL-2.0, on the condition that a
+package that carries MPL-covered code also carries a notice saying where the source of
+that version is available. Any other version or crate needs a new decision.
+
+| Crate | Version | In the Windows package | Reached through |
+|---|---|---|---|
+| option-ext | 0.2.0 | yes, unmodified | tauri → dirs → dirs-sys |
+| cssparser | 0.38.0 | no, build only | tauri build macros |
+| cssparser-macros | 0.7.1 | no, build only | cssparser |
+| dtoa-short | 0.3.5 | no, build only | cssparser |
+| selectors | 0.41.0 | no, build only | tauri build macros |
+
+### Windows inventory and notices
+
+`desktop/inventory-windows.txt` lists every crate of the Windows x86_64 build and every
+npm package in the built page, marked `shipped` or `build-only`. "Shipped" is the normal,
+non-proc-macro dependency graph for the target; it can be wider than what the linker
+keeps. `desktop/notices.mjs` writes that file and the notices the installer carries
+(`licenses/` in the install folder): shipped crates and npm packages, the MPL source
+address, NSIS and its plugin, the Rust standard library, and the bundled core's own
+notices.
+
+Before an installer is shared, both must pass: `e2e/installed.ps1`, then
+`node notices.mjs --release` on the executable that test copied out of the installed
+package.
+
+**Still open:** the licence text of the Microsoft Edge WebView2 SDK, whose loader is
+linked into the executable, is not in the package yet. The release gate fails until it is.

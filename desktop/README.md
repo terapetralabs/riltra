@@ -27,12 +27,23 @@ npm ci
 node prepare-core.mjs <path to riltra.exe>
 npm run check
 npm run build
+node notices.mjs
+node --test notices.test.mjs
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo tauri build
 ```
 
-`npm run build` comes before the Rust commands: the build embeds `dist/`.
+`npm run build` and `node notices.mjs` come before the Rust commands: the build embeds
+`dist/` and the notice files. On a machine that never built an NSIS installer,
+`notices.mjs` reports the NSIS licences as open until the first build.
+
+Before an installer is shared (see `docs/licensing.md`), run the installed package test
+below, then the gate on the executable it copied out of the installed package:
+
+```
+node notices.mjs --release <Work folder>/installed-riltra-desktop.exe
+```
 
 Installed package test, as a normal user in PowerShell 7:
 

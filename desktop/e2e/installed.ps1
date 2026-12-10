@@ -200,6 +200,26 @@ try {
     Check 'installed core is the released v0.4.2 binary' ((Sha $core) -eq $CoreSha) (Sha $core)
     Get-ChildItem $install -File | ForEach-Object { Note "installed $($_.Name) sha256=$(Sha $_.FullName)" }
 
+    # The bundler patches the executable, so the release gate reads this installed copy.
+    Copy-Item (Join-Path $install 'riltra-desktop.exe') (Join-Path $Work 'installed-riltra-desktop.exe')
+
+    # --- licence notices in the installed package ---
+    $built = (Resolve-Path (Join-Path $PSScriptRoot '..\src-tauri\notices')).Path
+    $licenses = Join-Path $install 'licenses'
+    $wanted = @(Get-ChildItem $built -Recurse -File)
+    $wrong = @($wanted | ForEach-Object {
+        $copy = Join-Path $licenses $_.FullName.Substring($built.Length + 1)
+        if (-not (Test-Path $copy) -or (Sha $copy) -ne (Sha $_.FullName)) { $copy }
+    })
+    Check 'notices : every notice file is installed unchanged' ($wanted.Count -ge 8 -and $wrong.Count -eq 0) "$($wanted.Count) files; wrong: $($wrong -join ' ')"
+    $text = Get-Content (Join-Path $licenses 'THIRD_PARTY_NOTICES.txt') -Raw
+    $links = @([regex]::Matches($text, '(?m)^Source: (https://\S+)') | ForEach-Object { $_.Groups[1].Value })
+    Check 'notices : the installed file names the MPL source' ($links.Count -ge 1 -and $text -match 'Mozilla Public License 2\.0') ($links -join ' ')
+    foreach ($link in $links) {
+        $status = try { (Invoke-WebRequest $link -Method Head -TimeoutSec 30).StatusCode } catch { "$($_.Exception.Message)" }
+        Check 'notices : the source link answers' ($status -eq 200) "$link -> $status"
+    }
+
     function New-Repo($name, $riltraHome, [switch]$NoIndex) {
         $r = Join-Path $repos $name
         New-Item -ItemType Directory (Join-Path $r 'src\util') -Force | Out-Null

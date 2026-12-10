@@ -4,3 +4,4 @@
 /src-tauri/gen/
 /src-tauri/target/
 /testkit/gitshim/target/
+src-tauri/notices/

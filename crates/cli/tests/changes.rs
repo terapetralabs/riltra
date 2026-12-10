@@ -2800,6 +2800,42 @@ fn a_racily_clean_edit_is_still_reported() {
     }
 }
 
+/// Git expires shared index files when it writes a new one. A write of the private
+/// copy must not remove the file the repository's own index still points at.
+#[test]
+fn an_eagerly_expiring_split_index_still_works_afterwards() {
+    if !git_available() {
+        return;
+    }
+    for split_config in [None, Some("true")] {
+        let dir = mixed_repo();
+        if let Some(value) = split_config {
+            git(&dir, &["config", "core.splitIndex", value]);
+        }
+        git(&dir, &["config", "splitIndex.maxPercentChange", "0"]);
+        git(&dir, &["config", "splitIndex.sharedIndexExpire", "now"]);
+        git(&dir, &["update-index", "--split-index"]);
+        let home = setup(&dir);
+        for command in ["changes", "checks"] {
+            for scope in SCOPES {
+                touch(&dir, "touched.py");
+                let before = git_dir_state(&dir);
+                assert!(
+                    before.keys().any(|k| k.starts_with("sharedindex.")),
+                    "precondition: split index"
+                );
+                listed(&home, command, scope, &[]);
+                assert_eq!(
+                    git_dir_state(&dir),
+                    before,
+                    "{split_config:?} {command} {scope:?}: .git changed"
+                );
+                git(&dir, &["status", "--porcelain"]);
+            }
+        }
+    }
+}
+
 #[test]
 fn a_split_index_and_a_submodule_index_are_left_alone() {
     if !git_available() {

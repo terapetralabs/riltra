@@ -317,6 +317,13 @@ impl DiffGit {
             ("core.hooksPath".to_string(), hooks.display().to_string()),
             // A file that was only touched is not a change, whatever the repository says.
             ("diff.autoRefreshIndex".to_string(), "true".to_string()),
+            // A split index shares a file in the git directory with the original. Writing a
+            // new shared file there expires old ones, so the copy is written whole.
+            ("core.splitIndex".to_string(), "false".to_string()),
+            (
+                "splitIndex.sharedIndexExpire".to_string(),
+                "never".to_string(),
+            ),
         ]);
         Ok(DiffGit { overrides, private })
     }

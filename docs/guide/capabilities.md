@@ -412,8 +412,9 @@ off, and paths are literal. These calls also read a private copy of the index
 `git diff` refreshes the index it reads even with optional locks off: `changes`
 and `checks` do not write or lock the repository's index. Hooks are pointed at an
 empty directory, and `diff.autoRefreshIndex` is forced on so a file that was only
-touched is not listed. No repository filter, external diff, fsmonitor or other
-hook runs during `changes`. Four calls are not hardened, and they run no
+touched is not listed. The copy is written as a whole index (`core.splitIndex`
+off), so the shared file of a split index is never replaced or expired. No
+repository filter, external diff, fsmonitor or other hook runs during `changes`. Four calls are not hardened, and they run no
 repository code: `git --version` (the version gate), the listing of filter driver
 names (`git config --name-only --get-regexp`), the index location (`git rev-parse
 --git-path index`), and the work-tree check (`git rev-parse --show-toplevel`,

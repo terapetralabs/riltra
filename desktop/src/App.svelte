@@ -5,8 +5,10 @@
   import Changes from "./Changes.svelte";
   import Code from "./Code.svelte";
   import { shellArg } from "./command";
+  import Knowledge from "./Knowledge.svelte";
+  import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
-  import type { View } from "./types";
+  import type { NoteFilters, NoteQuery, View } from "./types";
   import { busy, focusLater, indexWords, stateWords as words } from "./words";
 
   // The window renders snapshots from the adapter and keeps no results of its own.
@@ -25,15 +27,31 @@
   listen<View>("view", (e) => show(e.payload)).then(async () => show(await invoke<View | null>("view")));
   listen<string>("problem", (e) => (problem = e.payload));
 
-  let screen = $state<"overview" | "changes" | "code">("overview");
+  let screen = $state<"overview" | "changes" | "code" | "knowledge">("overview");
   // Set when Code is entered with a definition already chosen, from Changes.
   let follow = $state(false);
   let text = $state("");
   let mode = $state<"name" | "words">("name");
+  // The Knowledge view has its own choice, so the others keep theirs.
+  let by = $state<NoteQuery["by"]>("text");
+  let filters = $state<NoteFilters>({ kind: null, archived: false, superseded: false, retracted: false });
+  const notes = $derived(screen === "knowledge");
+  // A path is compared byte for byte: it is not trimmed and may be long.
+  const asPath = $derived(notes && by === "path");
+
+  // A changed filter repeats the search the backend holds, not what is being typed.
+  function filter(change: Partial<NoteFilters>) {
+    Object.assign(filters, change);
+    if (view?.note_query) call("search_notes", { query: { ...view.note_query, ...filters } });
+  }
 
   function search(event: Event) {
     event.preventDefault();
-    if (!view?.repo || !text.trim()) return;
+    if (!view?.repo || (asPath ? text === "" : !text.trim())) return;
+    if (notes) {
+      call("search_notes", { query: { text, by, ...filters } });
+      return;
+    }
     follow = false;
     screen = "code";
     call("search", { text, mode });
@@ -70,7 +88,11 @@
     const code = screen === "changes" ? `Changes ${view.changes.state}. Test candidates ${view.checks.state}.` : screen !== "code" ? "" : view.detail.state !== "idle"
       ? `Definition ${view.detail.state === "done" ? (view.detail.data?.anchors?.[0]?.status ?? "") : view.detail.state}.`
       : view.search.state === "done" ? `${view.search.data?.total ?? 0} results.` : `Search ${view.search.state}.`;
-    return `Data folder ${view.folder.state}. ${view.repo ? `${view.repo}: ${status}.` : "No repository selected."} ${code}`;
+    const found = !notes || !view.note_query
+      ? ""
+      : view.notes.state === "done" ? (notesEmpty(view.notes.data, view.note_query) ?? `${view.notes.data.pagination.total} notes.`)
+      : view.notes.state === "failed" ? (noteError(view.notes.error) ?? "Notes failed.") : `Notes ${view.notes.state}.`;
+    return `Data folder ${view.folder.state}. ${view.repo ? `${view.repo}: ${status}.` : "No repository selected."} ${code}${found}`;
   });
 </script>
 
@@ -103,13 +125,30 @@
     <button id="nav-overview" aria-current={screen === "overview" ? "page" : undefined} onclick={() => (screen = "overview")}>Overview</button>
     <button id="nav-changes" aria-current={screen === "changes" ? "page" : undefined} onclick={() => (screen = "changes")}>Changes</button>
     <button id="nav-code" aria-current={screen === "code" ? "page" : undefined} onclick={() => { follow = false; screen = "code"; }}>Code</button>
+    <button id="nav-knowledge" aria-current={screen === "knowledge" ? "page" : undefined} onclick={() => (screen = "knowledge")}>Knowledge</button>
   </nav>
   <form role="search" onsubmit={search}>
-    <input id="query" aria-label="Search definitions (Ctrl+K)" placeholder="Search (Ctrl+K)" maxlength="200" disabled={!view?.repo} bind:value={text} />
-    <select id="query-mode" aria-label="Search by" disabled={!view?.repo} bind:value={mode}>
-      <option value="name">Name</option>
-      <option value="words">Words</option>
-    </select>
+    <input
+      id="query"
+      aria-label={notes ? "Search notes (Ctrl+K)" : "Search definitions (Ctrl+K)"}
+      aria-describedby={asPath ? "query-hint" : undefined}
+      placeholder="Search (Ctrl+K)"
+      maxlength={asPath ? 4096 : 200}
+      disabled={!view?.repo}
+      bind:value={text}
+    />
+    {#if notes}
+      <select id="query-mode" aria-label="Search by" disabled={!view?.repo} bind:value={by}>
+        <option value="text">Text</option>
+        <option value="path">Path</option>
+      </select>
+    {:else}
+      <select id="query-mode" aria-label="Search by" disabled={!view?.repo} bind:value={mode}>
+        <option value="name">Name</option>
+        <option value="words">Words</option>
+      </select>
+    {/if}
+    {#if asPath}<span id="query-hint" class="muted">Matched byte for byte</span>{/if}
   </form>
   <span id="index-status" class="grow">
     {#if view?.repo}
@@ -189,6 +228,8 @@
         {#key view.repo}<Code {view} {call} {copy} {follow} />{/key}
       {:else if screen === "changes"}
         {#key view.repo}<Changes {view} {call} {copy} open={openTouched} />{/key}
+      {:else if screen === "knowledge"}
+        {#key view.repo}<Knowledge {view} {call} {filters} {filter} />{/key}
       {:else if view.map.state === "done"}
         {#if view.map.data && (view.map.index.kind === "fresh" || view.map.index.kind === "stale" || view.map.index.kind === "unknown")}
           {#key view.repo}<Overview map={view.map.data} />{/key}

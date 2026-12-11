@@ -2,7 +2,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import Waiting from "./Waiting.svelte";
-  import { bindingOf, noteError, notesEmpty } from "./notes";
+  import { bindingOf, definitionPending, noteError, notesEmpty } from "./notes";
   import type { NoteFilters, View } from "./types";
   import { focusLater } from "./words";
 
@@ -244,8 +244,8 @@
             </p>
             <button id="back-definition" onclick={toDefinition}>Back to definition</button>
           {:else if view.note_binding != null}
-            <!-- A definition still on its way, or not there, says nothing about the binding. -->
-            {#if view.detail.state === "done"}
+            <!-- A definition still on its way says nothing about the binding yet. -->
+            {#if !definitionPending(view.detail)}
               <p class="muted">Binding not in the definition shown. Open the note from the definition again.</p>
             {/if}
           {:else}

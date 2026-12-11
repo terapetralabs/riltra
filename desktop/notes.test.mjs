@@ -2,7 +2,7 @@
 // node --test notes.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bindingOf, noteError, notesEmpty } from "./src/notes.ts";
+import { bindingOf, definitionPending, noteError, notesEmpty } from "./src/notes.ts";
 
 const query = (over) => ({
   text: "cache",
@@ -68,4 +68,10 @@ test("a definition that has no answer finds nothing", () => {
 
 test("a note not reached from code has no binding", () => {
   assert.equal(bindingOf(held, null), null);
+});
+
+test("definitionPending is true only while the definition is queued or loading", () => {
+  for (const state of ["queued", "loading"]) assert.equal(definitionPending({ state }), true);
+  for (const state of ["idle", "cancelled", "timed-out", "done"]) assert.equal(definitionPending({ state }), false);
+  assert.equal(definitionPending({ state: "failed", error: "x", message: "y" }), false);
 });

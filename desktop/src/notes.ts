@@ -9,6 +9,10 @@ export function bindingOf(detail: Panel, id: number | null): any | null {
   return bindings.find((binding) => binding.binding_id === id) ?? null;
 }
 
+/** True while the definition is on its way; only then a missing binding says nothing yet. */
+export const definitionPending = (detail: Panel): boolean =>
+  detail.state === "queued" || detail.state === "loading";
+
 /** What an empty answer means, or `null` if it lists notes. Generation 0 is a store never written. */
 export function notesEmpty(data: any, query: NoteQuery): string | null {
   if (data.result.hits.length) return null;

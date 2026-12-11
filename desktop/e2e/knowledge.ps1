@@ -126,7 +126,11 @@ function Test-Knowledge($label, [bool]$narrow) {
     No-SideScroll "$at hostile note"
     Shot "ui-$label-hostile"
 
+    # Changing repository forgets the search and the definition: the next Test-Flow must not
+    # find its answer already on screen.
+    Choose-Repo 'plain'
+    Choose-Repo 'code'
     $null = Tab-To "e.id === 'nav-code'"
     Key 'Enter'
-    Check "$at : ends on Code" (Has "document.getElementById('results-title')")
+    Check "$at : ends on an empty Code screen" (Has "document.getElementById('results-title') && !document.getElementById('search-state') && !document.getElementById('result-0') && !document.getElementById('detail-title')")
 }

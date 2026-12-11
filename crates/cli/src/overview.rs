@@ -382,10 +382,11 @@ fn build_index_action() -> NextAction {
 
 /// Shared with the area map: the action for an index older than this build.
 pub(crate) fn outdated_schema_action(repo: &str, v: u32) -> NextAction {
+    let quoted = crate::provider_setup::quote(crate::provider_setup::Shell::current(), repo);
     NextAction {
         kind: ActionKind::RefreshIndex,
         reason: format!(
-            "index schema v{v} is older than supported; migrate with `riltra index status --repo {repo}` after the user approves"
+            "index schema v{v} is older than supported; migrate with `riltra index status --repo {quoted}` after the user approves"
         ),
     }
 }
@@ -1504,5 +1505,14 @@ mod tests {
         assert_eq!(end, excerpt.len());
         assert!(text.is_char_boundary(end));
         assert_eq!(packet_source::MAX_SNIPPET_LINES, 40);
+    }
+
+    #[test]
+    fn outdated_schema_action_quotes_the_repo_name_in_its_command() {
+        let text = super::outdated_schema_action("x; y", 1).reason;
+        assert!(
+            text.contains("`riltra index status --repo 'x; y'`"),
+            "{text}"
+        );
     }
 }

@@ -236,6 +236,10 @@ function Snapshot($folders) {
 function Changed($before, $after) {
     @(@($before.Keys) + @($after.Keys) | Sort-Object -Unique | Where-Object { $before[$_] -ne $after[$_] })
 }
+# Knowledge stores whose write-ahead log holds data: a reader leaves it empty or absent.
+function Busy-Wal($folders) {
+    @(Get-ChildItem -LiteralPath $folders -Recurse -Force -File | Where-Object { $_.Name -like '*.db-wal' -and $_.Directory.Name -eq 'knowledge' -and $_.Length -gt 0 })
+}
 
 # What the app must leave alone outside its own data: the user's environment variables and
 # MCP client settings. Only hashes and names are kept; nothing of the content is printed.
@@ -257,6 +261,7 @@ function Outside-State {
 
 . (Join-Path $PSScriptRoot 'ui.ps1')
 . (Join-Path $PSScriptRoot 'changes.ps1')
+. (Join-Path $PSScriptRoot 'knowledge.ps1')
 
 try {
     # --- 0. fixtures ------------------------------------------------------------------
@@ -619,6 +624,16 @@ try {
         Check "read-only : $($group.Key) unchanged" ($population.Count -gt 0 -and $hit.Count -eq 0) "$($population.Count) files; changed: $($hit -join ' ')"
     }
     Check 'read-only : nothing else changed' ($real.Count -eq 0) ($real -join ' ')
+    Check 'read-only : the store the Knowledge view read is among those compared' ($before.Keys -contains (Join-Path $uiHome 'knowledge\code.db'))
+    # Control: a log with data is found; an empty one and one beside an index are not.
+    $wal = Join-Path $Work 'wal-control'
+    New-Item -ItemType Directory (Join-Path $wal 'knowledge'), (Join-Path $wal 'index') | Out-Null
+    Set-Content (Join-Path $wal 'knowledge\full.db-wal'), (Join-Path $wal 'index\other.db-wal') 'x'
+    $null = New-Item -ItemType File (Join-Path $wal 'knowledge\empty.db-wal')
+    $found = @(Busy-Wal $wal).Name -join ','
+    Check 'control : a knowledge write-ahead log with data is detected' ($found -eq 'full.db-wal') $found
+    $busy = @(Busy-Wal $homes)
+    Check 'read-only : knowledge write-ahead logs are empty or absent' ($busy.Count -eq 0) ($busy.FullName -join ' ')
     Check 'read-only : post-index-change hook never ran' (-not (Test-Path $hookLog))
     $now = Outside-State
     # Control, in memory only: one altered, one added and one removed entry are all reported.

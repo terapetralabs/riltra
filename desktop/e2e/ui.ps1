@@ -1,9 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Code flow, relations, impact and Overview in a running app: keyboard only, a 1024x720
 # window and 200% zoom. Dot-sourced by installed.ps1, whose helpers it uses (Check, Note,
-# Wait-Until, Page-Eval, Page-Send, Shot). New-UiRepo writes the repository it expects.
+# Wait-Until, Page-Eval, Page-Send, Shot). New-UiRepo writes the repositories it and
+# knowledge.ps1 expect.
+
+# Feed one JSON document to a `knowledge` command; a refusal stops the run.
+function Write-UiNote($core, [string]$json, [string[]]$arguments) {
+    $answer = $json | & $core knowledge @arguments --input -
+    if ($LASTEXITCODE -ne 0) { throw "knowledge $($arguments[0]) failed with exit $LASTEXITCODE : $answer" }
+}
 
 function New-UiRepo($git, $core, $path, $riltraHome) {
+    # Note text reaches the core as UTF-8, whatever the console is set to.
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
     New-Item -ItemType Directory (Join-Path $path 'src') -Force | Out-Null
     Set-Content (Join-Path $path 'src\lib.rs') @'
 pub fn load() -> u32 {
@@ -24,8 +33,31 @@ impl B { fn new() -> B { B } }
     & $core init --repo $path --name code | Out-Null
     & $core index --repo code | Out-Null
     # One note bound to `load`, so the definition has a linked note to list.
-    '{"id":"ui-note","kind":"decision","title":"Load <b>stays</b> bounded","body":"b","status":"active","author":"t","evidence":[]}' | & $core knowledge create --repo code --input - | Out-Null
-    '{"record_id":"ui-note","record_revision":1,"relation":"documents","author":"t","rationale":"r","provenance":"p"}' | & $core knowledge bind --repo code --path src/lib.rs --line 1 --col 8 --input - | Out-Null
+    Write-UiNote $core '{"id":"ui-note","kind":"decision","title":"Load <b>stays</b> bounded","body":"b","status":"active","author":"t","evidence":[]}' 'create', '--repo', 'code'
+    Write-UiNote $core '{"record_id":"ui-note","record_revision":1,"relation":"documents","author":"t","rationale":"r","provenance":"p"}' 'bind', '--repo', 'code', '--path', 'src/lib.rs', '--line', '1', '--col', '8'
+    # A second revision: the binding stays on the first one, only this one has evidence.
+    Write-UiNote $core '{"title":"Load <b>stays</b> bounded","body":"revised body","status":"active","author":"t","evidence":[{"path":"src/lib.rs"}]}' 'update', '--repo', 'code', '--id', 'ui-note', '--expected-revision', '1'
+    # A note related to that second revision.
+    Write-UiNote $core '{"id":"ui-limit","kind":"constraint","title":"Helper limit","body":"helper returns one","status":"active","author":"t","evidence":[]}' 'create', '--repo', 'code'
+    Write-UiNote $core '{"relation_id":"ui-link","src_id":"ui-limit","src_revision":1,"dst_id":"ui-note","dst_revision":2,"kind":"supports","author":"t","rationale":"the helper keeps it small"}' 'link', '--repo', 'code'
+    # Hostile text: markup, a script link, a right-to-left override, then one unbroken run
+    # up to the 64 KiB the core allows.
+    $body = "<script>alert(1)</script>`n[x](javascript:alert(1))`n$([char]0x202E)reversed`n"
+    $body += 'x' * (65536 - [Text.Encoding]::UTF8.GetByteCount($body))
+    $hostile = [ordered]@{ id = 'hostile'; kind = 'decision'; title = '<img src=x onerror=alert(1)>'; body = $body; status = 'active'; author = 't'; evidence = @() }
+    Write-UiNote $core ($hostile | ConvertTo-Json -Compress) 'create', '--repo', 'code'
+
+    # A second repository, indexed and never given a note.
+    $plain = Join-Path (Split-Path $path) 'plain'
+    New-Item -ItemType Directory (Join-Path $plain 'src') -Force | Out-Null
+    Set-Content (Join-Path $plain 'src\lib.rs') 'pub fn plain() {}'
+    & $git -C $plain init -q
+    & $git -C $plain config core.autocrlf false
+    & $git -C $plain add -A
+    & $git -C $plain -c user.name=t -c user.email=t@example.invalid commit -q -m base
+    & $core init --repo $plain --name plain | Out-Null
+    & $core index --repo plain | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "indexing the repository without notes failed with exit $LASTEXITCODE" }
     $env:RILTRA_HOME = $null
 }
 
@@ -221,11 +253,13 @@ function Test-Ui($app) {
     Note "wide: window 1400x900, display scale $scale, page $(Size-Text)"
     Test-Flow 'wide' $false
     Test-Overview 'wide' $false
+    Test-Knowledge 'wide' $false
 
     & $size 1024 720
     Note "1024x720: page $(Size-Text)"
     Test-Flow '1024x720' $true
     Test-Overview '1024x720' $true
+    Test-Knowledge '1024x720' $true
 
     $before = [double](Page-Eval 'devicePixelRatio')
     $width = [int](Page-Eval 'innerWidth')
@@ -236,6 +270,7 @@ function Test-Ui($app) {
     Check 'zoom 200% : reached with Ctrl and plus' ($sent -and [math]::Abs($zoomed / $before - 2) -lt 0.05) "page $(Size-Text), from width $width; app in front $focused, keys sent $sent"
     Test-Flow 'zoom200' $true
     Test-Overview 'zoom200' $true
+    Test-Knowledge 'zoom200' $true
     $null = Press-Zoom $app 0x30
     Check 'zoom : Ctrl+0 restores 100%' ([math]::Abs([double](Page-Eval 'devicePixelRatio') - $before) -lt 0.01) (Size-Text)
     Check 'ui : every Tab stop showed a focus outline' ($script:noOutline.Count -eq 0) (($script:noOutline | Sort-Object -Unique) -join ', ')

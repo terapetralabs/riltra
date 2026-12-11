@@ -2,8 +2,9 @@
 
 A read-only window over the bundled `riltra mcp`: data folder → repository → index status →
 Overview list, and Code: search a definition by name or words → choose among candidates when
-the backend says ambiguous → source and evidence → relationships and impact. Nothing here is
-released. See the open licence decision in `docs/licensing.md`.
+the backend says ambiguous → source and evidence → relationships and impact; and Knowledge:
+search notes by text or evidence path → read one, its evidence, relations and code binding.
+Nothing here is released. See the open licence decision in `docs/licensing.md`.
 
 ## Layout
 
@@ -20,6 +21,7 @@ released. See the open licence decision in `docs/licensing.md`.
 | `e2e/installed.ps1` §7–10 | default folder without `APPDATA`; cancel during a hung start (the installed sidecar is swapped for the slow shim and put back); the copied command run in PowerShell; Cancel, window close and forced kill while Git runs |
 | `e2e/changes.ps1` | graph proof, Changes by keyboard, cancel/close/kill with an index copy, oversize answer, sockets of the app |
 | `e2e/ui.ps1` | the Code flow and Overview by keyboard, at 1024×720 and 200% zoom |
+| `e2e/knowledge.ps1` | the Knowledge view by keyboard at the same sizes, and hostile note text |
 
 ## Build and test
 
@@ -32,7 +34,7 @@ node prepare-core.mjs <path to riltra.exe>
 npm run check
 npm run build
 node notices.mjs
-node --test notices.test.mjs command.test.mjs
+node --test notices.test.mjs command.test.mjs notes.test.mjs
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 python -B e2e/test_scan_paths.py
@@ -75,12 +77,13 @@ cover a connection to a numeric address, and says nothing about UDP.
 
 ## Known limits
 
-- Knowledge and Back/Forward are not built.
+- Back/Forward is not built.
+- Knowledge only reads. Core 0.4.3 cannot list the code bindings of a note: they show only
+  for a note opened from a definition.
 - An answer over 8 MiB is refused (`payload_too_large`): a change with many thousands of
   definitions cannot be shown.
 - The package test cannot cut the network; it samples the TCP endpoints of the app's
-  processes and does not see UDP or DNS. Linked notes are listed as the
-  definition packet sends them and cannot be opened, so `confirm_state` is not shown.
+  processes and does not see UDP or DNS.
 - Core 0.4.3 does not name the calling definition: callers and impact paths show the file
   and the byte range of the call.
 - Process lifetime is designed for Windows only.

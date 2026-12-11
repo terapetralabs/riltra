@@ -14,7 +14,7 @@ body:
     attributes:
       label: Riltra version
       description: Include the full output of `riltra --version`.
-      placeholder: riltra 0.4.2
+      placeholder: riltra 0.4.3
     validations:
       required: true
   - type: dropdown

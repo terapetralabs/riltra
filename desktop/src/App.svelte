@@ -28,7 +28,8 @@
   listen<string>("problem", (e) => (problem = e.payload));
 
   let screen = $state<"overview" | "changes" | "code" | "knowledge">("overview");
-  // Set when Code is entered with a definition already chosen, from Changes.
+  // Set when a view is entered with something already chosen: a definition from Changes or
+  // from a note, or a note from a definition.
   let follow = $state(false);
   let text = $state("");
   let mode = $state<"name" | "words">("name");
@@ -62,6 +63,18 @@
     screen = "code";
     focusLater("#detail-title");
   }
+  function openLinked(index: number) {
+    if (view?.detail.state !== "done") return;
+    follow = true;
+    call("open_note", { from: "linked", list: view.detail.list, index });
+    screen = "knowledge";
+    focusLater("#note-title");
+  }
+  function toDefinition() {
+    follow = true;
+    screen = "code";
+    focusLater("#detail-title");
+  }
   function shortcut(event: KeyboardEvent) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
@@ -88,7 +101,11 @@
     const code = screen === "changes" ? `Changes ${view.changes.state}. Test candidates ${view.checks.state}.` : screen !== "code" ? "" : view.detail.state !== "idle"
       ? `Definition ${view.detail.state === "done" ? (view.detail.data?.anchors?.[0]?.status ?? "") : view.detail.state}.`
       : view.search.state === "done" ? `${view.search.data?.total ?? 0} results.` : `Search ${view.search.state}.`;
-    const found = !notes || !view.note_query
+    const found = !notes
+      ? ""
+      : view.note.state !== "idle"
+      ? view.note.state === "done" ? "Note shown." : view.note.state === "failed" ? (noteError(view.note.error) ?? "Note failed.") : `Note ${view.note.state}.`
+      : !view.note_query
       ? ""
       : view.notes.state === "done" ? (notesEmpty(view.notes.data, view.note_query) ?? `${view.notes.data.pagination.total} notes.`)
       : view.notes.state === "failed" ? (noteError(view.notes.error) ?? "Notes failed.") : `Notes ${view.notes.state}.`;
@@ -115,7 +132,7 @@
       id="repo"
       disabled={!ready}
       value={view?.repo ?? ""}
-      onchange={(e) => call("select", { name: e.currentTarget.value })}
+      onchange={(e) => { follow = false; call("select", { name: e.currentTarget.value }); }}
     >
       <option value="" disabled>Choose…</option>
       {#each view?.repos ?? [] as r (r.name)}<option value={r.name}>{r.name}</option>{/each}
@@ -125,7 +142,7 @@
     <button id="nav-overview" aria-current={screen === "overview" ? "page" : undefined} onclick={() => (screen = "overview")}>Overview</button>
     <button id="nav-changes" aria-current={screen === "changes" ? "page" : undefined} onclick={() => (screen = "changes")}>Changes</button>
     <button id="nav-code" aria-current={screen === "code" ? "page" : undefined} onclick={() => { follow = false; screen = "code"; }}>Code</button>
-    <button id="nav-knowledge" aria-current={screen === "knowledge" ? "page" : undefined} onclick={() => (screen = "knowledge")}>Knowledge</button>
+    <button id="nav-knowledge" aria-current={screen === "knowledge" ? "page" : undefined} onclick={() => { follow = false; screen = "knowledge"; }}>Knowledge</button>
   </nav>
   <form role="search" onsubmit={search}>
     <input
@@ -225,11 +242,11 @@
     {:else}
       <p class="muted mono">{plain(repo?.root ?? "")}</p>
       {#if screen === "code"}
-        {#key view.repo}<Code {view} {call} {copy} {follow} />{/key}
+        {#key view.repo}<Code {view} {call} {copy} {follow} openNote={openLinked} />{/key}
       {:else if screen === "changes"}
         {#key view.repo}<Changes {view} {call} {copy} open={openTouched} />{/key}
       {:else if screen === "knowledge"}
-        {#key view.repo}<Knowledge {view} {call} {filters} {filter} />{/key}
+        {#key view.repo}<Knowledge {view} {call} {copy} {filters} {filter} {follow} {toDefinition} />{/key}
       {:else if view.map.state === "done"}
         {#if view.map.data && (view.map.index.kind === "fresh" || view.map.index.kind === "stale" || view.map.index.kind === "unknown")}
           {#key view.repo}<Overview map={view.map.data} />{/key}

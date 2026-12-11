@@ -9,7 +9,8 @@
 
   // Search results and the definition picked from them. Every list is a backend payload in
   // backend order; a click names a row of it and nothing else.
-  let { view, call, copy, follow = false }: {
+  let { view, call, copy, openNote, follow = false }: {
+    openNote: (index: number) => void;
     follow?: boolean;
     view: View;
     call: (command: string, args?: Record<string, unknown>) => void;
@@ -94,7 +95,7 @@
   {#if view.detail.state !== "idle"}
     <section class="detail" aria-labelledby="detail-title">
       <button id="back" class="back" onclick={back}>Back to results</button>
-      <Detail {view} {call} {copy} bind:tab />
+      <Detail {view} {call} {copy} {openNote} bind:tab />
     </section>
   {/if}
 </div>

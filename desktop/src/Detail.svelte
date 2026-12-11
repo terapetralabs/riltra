@@ -8,7 +8,9 @@
 
   // One `riltra_code_packet` answer: candidates to choose from, or a definition with the
   // source the backend checked against its index. All text is rendered as text.
-  let { view, call, copy, tab = $bindable() }: {
+  let { view, call, copy, openNote, tab = $bindable() }: {
+    /** A row of "Linked notes" is read in the Knowledge view. */
+    openNote: (index: number) => void;
     tab: "relations" | "impact" | "source";
     view: View;
     call: (command: string, args?: Record<string, unknown>) => void;
@@ -113,9 +115,9 @@
             {/if}
           </p>
           <ul>
-            {#each linked.bindings as note}
+            {#each linked.bindings as note, i}
               <li class="edge">
-                {note.record.title}<br />
+                <button id={`linked-${i}`} class="row" onclick={() => openNote(i)}><bdi>{note.record.title}</bdi></button>
                 <span class="muted">
                   {note.record.kind} · {note.record.status} · revision {note.record_revision} · {note.relation}
                   · binding {note.freshness} {note.freshness_reason ?? ""} · {note.verification}{#if note.retracted} · retracted{/if}

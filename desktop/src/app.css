@@ -48,6 +48,9 @@ dd { overflow-wrap: anywhere; }
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
 .tabs [aria-pressed="true"] { border-color: var(--accent); background: var(--selected); }
 .edge { border-bottom: 1px solid var(--line); padding: 4px 0; overflow-wrap: anywhere; }
+/* Authored text and paths keep their spaces and never widen the page. */
+.note-text, .path { white-space: pre-wrap; overflow-wrap: anywhere; }
+bdi { overflow-wrap: anywhere; }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; border: 0; margin: 0 0 8px; padding: 0; min-width: 0; }
 .hit { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; margin-bottom: 4px; }
 .hit .row { flex: 1 1 12em; width: auto; min-width: 0; margin: 0; }

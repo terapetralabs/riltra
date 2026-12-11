@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-// The words of the Knowledge view for answers that hold no notes.
-import type { NoteQuery } from "./types";
+// What the Knowledge view reads out of the answers it is given.
+import type { NoteQuery, Panel } from "./types";
+
+/** The binding `id` among the notes of the definition on screen, which may be another one by now. */
+export function bindingOf(detail: Panel, id: number | null): any | null {
+  if (id == null || detail.state !== "done") return null;
+  const bindings: any[] = detail.data?.anchors?.[0]?.context?.data?.knowledge?.bindings?.bindings ?? [];
+  return bindings.find((binding) => binding.binding_id === id) ?? null;
+}
 
 /** What an empty answer means, or `null` if it lists notes. Generation 0 is a store never written. */
 export function notesEmpty(data: any, query: NoteQuery): string | null {

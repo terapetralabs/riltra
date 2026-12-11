@@ -2,7 +2,7 @@
 // node --test notes.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { noteError, notesEmpty } from "./src/notes.ts";
+import { bindingOf, noteError, notesEmpty } from "./src/notes.ts";
 
 const query = (over) => ({
   text: "cache",
@@ -42,4 +42,30 @@ test("the two knowledge errors have their own words, any other keeps the panel p
   assert.equal(noteError("conflict"), "Notes changed since this list was loaded");
   assert.equal(noteError("store_error"), null);
   assert.equal(noteError("payload_too_large"), null);
+});
+
+const packet = (bindings) => ({
+  state: "done",
+  data: { anchors: [{ context: { data: { knowledge: { bindings: { bindings } } } } }] },
+});
+const held = packet([{ binding_id: 4, record_id: "d1" }, { binding_id: 7, record_id: "d2" }]);
+
+test("the binding a note was reached through is found in the definition shown", () => {
+  assert.deepEqual(bindingOf(held, 7), { binding_id: 7, record_id: "d2" });
+});
+
+test("another binding id, or a definition without notes, finds nothing", () => {
+  assert.equal(bindingOf(held, 9), null);
+  assert.equal(bindingOf({ state: "done", data: { anchors: [{ status: "ambiguous" }] } }, 7), null);
+  assert.equal(bindingOf({ state: "done", data: null }, 7), null);
+});
+
+test("a definition that has no answer finds nothing", () => {
+  assert.equal(bindingOf({ state: "idle" }, 7), null);
+  assert.equal(bindingOf({ state: "loading" }, 7), null);
+  assert.equal(bindingOf({ state: "failed", error: "timeout", message: "" }, 7), null);
+});
+
+test("a note not reached from code has no binding", () => {
+  assert.equal(bindingOf(held, null), null);
 });

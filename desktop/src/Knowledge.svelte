@@ -1,15 +1,21 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
+  import { untrack } from "svelte";
   import Waiting from "./Waiting.svelte";
-  import { noteError, notesEmpty } from "./notes";
+  import { bindingOf, noteError, notesEmpty } from "./notes";
   import type { NoteFilters, View } from "./types";
+  import { focusLater } from "./words";
 
-  // One page of the backend's note search, in backend order. Note text is shown as text.
-  let { view, call, filters, filter }: {
+  // One page of the backend's note search, in backend order, and the note opened from a row.
+  // Note text is shown as text.
+  let { view, call, copy, filters, filter, toDefinition, follow = false }: {
     view: View;
     call: (command: string, args?: Record<string, unknown>) => void;
+    copy: (text: string) => void;
     filters: NoteFilters;
     filter: (change: Partial<NoteFilters>) => void;
+    toDefinition: () => void;
+    follow?: boolean;
   } = $props();
 
   const data = $derived(view.notes.state === "done" ? view.notes.data : null);
@@ -17,11 +23,49 @@
   const empty = $derived(data && view.note_query ? notesEmpty(data, view.note_query) : null);
   const own = $derived(view.notes.state === "failed" ? noteError(view.notes.error) : null);
   const again = () => call("again", { target: "notes" });
+
+  const note = $derived(view.note.state === "done" ? view.note.data.result : null);
+  const noteOwn = $derived(view.note.state === "failed" ? noteError(view.note.error) : null);
+  const binding = $derived(bindingOf(view.detail, view.note_binding));
+  // A relation names the note on its other end.
+  const sides = [
+    { target: "outbound", label: "Outbound", end: "dst" },
+    { target: "inbound", label: "Inbound", end: "src" },
+  ] as const;
+  const day = (seconds: number) => {
+    const date = new Date(seconds * 1000);
+    return Number.isNaN(date.getTime()) ? String(seconds) : date.toISOString().slice(0, 10);
+  };
+  const place = (e: any) => (e.byte_start == null ? e.path : `${e.path} bytes ${e.byte_start}–${e.byte_end}`);
+  const at = (a: { path: string; line: number; col: number }) => `${a.path}:${a.line}:${a.col}`;
+
+  // Below 1200 px the note replaces the results; "Back to results" brings them back.
+  let away = $state(untrack(() => follow));
+  let chosen = $state<{ list: number; index: number } | null>(null);
+  const picked = (i: number) => view.notes.state === "done" && chosen?.list === view.notes.list && chosen.index === i;
+
+  function open(from: "hits" | "outbound" | "inbound" | "superseded" | "current", list: number, index: number) {
+    away = true;
+    call("open_note", { from, list, index });
+    focusLater("#note-title");
+  }
+  function pick(index: number) {
+    if (view.notes.state !== "done") return;
+    chosen = { list: view.notes.list, index };
+    open("hits", view.notes.list, index);
+  }
+  function back() {
+    away = false;
+    // The note may not come from the list shown.
+    const row = view.notes.state === "done" && chosen?.list === view.notes.list ? chosen.index : null;
+    focusLater(row == null ? "#notes-title" : `#note-hit-${row}`);
+  }
 </script>
 
-<div class="code">
+<!-- Without a note there is nothing to give way to. -->
+<div class="code" class:away={away && view.note.state !== "idle"}>
   <section class="results" aria-labelledby="notes-title">
-    <h2 id="notes-title">Notes</h2>
+    <h2 id="notes-title" tabindex="-1">Notes</h2>
     <fieldset class="filters">
       <legend class="visually-hidden">Filters</legend>
       <label>
@@ -67,9 +111,11 @@
       {/if}
       <ul>
         {#each hits as hit, i}
-          <li id={`note-hit-${i}`} class="edge">
-            <bdi>{hit.title}</bdi>
-            <div class="muted">{hit.kind} · {hit.status} · revision {hit.revision}</div>
+          <li class="hit">
+            <button id={`note-hit-${i}`} class="row"aria-pressed={view.note.state !== "idle" && picked(i)} onclick={() => pick(i)}>
+              <span><bdi>{hit.title}</bdi></span>
+              <span class="muted">{hit.kind} · {hit.status} · revision {hit.revision}</span>
+            </button>
           </li>
         {/each}
       </ul>
@@ -78,4 +124,126 @@
       {/if}
     {/if}
   </section>
+
+  {#if view.note.state !== "idle"}
+    <section id="note-view" class="detail" aria-labelledby="note-title">
+      <button id="back-notes" class="back" onclick={back}>Back to results</button>
+      <!-- Kept in every state, so focus has a place while the note is on its way. -->
+      <h2 id="note-title" tabindex="-1">{#if note}<bdi>{note.title}</bdi>{:else}Note{/if}</h2>
+
+      {#if noteOwn}
+        <p id="note-state" class="warn">{noteOwn}</p>
+        <button onclick={() => call("again", { target: "note" })}>Retry</button>
+      {:else if view.note.state !== "done"}
+        <Waiting panel={view.note} name="note" label="Note" {call} retry={() => call("again", { target: "note" })} />
+      {:else if note}
+        <dl id="note-meta">
+          <dt>id</dt><dd class="mono">{note.id}</dd>
+          <dt>revision</dt><dd>{note.revision}</dd>
+          <dt>kind</dt><dd>{note.kind}</dd>
+          <dt>status</dt><dd>{note.status}</dd>
+          <dt>confirm_state</dt><dd>{note.confirm_state ?? "not reported"}</dd>
+          <dt>verification</dt><dd>{note.verification}</dd>
+          <dt>support</dt><dd>{note.support}</dd>
+          <dt>author</dt><dd><bdi>{note.author}</bdi></dd>
+          <dt>date</dt><dd>{day(note.created_unix)}</dd>
+          {#if note.retracted_reason != null}<dt>retracted_reason</dt><dd><bdi>{note.retracted_reason}</bdi></dd>{/if}
+          {#if note.retracted_author != null}<dt>retracted_author</dt><dd><bdi>{note.retracted_author}</bdi></dd>{/if}
+        </dl>
+        <p>
+          <button id="open-current" onclick={() => view.note.state === "done" && open("current", view.note.list, 0)}>Open current revision</button>
+          {#if note.superseded_by}
+            superseded by <span class="mono">{note.superseded_by.id}</span> revision {note.superseded_by.revision}
+            <button id="open-superseded" onclick={() => view.note.state === "done" && open("superseded", view.note.list, 0)}>Open</button>
+          {/if}
+        </p>
+
+        <div id="note-body" class="note-text" dir="auto">{note.body}</div>
+
+        {#if note.measurement}
+          <h3>Measurement</h3>
+          <dl>
+            <dt>method</dt><dd class="note-text">{note.measurement.method}</dd>
+            <dt>environment</dt><dd class="note-text">{note.measurement.environment}</dd>
+            <dt>sample_count</dt><dd>{note.measurement.sample_count}</dd>
+          </dl>
+          <!-- Metric names are authored: a list wraps them where a term column would not. -->
+          <ul>
+            {#each note.measurement.metrics as metric}
+              <li class="edge"><bdi>{metric.name}</bdi>: {metric.value} <bdi>{metric.unit}</bdi></li>
+            {/each}
+          </ul>
+        {/if}
+
+        <div id="note-evidence">
+          <h3>Evidence</h3>
+          <ul>
+            {#each note.evidence as e}
+              <li class="edge">
+                <bdi class="mono path">{e.path}</bdi>
+                <div class="muted">
+                  {e.byte_start == null ? "whole file" : `bytes ${e.byte_start}–${e.byte_end}`}
+                  · {e.freshness.status} {e.freshness.reason ?? ""}
+                </div>
+                <button aria-label={`Copy path ${place(e)}`} onclick={() => copy(place(e))}>Copy path</button>
+              </li>
+            {:else}
+              <li class="muted">No evidence on this revision.</li>
+            {/each}
+          </ul>
+        </div>
+
+        <div id="note-relations">
+          <h3>Relations</h3>
+          {#each sides as { target, label, end }}
+            {@const panel = view[target]}
+            <h4>{label}</h4>
+            {#if panel.state !== "done"}
+              <Waiting {panel} name={target} {label} {call} retry={() => call("again", { target })} />
+            {:else}
+              {@const rows = panel.data.result.relations}
+              {#if panel.data.pagination.truncated}
+                <p class="muted">showing {rows.length} of {panel.data.pagination.total}</p>
+              {/if}
+              <ul>
+                {#each rows as relation, i}
+                  <li class="edge">
+                    {relation.kind} · <span class="mono">{relation[`${end}_id`]}</span> revision {relation[`${end}_revision`]}
+                    {#if relation.confirm_state}· {relation.confirm_state}{/if}
+                    {#if relation.retracted}· retracted{/if}
+                    <div class="note-text muted" dir="auto">{relation.rationale}</div>
+                    <button
+                      aria-label={`Open ${relation[`${end}_id`]} revision ${relation[`${end}_revision`]}`}
+                      onclick={() => open(target, panel.list, i)}
+                    >Open</button>
+                  </li>
+                {:else}
+                  <li class="muted">No relations returned.</li>
+                {/each}
+              </ul>
+            {/if}
+          {/each}
+        </div>
+
+        <div id="note-binding">
+          <h3>Code binding</h3>
+          {#if binding}
+            <p>
+              <bdi class="mono path">{at(binding.anchor)}</bdi>
+              <button onclick={() => copy(at(binding.anchor))}>Copy anchor</button>
+            </p>
+            <p class="muted">
+              {binding.relation} · binding {binding.freshness} {binding.freshness_reason ?? ""}
+              · {binding.verification}{#if binding.retracted} · retracted{/if}
+            </p>
+            <button id="back-definition" onclick={toDefinition}>Back to definition</button>
+          {:else if view.note_binding != null}
+            <p class="muted">Binding not in the definition shown. Open the note from the definition again.</p>
+          {:else}
+            <p class="muted">Code bindings of a note are not available from this core.</p>
+          {/if}
+        </div>
+      {/if}
+    </section>
+  {/if}
 </div>

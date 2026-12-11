@@ -53,14 +53,19 @@ fn words(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| s.to_string()).collect()
 }
 
-/// A committed git repository registered as `r` in a fresh home.
+/// A committed git repository registered as `name` in a fresh home.
 struct Fixture {
     scratch: Scratch,
     root: PathBuf,
     home: PathBuf,
+    name: &'static str,
 }
 
 fn fixture(tag: &str, files: &[(&str, &str)]) -> Option<Fixture> {
+    fixture_named(tag, files, "r")
+}
+
+fn fixture_named(tag: &str, files: &[(&str, &str)], name: &'static str) -> Option<Fixture> {
     if !git_available() {
         return None;
     }
@@ -84,7 +89,7 @@ fn fixture(tag: &str, files: &[(&str, &str)]) -> Option<Fixture> {
     let root_text = root.display().to_string();
     let init = cli(
         &home,
-        &words(&["init", "--repo", &root_text, "--name", "r"]),
+        &words(&["init", "--repo", &root_text, "--name", name]),
     );
     assert!(
         init.status.success(),
@@ -95,6 +100,7 @@ fn fixture(tag: &str, files: &[(&str, &str)]) -> Option<Fixture> {
         scratch,
         root,
         home,
+        name,
     })
 }
 
@@ -163,7 +169,7 @@ impl Fixture {
     }
 
     fn scan(&self, paths: &[&str]) -> Output {
-        let mut args = words(&["docs", "scan", "--repo", "r"]);
+        let mut args = words(&["docs", "scan", "--repo", self.name]);
         for p in paths {
             args.push("--path".to_string());
             args.push(p.to_string());
@@ -187,7 +193,7 @@ impl Fixture {
             "{{\"id\":\"{id}\",\"kind\":\"decision\",\"title\":\"Storage\",\"body\":\"stored\",\"status\":\"active\",\"author\":\"a\",\"evidence\":[{{\"path\":\"{path}\",\"byte_start\":{byte_start},\"byte_end\":{byte_end}}}]}}"
         );
         let mut child = Command::new(env!("CARGO_BIN_EXE_riltra"))
-            .args(["knowledge", "create", "--repo", "r", "--input", "-"])
+            .args(["knowledge", "create", "--repo", self.name, "--input", "-"])
             .env("RILTRA_HOME", &self.home)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -461,6 +467,33 @@ fn scan_lists_stale_record_and_no_recorded_section() {
     assert_eq!(stale.len(), 1, "{report}");
     assert_eq!(stale[0]["id"], "s1");
     assert_eq!(stale[0]["evidence"][0]["freshness"], "stale");
+}
+
+#[test]
+fn scan_next_action_commands_quote_the_repo_name() {
+    let Some(f) = fixture_named("quoted-name", &[("docs/adr/0001.md", DOC)], "x; y") else {
+        return;
+    };
+    f.create_record("s1", "docs/adr/0001.md", 0, DOC.find("## Notes").unwrap());
+    f.write(
+        "docs/adr/0001.md",
+        &DOC.replacen("# Storage\n", "# Storage\nAn added line.\n", 1),
+    );
+    let report = f.scan_json(&[]);
+    let commands: Vec<&str> = report["next_actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["command"].as_str())
+        .collect();
+    assert_eq!(
+        commands,
+        vec![
+            "riltra index --repo 'x; y'",
+            "riltra docs ingest --repo 'x; y' --input -"
+        ],
+        "{report}"
+    );
 }
 
 #[test]

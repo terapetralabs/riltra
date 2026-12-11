@@ -49,6 +49,12 @@
   function search(event: Event) {
     event.preventDefault();
     if (!view?.repo || (asPath ? text === "" : !text.trim())) return;
+    // The adapter drops a longer query without a word, and the box keeps its text across
+    // views with other limits. So say it here and stay.
+    if (asPath ? new TextEncoder().encode(text).length > 4096 : [...text.trim()].length > 200) {
+      problem = asPath ? "Path is longer than 4096 bytes." : "Search text is longer than 200 characters.";
+      return;
+    }
     if (notes) {
       call("search_notes", { query: { text, by, ...filters } });
       return;

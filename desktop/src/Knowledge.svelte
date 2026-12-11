@@ -103,7 +103,7 @@
       <Waiting panel={view.notes} name="notes" label="Notes" {call} retry={again} />
     {:else if data}
       <p id="notes-state" class="muted">
-        {data.pagination.total} for “<bdi>{view.note_query.text}</bdi>” ({view.note_query.by})
+        {data.pagination.total} for “<bdi class="path">{view.note_query.text}</bdi>” ({view.note_query.by})
         {#if empty}· {empty}{/if}
       </p>
       {#if !empty}

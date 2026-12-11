@@ -1091,8 +1091,9 @@ fn repo_status_doc(input: &RepoStatusInput) -> CallToolResult {
 /// One migration pointer for outdated schemas: actionable CLI instruction,
 /// identical for both index-reading tools.
 fn outdated_message(repo: &str, version: u32) -> String {
+    let quoted = crate::provider_setup::quote(crate::provider_setup::Shell::current(), repo);
     format!(
-        "index schema v{version} is outdated; run `riltra index status --repo {repo}` with the CLI to migrate, then retry"
+        "index schema v{version} is outdated; run `riltra index status --repo {quoted}` with the CLI to migrate, then retry"
     )
 }
 
@@ -3621,6 +3622,15 @@ mod tests {
         assert_eq!(
             error.content[0].as_text().unwrap().text,
             r#"{"kind":"invalid_input","message":"bad input"}"#
+        );
+    }
+
+    #[test]
+    fn outdated_message_quotes_the_repo_name_in_its_command() {
+        let text = super::outdated_message("x; y", 1);
+        assert!(
+            text.contains("`riltra index status --repo 'x; y'`"),
+            "{text}"
         );
     }
 }

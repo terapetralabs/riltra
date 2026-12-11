@@ -14,8 +14,8 @@ use serde::Serialize;
 use crate::index::{self, AnchorKind, EdgeAnchor, GraphQueryError};
 use crate::knowledge::{self, EvidenceFreshness};
 use crate::{
-    edges, git, knowledge_binding, knowledge_store, paths, registry, response, scan, semantic,
-    store,
+    edges, git, knowledge_binding, knowledge_store, paths, provider_setup, registry, response,
+    scan, semantic, store,
 };
 
 /// One section of a Markdown document: a heading and the bytes up to the
@@ -1632,17 +1632,18 @@ fn assemble(
     let proposals: Vec<Proposal> = pending.into_iter().map(|p| p.proposal).collect();
 
     let mut next_actions = Vec::new();
+    let quoted = provider_setup::quote(provider_setup::Shell::current(), repo);
     if index.snapshot.is_none() || acc.source_changed {
         next_actions.push(NextAction {
             reason: "no usable index, or a linked source changed: reindex",
-            command: Some(format!("riltra index --repo {repo}")),
+            command: Some(format!("riltra index --repo {quoted}")),
         });
     }
     if acc.stale {
         next_actions.push(NextAction {
             reason:
                 "a stored record cites bytes that changed: re-ingest it with its expected revision",
-            command: Some(format!("riltra docs ingest --repo {repo} --input -")),
+            command: Some(format!("riltra docs ingest --repo {quoted} --input -")),
         });
     }
     next_actions.push(NextAction {

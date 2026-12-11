@@ -54,6 +54,12 @@
     chosen = { list: view.notes.list, index };
     open("hits", view.notes.list, index);
   }
+  function more() {
+    if (view.notes.state !== "done") return;
+    call("more_notes", { list: view.notes.list });
+    // The button goes while the page loads; the heading stays.
+    focusLater("#notes-title");
+  }
   function back() {
     away = false;
     // The note may not come from the list shown.
@@ -120,7 +126,7 @@
         {/each}
       </ul>
       {#if data.pagination.next_offset != null}
-        <button id="next-page" onclick={() => view.notes.state === "done" && call("more_notes", { list: view.notes.list })}>Next page</button>
+        <button id="next-page" onclick={more}>Next page</button>
       {/if}
     {/if}
   </section>
@@ -238,7 +244,10 @@
             </p>
             <button id="back-definition" onclick={toDefinition}>Back to definition</button>
           {:else if view.note_binding != null}
-            <p class="muted">Binding not in the definition shown. Open the note from the definition again.</p>
+            <!-- A definition still on its way, or not there, says nothing about the binding. -->
+            {#if view.detail.state === "done"}
+              <p class="muted">Binding not in the definition shown. Open the note from the definition again.</p>
+            {/if}
           {:else}
             <p class="muted">Code bindings of a note are not available from this core.</p>
           {/if}

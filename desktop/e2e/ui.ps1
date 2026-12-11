@@ -10,6 +10,9 @@ function Write-UiNote($core, [string]$json, [string[]]$arguments) {
     if ($LASTEXITCODE -ne 0) { throw "knowledge $($arguments[0]) failed with exit $LASTEXITCODE : $answer" }
 }
 
+# The hostile note's title: markup, then one unbroken run up to the 512 bytes the core allows.
+function Get-HostileTitle { '<img src=x onerror=alert(1)>'.PadRight(512, 'y') }
+
 function New-UiRepo($git, $core, $path, $riltraHome) {
     # Note text reaches the core as UTF-8, whatever the console is set to.
     $OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -40,11 +43,11 @@ impl B { fn new() -> B { B } }
     # A note related to that second revision.
     Write-UiNote $core '{"id":"ui-limit","kind":"constraint","title":"Helper limit","body":"helper returns one","status":"active","author":"t","evidence":[]}' 'create', '--repo', 'code'
     Write-UiNote $core '{"relation_id":"ui-link","src_id":"ui-limit","src_revision":1,"dst_id":"ui-note","dst_revision":2,"kind":"supports","author":"t","rationale":"the helper keeps it small"}' 'link', '--repo', 'code'
-    # Hostile text: markup, a script link, a right-to-left override, then one unbroken run
-    # up to the 64 KiB the core allows.
-    $body = "<script>alert(1)</script>`n[x](javascript:alert(1))`n$([char]0x202E)reversed`n"
+    # Hostile text: markup, a script link, a right-to-left override, a control character,
+    # then one unbroken run up to the 64 KiB the core allows.
+    $body = "<script>alert(1)</script>`n[x](javascript:alert(1))`n$([char]0x202E)reversed`n$([char]7)`n"
     $body += 'x' * (65536 - [Text.Encoding]::UTF8.GetByteCount($body))
-    $hostile = [ordered]@{ id = 'hostile'; kind = 'decision'; title = '<img src=x onerror=alert(1)>'; body = $body; status = 'active'; author = 't'; evidence = @() }
+    $hostile = [ordered]@{ id = 'hostile'; kind = 'decision'; title = Get-HostileTitle; body = $body; status = 'active'; author = 't'; evidence = @() }
     Write-UiNote $core ($hostile | ConvertTo-Json -Compress) 'create', '--repo', 'code'
 
     # A second repository, indexed and never given a note.

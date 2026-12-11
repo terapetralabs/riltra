@@ -117,12 +117,12 @@ function Test-Knowledge($label, [bool]$narrow) {
     $null = Tab-To "e.id === 'note-hit-0'"
     Key 'Enter'
     # Control for the element check below: the markup title is on screen, as text.
-    $title = '<img src=x onerror=alert(1)>'
+    $title = Get-HostileTitle
     Check "$at : the hostile title is visible as text" ((Shows-Note 'hostile' 1) -and (Has "(() => { const t = document.getElementById('note-title'); return t.getClientRects().length > 0 && t.innerText === '$title' })()")) (Text 'note-title')
     $made = '#note-view img, #note-view script, #note-view a, .results img, .results script, .results a'
     Check "$at : control, a link inside the note is found and one outside is not" (Page-Eval "(() => { const found = () => !!document.querySelector('$made'); const a = document.createElement('a'); document.querySelector('header').append(a); const outside = found(); document.getElementById('note-view').append(a); const inside = found(); a.remove(); return inside && !outside })()")
     Check "$at : note text builds no image, script or link" (-not (Page-Eval "!!document.querySelector('$made')"))
-    Check "$at : all 64 KiB of the body are there as text" (Has "(() => { const t = document.getElementById('note-body')?.textContent ?? ''; return new TextEncoder().encode(t).length === 65536 && t.includes('<script>alert(1)</script>') && t.includes('[x](javascript:alert(1))') && t.includes('‮') })()")
+    Check "$at : all 64 KiB of the body are there as text" (Has "(() => { const t = document.getElementById('note-body')?.textContent ?? ''; return new TextEncoder().encode(t).length === 65536 && t.includes('<script>alert(1)</script>') && t.includes('[x](javascript:alert(1))') && t.includes('\u202E') && t.includes('\u0007') })()")
     No-SideScroll "$at hostile note"
     Shot "ui-$label-hostile"
 

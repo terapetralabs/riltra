@@ -15,7 +15,7 @@ The date is provisional until publication.
   PowerShell, executed text taken from a file name or a repository name, because
   the quoting did not cover every character PowerShell reads as a single quote.
   `docs scan` and a few error and action messages did not quote the repository
-  name at all; by the source that applies to any shell. Riltra itself never runs
+  name at all; that part is not specific to PowerShell. Riltra itself never runs
   these commands. Until you update, read a printed command before you, or an
   agent, run it for a repository you do not trust.
 

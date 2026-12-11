@@ -4,6 +4,24 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-11
+
+The date is the publication target.
+
+### Security
+
+- Commands that Riltra suggests you run now quote repository names and file
+  paths correctly as shell arguments. Versions up to 0.4.2 could print a command
+  that, run in PowerShell, executed text taken from a file name or a repository
+  name, because the quoting did not cover every character PowerShell reads as a
+  single quote. `docs scan` and a few error and action messages did not quote the
+  repository name at all; that part is not specific to PowerShell. Riltra itself
+  never runs these commands. Until you update, read a printed command before you,
+  or an agent, run it for a repository you do not trust.
+- This fix covers the command text, not how a Markdown viewer displays it: in
+  `map --format markdown`, a path that contains a backtick can split the rendered
+  code span. Copy such a command from the raw output.
+
 ## [0.4.2] - 2026-12-10
 
 The date is the publication target.

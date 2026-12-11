@@ -305,7 +305,16 @@ pub fn quote(shell: Shell, arg: &str) -> String {
             if bare {
                 arg.to_string()
             } else {
-                format!("'{}'", arg.replace('\'', "''"))
+                // PowerShell reads each of these as a single quote.
+                let mut out = String::from("'");
+                for c in arg.chars() {
+                    if matches!(c, '\'' | '\u{2018}'..='\u{201B}') {
+                        out.push(c);
+                    }
+                    out.push(c);
+                }
+                out.push('\'');
+                out
             }
         }
     }
@@ -1108,6 +1117,40 @@ mod tests {
         assert_eq!(quote(Shell::PowerShell, ""), "''");
         assert_eq!(quote(Shell::PowerShell, "my repo;x"), "'my repo;x'");
         assert_eq!(quote(Shell::PowerShell, "it's"), "'it''s'");
+    }
+
+    // PowerShell reads each of these as a single quote, so each is doubled
+    // with itself.
+    #[test]
+    fn render_quote_powershell_doubles_u2018() {
+        assert_eq!(
+            quote(Shell::PowerShell, "a\u{2018}b"),
+            "'a\u{2018}\u{2018}b'"
+        );
+    }
+
+    #[test]
+    fn render_quote_powershell_doubles_u2019() {
+        assert_eq!(
+            quote(Shell::PowerShell, "a\u{2019}b"),
+            "'a\u{2019}\u{2019}b'"
+        );
+    }
+
+    #[test]
+    fn render_quote_powershell_doubles_u201a() {
+        assert_eq!(
+            quote(Shell::PowerShell, "a\u{201A}b"),
+            "'a\u{201A}\u{201A}b'"
+        );
+    }
+
+    #[test]
+    fn render_quote_powershell_doubles_u201b() {
+        assert_eq!(
+            quote(Shell::PowerShell, "a\u{201B}b"),
+            "'a\u{201B}\u{201B}b'"
+        );
     }
 
     #[test]

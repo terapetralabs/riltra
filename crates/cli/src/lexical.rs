@@ -89,8 +89,17 @@ pub fn ahead_message(version: u32) -> String {
 /// rebuilt index: a migration alone leaves `concept_fts` empty, so every query
 /// would answer `no-match`.
 pub fn outdated_message(repo: &str, version: u32) -> String {
+    let quoted = crate::provider_setup::quote(crate::provider_setup::Shell::current(), repo);
     format!(
-        "index schema v{version} is outdated; run `riltra index --repo {repo}` to rebuild it (concept search reads tables only a rebuild fills), then retry"
+        "index schema v{version} is outdated; run `riltra index --repo {quoted}` to rebuild it (concept search reads tables only a rebuild fills), then retry"
+    )
+}
+
+/// The refusal for a snapshot whose concept table was never filled.
+fn not_built_message(repo: &str) -> String {
+    let quoted = crate::provider_setup::quote(crate::provider_setup::Shell::current(), repo);
+    format!(
+        "the concept search table of '{repo}' was never built for this snapshot (migrated, not rebuilt); run `riltra index --repo {quoted}` to build it, then retry"
     )
 }
 
@@ -307,9 +316,7 @@ pub fn ready_document(
     if symbols != concept_rows {
         return Err(Refusal {
             kind: "concept_not_built",
-            message: format!(
-                "the concept search table of '{repo}' was never built for this snapshot (migrated, not rebuilt); run `riltra index --repo {repo}` to build it, then retry"
-            ),
+            message: not_built_message(repo),
         });
     }
     let canonical = Path::new(recorded).canonicalize();
@@ -575,5 +582,17 @@ mod tests {
             "byte_start is internal, never serialised"
         );
         assert!(!json.contains("byte_start"), "{json}");
+    }
+
+    #[test]
+    fn outdated_message_quotes_the_repo_name_in_its_command() {
+        let text = super::outdated_message("x; y", 1);
+        assert!(text.contains("`riltra index --repo 'x; y'`"), "{text}");
+    }
+
+    #[test]
+    fn not_built_message_quotes_the_repo_name_in_its_command() {
+        let text = super::not_built_message("x; y");
+        assert!(text.contains("`riltra index --repo 'x; y'`"), "{text}");
     }
 }

@@ -14,6 +14,7 @@ export const stateWords: Record<string, string> = {
 export function indexWords(index: IndexState): string {
   switch (index.kind) {
     case "fresh": return "fresh";
+    case "not-applicable": return "";
     case "stale": return `stale: ${index.reasons.join(", ")}`;
     case "no-index": return "No index for this repository";
     case "unavailable": return `Index facts unavailable: ${index.reasons.join(", ")}`;

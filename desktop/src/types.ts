@@ -2,7 +2,7 @@
 // Mirrors `View` in src-tauri/src/session.rs and the parts of `riltra_project_map` shown.
 
 export type IndexState =
-  | { kind: "fresh" | "no-index" | "schema-older" | "schema-newer" }
+  | { kind: "fresh" | "no-index" | "schema-older" | "schema-newer" | "not-applicable" }
   | { kind: "stale"; reasons: string[] }
   | { kind: "unavailable"; reasons: string[] }
   | { kind: "unknown"; status: string; reasons: string[] };
@@ -16,6 +16,15 @@ export type FolderState =
   | { state: "queued" | "checking" | "ready" | "empty" | "cancelled" | "timed-out" }
   | { state: "unavailable"; cause: string }
   | { state: "failed"; error: string; message: string };
+
+export interface NoteQuery {
+  text: string;
+  by: "text" | "path";
+  kind: "decision" | "constraint" | "benchmark" | null;
+  archived: boolean;
+  superseded: boolean;
+  retracted: boolean;
+}
 
 export interface View {
   seq: number;
@@ -36,6 +45,12 @@ export interface View {
   changeset: { scope: "all" | "unstaged" | "staged" | "compare"; base: string | null } | null;
   changes: Panel;
   checks: Panel;
+  note_query: NoteQuery | null;
+  notes: Panel;
+  note: Panel;
+  outbound: Panel;
+  inbound: Panel;
+  note_binding: number | null;
 }
 
 export interface Area {

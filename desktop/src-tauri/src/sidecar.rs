@@ -21,7 +21,7 @@ use tokio::sync::oneshot;
 
 /// The tools the built flows need. Everything else is refused here, whoever asks,
 /// `riltra_code_semantic` (which can start a provider) included.
-pub const ALLOWLIST: [&str; 11] = [
+pub const ALLOWLIST: [&str; 14] = [
     "riltra_repo_list",
     "riltra_repo_status",
     "riltra_project_map",
@@ -33,6 +33,9 @@ pub const ALLOWLIST: [&str; 11] = [
     "riltra_code_impact",
     "riltra_code_changes",
     "riltra_change_checks",
+    "riltra_knowledge_search",
+    "riltra_knowledge_show",
+    "riltra_knowledge_related",
 ];
 
 /// The longest answer (one protocol line) the app reads into memory.

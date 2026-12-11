@@ -15,6 +15,8 @@ pub enum IndexState {
     NoIndex,
     SchemaOlder,
     SchemaNewer,
+    /// Knowledge answers do not depend on the code index.
+    NotApplicable,
     /// `changes` kept its Git facts but read nothing from the index.
     Unavailable {
         reasons: Vec<String>,

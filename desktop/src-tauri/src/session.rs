@@ -34,6 +34,10 @@ pub enum Target {
     Impact,
     Changes,
     Checks,
+    Notes,
+    Note,
+    Outbound,
+    Inbound,
 }
 
 /// Which change `changes` and `checks` describe.
@@ -67,6 +71,58 @@ pub struct Query {
     pub mode: Mode,
 }
 
+/// Search notes by their text, or by an evidence path.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteBy {
+    Text,
+    Path,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct NoteQuery {
+    pub text: String,
+    pub by: NoteBy,
+    /// `decision`, `constraint` or `benchmark`; `None` is every kind.
+    pub kind: Option<String>,
+    pub archived: bool,
+    pub superseded: bool,
+    pub retracted: bool,
+}
+
+impl NoteQuery {
+    /// The query as it is sent, or `None` if it is not sent. A path is compared byte for
+    /// byte by the core, so it is not trimmed.
+    fn checked(mut self) -> Option<NoteQuery> {
+        if self.by == NoteBy::Text {
+            self.text = self.text.trim().to_string();
+        }
+        let fits = match self.by {
+            NoteBy::Text => self.text.chars().count() <= 200,
+            NoteBy::Path => self.text.len() <= 4096,
+        };
+        let kind = matches!(
+            self.kind.as_deref(),
+            None | Some("decision" | "constraint" | "benchmark")
+        );
+        let valid =
+            !self.text.is_empty() && !self.text.chars().any(char::is_control) && fits && kind;
+        valid.then_some(self)
+    }
+}
+
+/// Page sizes of a knowledge list, tried in turn while an answer is too large to read.
+const LADDER: [u64; 3] = [50, 8, 1];
+
+/// Which page of a knowledge list is asked for.
+#[derive(Default)]
+struct Page {
+    /// Index into `LADDER`.
+    rung: usize,
+    /// Offset and store generation of a later page; `None` is the first one.
+    from: Option<(u64, u64)>,
+}
+
 /// The list a definition was picked from. The window names a row; the selector is read
 /// here from the payload the backend sent.
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
@@ -78,6 +134,14 @@ pub enum Pick {
     /// A definition of the `changes` list, counted across its files.
     Changes,
 }
+
+/// Everything a new note search replaces.
+const OF_NOTES: [Target; 4] = [
+    Target::Notes,
+    Target::Note,
+    Target::Outbound,
+    Target::Inbound,
+];
 
 /// Everything that hangs on the open definition.
 const OF_DEFINITION: [Target; 4] = [
@@ -150,6 +214,13 @@ pub struct View {
     pub changeset: Option<Changeset>,
     pub changes: Panel,
     pub checks: Panel,
+    pub note_query: Option<NoteQuery>,
+    pub notes: Panel,
+    pub note: Panel,
+    pub outbound: Panel,
+    pub inbound: Panel,
+    /// The code binding the open note was reached through, if any.
+    pub note_binding: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -184,6 +255,13 @@ pub enum Cmd {
     /// Ask for callers and callees, or for impact, of the open definition.
     Relations,
     Impact,
+    SearchNotes(NoteQuery),
+    /// The page after the one shown; `list` names the list it was asked on.
+    MoreNotes {
+        list: u64,
+    },
+    /// Repeat the request of one knowledge panel that has no answer.
+    Again(Target),
     Cancel(Target),
     /// Replace the request timeout (tests).
     Timeout(Duration),
@@ -268,6 +346,7 @@ struct Session<E: Fn(View)> {
     queue: VecDeque<Target>,
     /// What the detail panel was asked about.
     selector: Option<Value>,
+    notes_page: Page,
 }
 
 impl<E: Fn(View)> Session<E> {
@@ -288,7 +367,57 @@ impl<E: Fn(View)> Session<E> {
             Target::Impact => Some(&mut self.view.impact),
             Target::Changes => Some(&mut self.view.changes),
             Target::Checks => Some(&mut self.view.checks),
+            Target::Notes => Some(&mut self.view.notes),
+            Target::Note => Some(&mut self.view.note),
+            Target::Outbound => Some(&mut self.view.outbound),
+            Target::Inbound => Some(&mut self.view.inbound),
         }
+    }
+
+    /// The paging of a target that has pages.
+    fn page(&mut self, target: Target) -> Option<&mut Page> {
+        match target {
+            Target::Notes => Some(&mut self.notes_page),
+            _ => None,
+        }
+    }
+
+    /// The page after the one on screen, if that list is still shown and has one.
+    fn more_notes(&mut self, list: u64) {
+        let Panel::Done {
+            list: shown,
+            data: Some(data),
+            ..
+        } = &self.view.notes
+        else {
+            return;
+        };
+        let (Some(offset), Some(generation)) = (
+            data["pagination"]["next_offset"].as_u64(),
+            data["generation"].as_u64(),
+        ) else {
+            return;
+        };
+        if *shown != list {
+            return;
+        }
+        self.notes_page.from = Some((offset, generation));
+        self.enqueue(Target::Notes);
+        self.publish();
+    }
+
+    fn again(&mut self, target: Target) {
+        if target != Target::Notes {
+            return;
+        }
+        match &self.view.notes {
+            // The store moved on: its later pages are of another list.
+            Panel::Failed { error, .. } if error == "conflict" => self.notes_page.from = None,
+            Panel::Failed { .. } | Panel::Cancelled | Panel::TimedOut => {}
+            _ => return,
+        }
+        self.enqueue(target);
+        self.publish();
     }
 
     /// The selection behind these panels changed: their requests are not waited for.
@@ -443,7 +572,14 @@ impl<E: Fn(View)> Session<E> {
         self.view.changeset = None;
         self.view.changes = Panel::Idle;
         self.view.checks = Panel::Idle;
+        self.view.note_query = None;
+        self.view.notes = Panel::Idle;
+        self.view.note = Panel::Idle;
+        self.view.outbound = Panel::Idle;
+        self.view.inbound = Panel::Idle;
+        self.view.note_binding = None;
         self.selector = None;
+        self.notes_page = Page::default();
     }
 
     async fn open_folder(&mut self) {
@@ -505,9 +641,27 @@ impl<E: Fn(View)> Session<E> {
                         self.enqueue(Target::Changes);
                         self.enqueue(Target::Checks);
                     }
+                    if self.view.note_query.is_some() {
+                        // A running request for a later page is not waited for.
+                        self.drop_panels(&[Target::Notes]).await;
+                        self.notes_page = Page::default();
+                        self.enqueue(Target::Notes);
+                    }
                     self.publish();
                 }
             }
+            Cmd::SearchNotes(query) => {
+                if let Some(query) = query.checked().filter(|_| self.view.repo.is_some()) {
+                    self.drop_panels(&OF_NOTES).await;
+                    self.view.note_binding = None;
+                    self.notes_page = Page::default();
+                    self.view.note_query = Some(query);
+                    self.enqueue(Target::Notes);
+                    self.publish();
+                }
+            }
+            Cmd::MoreNotes { list } => self.more_notes(list),
+            Cmd::Again(target) => self.again(target),
             Cmd::Search { text, mode } => {
                 let text = text.trim().to_string();
                 let valid = !text.is_empty()
@@ -640,6 +794,33 @@ impl<E: Fn(View)> Session<E> {
                 };
                 (tool, args)
             }
+            Target::Notes => {
+                let Some(query) = &self.view.note_query else {
+                    return;
+                };
+                let mut args = json!({
+                    "repo": repo,
+                    "include_archived": query.archived,
+                    "include_superseded": query.superseded,
+                    "include_retracted": query.retracted,
+                    "limit": LADDER[self.notes_page.rung],
+                });
+                let by = match query.by {
+                    NoteBy::Text => "query",
+                    NoteBy::Path => "path",
+                };
+                args[by] = json!(query.text);
+                if let Some(kind) = &query.kind {
+                    args["kind"] = json!(kind);
+                }
+                if let Some((offset, generation)) = self.notes_page.from {
+                    args["offset"] = json!(offset);
+                    args["generation"] = json!(generation);
+                }
+                ("riltra_knowledge_search", args)
+            }
+            // Nothing queues these yet: no command opens a note.
+            Target::Note | Target::Outbound | Target::Inbound => return,
         };
         let sent = match &self.sidecar {
             Some(sidecar) => sidecar.send(tool, args).await,
@@ -704,6 +885,12 @@ impl<E: Fn(View)> Session<E> {
                 let too_long = self.sidecar.as_ref().is_some_and(Sidecar::overflowed);
                 self.stop().await;
                 if too_long {
+                    // A smaller page of the same list may still fit.
+                    if let Some(page) = self.page(target).filter(|p| p.rung + 1 < LADDER.len()) {
+                        page.rung += 1;
+                        self.enqueue(target);
+                        return self.publish();
+                    }
                     let message = "the answer is larger than this viewer reads";
                     self.fail(target, "payload_too_large", message);
                 } else {
@@ -738,6 +925,9 @@ impl<E: Fn(View)> Session<E> {
                 | Target::Callees
                 | Target::Impact => Some(verdict::from_code(&payload)),
                 Target::Changes | Target::Checks => Some(verdict::from_change(&payload)),
+                Target::Notes | Target::Note | Target::Outbound | Target::Inbound => {
+                    Some(IndexState::NotApplicable)
+                }
             };
             match index {
                 Some(index) => self.accept(target, index, Some(payload)),
@@ -822,6 +1012,12 @@ pub async fn run(
         changeset: None,
         changes: Panel::Idle,
         checks: Panel::Idle,
+        note_query: None,
+        notes: Panel::Idle,
+        note: Panel::Idle,
+        outbound: Panel::Idle,
+        inbound: Panel::Idle,
+        note_binding: None,
     };
     let mut session = Session {
         config,
@@ -834,6 +1030,7 @@ pub async fn run(
         flight: None,
         queue: VecDeque::new(),
         selector: None,
+        notes_page: Page::default(),
     };
     loop {
         // Take every waiting command before starting the next request.

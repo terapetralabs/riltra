@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use riltra_desktop::session::{self, Cmd, Config, Mode, Pick, Scope, Target, View};
+use riltra_desktop::session::{self, Cmd, Config, Mode, NoteQuery, Pick, Scope, Target, View};
 use riltra_desktop::sidecar::{self, Launch};
 use riltra_desktop::{folder, temp};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
@@ -137,6 +137,21 @@ fn changes(app: State<'_, App>, scope: Scope, base: Option<String>) -> Result<()
 }
 
 #[tauri::command]
+fn search_notes(app: State<'_, App>, query: NoteQuery) -> Result<(), String> {
+    send(&app, Cmd::SearchNotes(query))
+}
+
+#[tauri::command]
+fn more_notes(app: State<'_, App>, list: u64) -> Result<(), String> {
+    send(&app, Cmd::MoreNotes { list })
+}
+
+#[tauri::command]
+fn again(app: State<'_, App>, target: Target) -> Result<(), String> {
+    send(&app, Cmd::Again(target))
+}
+
+#[tauri::command]
 fn cancel(app: State<'_, App>, target: Target) -> Result<(), String> {
     send(&app, Cmd::Cancel(target))
 }
@@ -195,6 +210,9 @@ fn main() {
             relations,
             impact,
             changes,
+            search_notes,
+            more_notes,
+            again,
             retry,
             cancel,
             choose_folder,

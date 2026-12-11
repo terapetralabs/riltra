@@ -2,15 +2,17 @@
 //! The first flow against the real bundled core: `desktop/prepare-core.mjs` must have put
 //! it in `binaries/`, or `RILTRA_TEST_CORE` names it. Everything is written under temp.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use riltra_desktop::session::{
-    self, Cmd, Config, FolderState, Mode, Panel, Pick, Scope, Target, View,
+    self, Cmd, Config, FolderState, Mode, NoteBy, NoteQuery, Panel, Pick, Scope, Target, View,
 };
 use riltra_desktop::sidecar::Launch;
 use riltra_desktop::verdict::IndexState;
+use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 fn core() -> PathBuf {
@@ -263,6 +265,10 @@ impl App {
                 &view.impact,
                 &view.changes,
                 &view.checks,
+                &view.notes,
+                &view.note,
+                &view.outbound,
+                &view.inbound,
             ] {
                 if let Panel::Done {
                     data: Some(data), ..
@@ -1074,4 +1080,431 @@ fn the_default_folder_matches_the_core() {
         "{}",
         choice.path.display()
     );
+}
+
+impl Fixture {
+    /// One `riltra knowledge` write in `home`, its JSON on stdin.
+    fn knowledge(&self, args: &[&str], input: Value) {
+        let mut child = Command::new(core())
+            .arg("knowledge")
+            .args(args)
+            .args(["--input", "-"])
+            .env("RILTRA_HOME", self.path("home"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run");
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn note(&self, repo: &str, id: &str, title: &str, body: &str, evidence: Value) {
+        self.knowledge(
+            &["create", "--repo", repo],
+            json!({"id": id, "kind": "decision", "title": title, "body": body,
+                   "status": "active", "author": "t", "evidence": evidence}),
+        );
+    }
+
+    fn update(&self, repo: &str, id: &str, revision: &str, input: Value) {
+        self.knowledge(
+            &[
+                "update",
+                "--repo",
+                repo,
+                "--id",
+                id,
+                "--expected-revision",
+                revision,
+            ],
+            input,
+        );
+    }
+
+    /// `d1` (bound to `fn <repo>` at revision 1, now at revision 2 without evidence), `d2`
+    /// (supports `d1`, then superseded by it) and `d3` with evidence `src/main.rs`.
+    fn notes(&self, repo: &str) {
+        let main = json!([{"path": "src/main.rs"}]);
+        self.note(repo, "d1", "first title", "alpha", main.clone());
+        self.knowledge(
+            &[
+                "bind",
+                "--repo",
+                repo,
+                "--path",
+                "src/main.rs",
+                "--line",
+                "2",
+                "--col",
+                "4",
+            ],
+            json!({"record_id": "d1", "record_revision": 1, "relation": "documents",
+                   "author": "t", "rationale": "why", "provenance": "test"}),
+        );
+        self.update(
+            repo,
+            "d1",
+            "1",
+            json!({"title": "second title", "body": "alpha", "status": "active",
+                   "author": "t", "evidence": []}),
+        );
+        self.note(repo, "d2", "other", "second thoughts", json!([]));
+        self.knowledge(
+            &["link", "--repo", repo],
+            json!({"relation_id": "r1", "src_id": "d2", "src_revision": 1, "dst_id": "d1",
+                   "dst_revision": 1, "kind": "supports", "author": "t", "rationale": "why"}),
+        );
+        self.update(
+            repo,
+            "d2",
+            "1",
+            json!({"title": "other", "body": "second thoughts", "status": "superseded",
+                   "author": "t", "evidence": [], "reason": "replaced",
+                   "superseded_by": {"id": "d1", "revision": 2}}),
+        );
+        self.note(repo, "d3", "third", "gamma", main);
+    }
+}
+
+fn query(text: &str, by: NoteBy) -> NoteQuery {
+    NoteQuery {
+        text: text.into(),
+        by,
+        kind: None,
+        archived: false,
+        superseded: false,
+        retracted: false,
+    }
+}
+
+/// `(id, revision)` of every note on the page shown.
+fn hits(v: &View) -> Vec<(String, u64)> {
+    done(&v.notes).1["result"]["hits"]
+        .as_array()
+        .expect("hits")
+        .iter()
+        .map(|h| {
+            (
+                h["id"].as_str().unwrap().into(),
+                h["revision"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn ids(v: &View) -> Vec<String> {
+    let mut ids: Vec<String> = hits(v).into_iter().map(|h| h.0).collect();
+    ids.sort();
+    ids
+}
+
+impl App {
+    /// Send a command that asks for notes, and wait for the answer to that request.
+    async fn asked_notes(&mut self, cmd: Cmd) -> View {
+        self.send(cmd);
+        self.until("notes queued", |v| v.notes == Panel::Queued)
+            .await;
+        self.until("notes", |v| {
+            !matches!(v.notes, Panel::Queued | Panel::Loading)
+        })
+        .await
+    }
+
+    async fn noted(&mut self, query: NoteQuery) -> View {
+        self.asked_notes(Cmd::SearchNotes(query)).await
+    }
+
+    /// No snapshot follows: the command was ignored.
+    async fn quiet(&mut self) {
+        let got = tokio::time::timeout(Duration::from_millis(500), self.views.recv()).await;
+        assert!(got.is_err(), "unexpected view: {got:?}");
+    }
+}
+
+fn assert_no_notes(v: &View) {
+    assert_eq!(v.note_query, None);
+    assert_eq!(v.note_binding, None);
+    for panel in [&v.notes, &v.note, &v.outbound, &v.inbound] {
+        assert_eq!(panel, &Panel::Idle);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_search_by_text_path_and_filters() {
+    let fx = Fixture::new("notes-search");
+    fx.notes("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+
+    // Without a repository there is nothing to search.
+    app.send(Cmd::SearchNotes(query("title", NoteBy::Text)));
+    app.quiet().await;
+
+    // No knowledge store: an empty answer at generation 0, and no store is made.
+    app.send(Cmd::Select("two".into()));
+    app.loaded("two").await;
+    let v = app.noted(query("title", NoteBy::Text)).await;
+    assert_eq!(index_of(&v.notes), &IndexState::NotApplicable);
+    assert_eq!(done(&v.notes).1["generation"], 0);
+    assert_eq!(hits(&v), []);
+    assert!(!fx.path("home/knowledge/two.db").exists());
+
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    let v = app.noted(query("  title ", NoteBy::Text)).await;
+    assert_eq!(v.note_query, Some(query("title", NoteBy::Text)));
+    assert_eq!(hits(&v), [("d1".to_string(), 2)]);
+
+    // A path is compared byte for byte: only the returned revision's evidence counts.
+    let v = app.noted(query("src/main.rs", NoteBy::Path)).await;
+    assert_eq!(ids(&v), ["d3"]);
+    let v = app.noted(query(" src/main.rs", NoteBy::Path)).await;
+    assert_eq!(ids(&v), [""; 0]);
+    assert_eq!(done(&v.notes).1["result"]["path"], " src/main.rs");
+
+    let v = app.noted(query("second", NoteBy::Text)).await;
+    assert!(!ids(&v).contains(&"d2".to_string()));
+    let mut with = query("second", NoteBy::Text);
+    with.superseded = true;
+    let v = app.noted(with).await;
+    assert!(ids(&v).contains(&"d2".to_string()));
+
+    let mut constraint = query("title", NoteBy::Text);
+    constraint.kind = Some("constraint".into());
+    let v = app.noted(constraint).await;
+    assert_eq!(hits(&v), []);
+    assert!(done(&v.notes).1["generation"].as_u64().unwrap() > 0);
+
+    let mut other = query("title", NoteBy::Text);
+    other.kind = Some("x".into());
+    for refused in [
+        query("", NoteBy::Text),
+        query("   ", NoteBy::Text),
+        query("a\u{7}b", NoteBy::Text),
+        query(&"x".repeat(201), NoteBy::Text),
+        query("", NoteBy::Path),
+        query("a\u{7}b", NoteBy::Path),
+        // 4097 bytes in 2049 characters: the limit of a path counts bytes.
+        query(&format!("{}a", "\u{e9}".repeat(2048)), NoteBy::Path),
+        query(&"p".repeat(4097), NoteBy::Path),
+        other,
+    ] {
+        app.send(Cmd::SearchNotes(refused));
+    }
+    app.quiet().await;
+    for length in [201, 4096] {
+        let path = "p".repeat(length);
+        let v = app.noted(query(&path, NoteBy::Path)).await;
+        assert_eq!(done(&v.notes).1["result"]["path"], path.as_str());
+    }
+
+    // Each of the other two filters brings back its own status and no other.
+    fx.update(
+        "one",
+        "d3",
+        "1",
+        json!({"title": "third", "body": "gamma", "status": "archived", "author": "t",
+               "evidence": []}),
+    );
+    fx.note("one", "d4", "fourth", "gamma", json!([]));
+    fx.update(
+        "one",
+        "d4",
+        "1",
+        json!({"title": "fourth", "body": "gamma", "status": "retracted", "author": "t",
+               "evidence": [], "reason": "wrong"}),
+    );
+    for (archived, retracted, found) in [(true, false, "d3"), (false, true, "d4")] {
+        let mut asked = query("gamma", NoteBy::Text);
+        (asked.archived, asked.retracted) = (archived, retracted);
+        let v = app.noted(asked).await;
+        assert_eq!(ids(&v), [found]);
+    }
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_too_large_is_asked_again_smaller() {
+    let fx = Fixture::new("notes-large");
+    let body = format!("needle {}", "x".repeat(12_000 - 7));
+    for i in 0..10 {
+        fx.note("one", &format!("n{i}"), "t", &body, json!([]));
+    }
+    fx.max_line.set(64 * 1024);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    let v = app.noted(query("needle", NoteBy::Text)).await;
+    let (list, first) = done(&v.notes);
+    assert_eq!(first["pagination"]["limit"], 1);
+    assert_eq!(first["pagination"]["total"], 10);
+    assert!(
+        app.seen
+            .iter()
+            .all(|v| !matches!(v.notes, Panel::Failed { .. })),
+        "a smaller page is asked for, not a failure shown"
+    );
+    let generation = first["generation"].clone();
+    let v = app.asked_notes(Cmd::MoreNotes { list }).await;
+    let (_, next) = done(&v.notes);
+    assert_eq!(next["pagination"]["offset"], 1);
+    assert_eq!(next["generation"], generation);
+
+    // One note that does not fit on its own is where the ladder ends.
+    let huge = format!("huge {}", "x".repeat(64 * 1024 - 5));
+    fx.note("one", "huge", "t", &huge, json!([]));
+    fx.note("one", "small", "t", "tiny", json!([]));
+    let too_large =
+        |v: &View| matches!(&v.notes, Panel::Failed { error, .. } if error == "payload_too_large");
+    let v = app.noted(query("huge", NoteBy::Text)).await;
+    assert!(too_large(&v), "{:?}", v.notes);
+    let v = app.asked_notes(Cmd::Again(Target::Notes)).await;
+    assert!(too_large(&v), "{:?}", v.notes);
+
+    // A new search starts at the largest page again.
+    let v = app.noted(query("tiny", NoteBy::Text)).await;
+    assert_eq!(done(&v.notes).1["pagination"]["limit"], 50);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn next_page_keeps_the_generation_and_a_changed_store_conflicts() {
+    let fx = Fixture::new("notes-pages");
+    for i in 0..51 {
+        fx.note("one", &format!("n{i}"), "page", "b", json!([]));
+    }
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    let v = app.noted(query("page", NoteBy::Text)).await;
+    let (first, page) = done(&v.notes);
+    assert_eq!(hits(&v).len(), 50);
+    assert_eq!(page["pagination"]["next_offset"], 50);
+    let generation = page["generation"].clone();
+
+    let v = app.asked_notes(Cmd::MoreNotes { list: first }).await;
+    let (second, page) = done(&v.notes);
+    assert_eq!(hits(&v).len(), 1, "the next page replaces the list");
+    assert_eq!(page["generation"], generation);
+    // No further page, a list that is gone, and nothing to retry: all ignored.
+    app.send(Cmd::MoreNotes { list: second });
+    app.send(Cmd::MoreNotes { list: first });
+    app.send(Cmd::Again(Target::Notes));
+    app.send(Cmd::Again(Target::Status));
+    app.quiet().await;
+
+    let ran = |p: &Panel| matches!(p, Panel::Done { .. });
+    app.send(Cmd::Reload);
+    app.until("reload queued", |v| v.notes == Panel::Queued)
+        .await;
+    let v = app
+        .until("reloaded", |v| {
+            ran(&v.status) && ran(&v.map) && ran(&v.notes)
+        })
+        .await;
+    assert_eq!(hits(&v).len(), 50);
+    let (list, _) = done(&v.notes);
+
+    fx.note("one", "late", "page", "b", json!([]));
+    let v = app.asked_notes(Cmd::MoreNotes { list }).await;
+    assert!(
+        matches!(&v.notes, Panel::Failed { error, .. } if error == "conflict"),
+        "{:?}",
+        v.notes
+    );
+    let others = (v.status.clone(), v.map.clone());
+    let v = app.asked_notes(Cmd::Again(Target::Notes)).await;
+    assert_eq!(hits(&v).len(), 50, "a conflict goes back to the first page");
+    assert_eq!(done(&v.notes).1["pagination"]["total"], 52);
+    assert_eq!((v.status.clone(), v.map.clone()), others);
+
+    // After any other failure the same page is asked for again.
+    let (list, _) = done(&v.notes);
+    app.send(Cmd::Timeout(Duration::ZERO));
+    let v = app.asked_notes(Cmd::MoreNotes { list }).await;
+    assert_eq!(v.notes, Panel::TimedOut);
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    let v = app.asked_notes(Cmd::Again(Target::Notes)).await;
+    assert_eq!(done(&v.notes).1["pagination"]["offset"], 50);
+    assert_eq!(hits(&v).len(), 2);
+
+    // The same after a cancel: the next page waits behind a held change and is given up.
+    let v = app.noted(query("page", NoteBy::Text)).await;
+    let (list, _) = done(&v.notes);
+    fx.hold(20_000);
+    app.send(changes(Scope::All, None));
+    app.until("held", |v| v.changes == Panel::Loading).await;
+    app.send(Cmd::MoreNotes { list });
+    app.send(Cmd::Cancel(Target::Notes));
+    app.until("cancelled", |v| v.notes == Panel::Cancelled)
+        .await;
+    fx.hold(0);
+    app.send(Cmd::Cancel(Target::Checks));
+    app.send(Cmd::Cancel(Target::Changes));
+    let v = app.asked_notes(Cmd::Again(Target::Notes)).await;
+    assert_eq!(done(&v.notes).1["pagination"]["offset"], 50);
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_are_dropped_with_the_repository_or_folder() {
+    let fx = Fixture::new("notes-drop");
+    fx.notes("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.noted(query("title", NoteBy::Text)).await;
+
+    app.send(Cmd::Select("two".into()));
+    assert_no_notes(&app.loaded("two").await);
+
+    // A note search still waiting behind a held request goes with its repository.
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    fx.hold(20_000);
+    app.send(Cmd::Reload);
+    app.until("held", |v| v.status == Panel::Loading).await;
+    app.send(Cmd::SearchNotes(query("title", NoteBy::Text)));
+    app.until("waiting", |v| v.notes == Panel::Queued).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    fx.hold(0);
+    app.send(Cmd::Select("two".into()));
+    let switched = app.seen.len();
+    app.loaded("two").await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), app.views.recv())
+            .await
+            .is_err()
+    );
+    for view in &app.seen[switched..] {
+        assert_no_notes(view);
+    }
+
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.noted(query("title", NoteBy::Text)).await;
+    app.send(Cmd::Folder(Ok(Some(fx.path("other")))));
+    let v = app
+        .until("new folder", |v| {
+            v.folder == FolderState::Ready && v.folder_path.ends_with("other")
+        })
+        .await;
+    assert_no_notes(&v);
+    app.assert_no_foreign_payload();
+    app.stop().await;
 }

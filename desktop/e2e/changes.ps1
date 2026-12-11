@@ -107,6 +107,17 @@ c.close()
 '@
     $deleted = python -B (Join-Path $Work 'unproof.py') (Join-Path $home9 'index\proof.db')
     Check 'proof : the fixture index lost its graph proof' ($deleted -eq '1') "rows deleted: $deleted"
+    # An index whose word table was never built, as after a migration without a rebuild.
+    $null = New-ChangeRepo 'concept' $home9
+    Set-Content (Join-Path $Work 'unconcept.py') @'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+print(c.execute("DELETE FROM concept_fts").rowcount)
+c.commit()
+c.close()
+'@
+    $emptied = python -B (Join-Path $Work 'unconcept.py') (Join-Path $home9 'index\concept.db')
+    Check 'concept : the fixture index lost its word rows' ([int]$emptied -gt 0) "rows deleted: $emptied"
     $big = New-ChangeRepo 'big' $home9
     [IO.File]::WriteAllText((Join-Path $big 'src\many.rs'), ((0..39999 | ForEach-Object { "fn f$_() {}" }) -join "`n"))
     # A change with nothing to suggest, and more files than one report lists.
@@ -144,6 +155,26 @@ c.close()
     Click 'reload'
     $healed = [bool](Wait-Until { if (Page-Eval "!document.getElementById('proof-strip') && /graph_proof\s+current/.test(document.querySelector('aside')?.innerText ?? '')") { $true } } 20)
     Check 'proof : after that command the proof is current' ($p.ExitCode -eq 0 -and $healed) "exit $($p.ExitCode)"
+    # --- word search on an index without its word table -------------------------------------
+    Select-Repo 'concept'
+    Key 'k' 2
+    Page-Eval "(() => { document.getElementById('query').value = ''; const s = document.getElementById('query-mode'); s.value = 'words'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null
+    $null = Page-Send 'Input.insertText' @{ text = 'load' }
+    Key 'Enter'
+    Check 'concept : the window says word search is not built' (Wait-Text 'results' 'Word search is not built for this index') (Text 'results')
+    Check 'concept : the core message is not shown' ((Text 'results') -notmatch 'concept_not_built|migrated')
+    $null = Page-Eval "document.querySelector('#results .command button').focus(); true"
+    $copied = Check-Copy 'concept : our rebuild command is copied' 'riltra index --repo concept'
+    Set-Content (Join-Path $extra 'line.ps1') "Set-Alias riltra '$($core.Replace("'", "''"))'`n$copied`nexit `$LASTEXITCODE"
+    $env:RILTRA_HOME = $home9
+    $p = Start-Process pwsh -ArgumentList '-NoProfile', '-File', 'line.ps1' -WorkingDirectory $extra -Wait -PassThru -WindowStyle Hidden
+    $env:RILTRA_HOME = $null
+    Click 'reload'
+    $built = Has "document.getElementById('result-0') && /\(words\)/.test(document.getElementById('search-state')?.innerText ?? '')" 20
+    Check 'concept : after that command the words search answers' ($p.ExitCode -eq 0 -and $built) "exit $($p.ExitCode)"
+    $null = Tab-To "e.id === 'nav-overview'"
+    Key 'Enter'
+
     # From here on nothing may write to the data folder; the reindex above wrote by design.
     $stores = Snapshot $home9
 
@@ -176,6 +207,8 @@ c.close()
     Check 'checks : the disclaimer is shown in full' ((Text 'disclaimer') -match 'riltra ran no test.*project''s required checks still apply\.')
     Check 'checks : traversed of total definitions' ((Text 'traversed') -match 'traversed_definitions \d+ of total_definitions 2') (Text 'traversed')
     Check 'checks : coverage limits are listed' ((Text 'limits') -match 'file-not-analysed')
+    $limits = Text 'limits'
+    Check 'checks : a limit count and its paths are apart' ($limits -match '× \d+ \S' -and $limits -notmatch '× \d+[^\d\s]') ($limits -replace '\s+', ' ')
     $side = Page-Eval "document.querySelector('aside').innerText"
     Check 'checks : the project instruction is quoted with its line' ($side -match 'AGENTS\.md:\d+' -and $side -match 'cargo test')
     $null = Page-Eval "document.querySelector('aside .command button').focus(); true"

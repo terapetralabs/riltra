@@ -3,6 +3,7 @@
   import { untrack } from "svelte";
   import Detail from "./Detail.svelte";
   import Waiting from "./Waiting.svelte";
+  import { repairCommand } from "./command";
   import type { View } from "./types";
   import { focusLater, indexWords } from "./words";
 
@@ -26,6 +27,7 @@
     else if (!expected) away = false;
   });
 
+  const repair = $derived(view.search.state === "failed" ? repairCommand(view.search.error, view.repo ?? "") : null);
   const results = $derived(view.search.state === "done" ? view.search.data : null);
   const rows = $derived((results?.results ?? []) as any[]);
   const line = (row: any) => row.span?.start_line ?? row.line;
@@ -50,6 +52,13 @@
     <h2 id="results-title">Results</h2>
     {#if !view.query}
       <p class="muted">Search a definition with the box above (Ctrl+K), then press Enter.</p>
+    {:else if repair}
+      <p id="search-state" class="warn">Word search is not built for this index. Name search still works.</p>
+      <p class="command"><code>{repair}</code> <button onclick={() => copy(repair)}>Copy PowerShell command</button></p>
+      {#if view.folder_origin !== "Default"}
+        <p class="muted">Run it with the same RILTRA_HOME: <span class="mono">{view.folder_path}</span></p>
+      {/if}
+      <button onclick={() => call("reload")}>Retry</button>
     {:else if view.search.state !== "done"}
       <Waiting panel={view.search} name="search" label="Search" {call} />
     {:else if !results || view.search.index.kind === "no-index"}

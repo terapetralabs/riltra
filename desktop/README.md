@@ -23,7 +23,7 @@ released. See the open licence decision in `docs/licensing.md`.
 
 ## Build and test
 
-Needs Node, a stable Rust toolchain, `tauri-cli` 2, and the released Riltra v0.4.2
+Needs Node, a stable Rust toolchain, `tauri-cli` 2, and the released Riltra v0.4.3
 Windows binary.
 
 ```
@@ -81,7 +81,7 @@ cover a connection to a numeric address, and says nothing about UDP.
 - The package test cannot cut the network; it samples the TCP endpoints of the app's
   processes and does not see UDP or DNS. Linked notes are listed as the
   definition packet sends them and cannot be opened, so `confirm_state` is not shown.
-- Core 0.4.2 does not name the calling definition: callers and impact paths show the file
+- Core 0.4.3 does not name the calling definition: callers and impact paths show the file
   and the byte range of the call.
 - Process lifetime is designed for Windows only.
 - The silent uninstaller keeps the app data folder and a registry key under `HKCU\Software`.

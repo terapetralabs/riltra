@@ -303,7 +303,7 @@ async fn missing_folder_empty_registry_and_broken_registry_differ() {
     app.send(Cmd::Folder(Ok(Some(fx.path("empty")))));
     let v = app.until("empty", |v| v.folder == FolderState::Empty).await;
     assert!(v.repos.is_empty());
-    assert_eq!(v.core_version, "0.4.2");
+    assert_eq!(v.core_version, "0.4.3");
 
     std::fs::write(fx.path("empty/registry.json"), "{not json").unwrap();
     app.send(Cmd::Retry);

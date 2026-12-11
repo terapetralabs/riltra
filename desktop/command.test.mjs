@@ -2,7 +2,7 @@
 // node --test command.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { coreCommand, shellArg } from "./src/command.ts";
+import { coreCommand, repairCommand, shellArg } from "./src/command.ts";
 
 test("a plain repository name stays as it is", () => {
   assert.equal(shellArg("my-repo_1.2"), "my-repo_1.2");
@@ -14,6 +14,12 @@ test("anything else is one literal PowerShell argument", () => {
   assert.equal(shellArg("it's"), "'it''s'");
   // PowerShell reads curly quotes as single quotes too.
   assert.equal(shellArg("a’;b"), "'a’’;b'");
+});
+
+test("a missing word index gets our own rebuild command", () => {
+  assert.equal(repairCommand("concept_not_built", "demo repo"), "riltra index --repo 'demo repo'");
+  assert.equal(repairCommand("concept_not_built", "a’;b"), "riltra index --repo 'a’’;b'");
+  assert.equal(repairCommand("payload_too_large", "demo"), null);
 });
 
 test("a command from the core is rebuilt around our own quoting, or not offered", () => {

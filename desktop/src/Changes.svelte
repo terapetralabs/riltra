@@ -148,7 +148,7 @@
       <p id="traversed">traversed_definitions {checks.changed.traversed_definitions} of total_definitions {checks.changed.total_definitions}</p>
       <ul id="limits">
         {#each checks.coverage_limits as l}
-          <li class="edge">{l.limit} × {l.count}{#if l.paths.length}<span class="muted mono"> {l.paths.join(", ")}</span>{/if}</li>
+          <li class="edge">{l.limit} × {l.count}{#if l.paths.length}{" "}<span class="muted mono">{l.paths.join(", ")}</span>{/if}</li>
         {/each}
       </ul>
       <h4>Omissions</h4>

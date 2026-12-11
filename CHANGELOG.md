@@ -21,6 +21,11 @@ The date is the publication target.
   repair, because a rebuild does not clear it. See "Index repair guidance" in the
   capabilities guide.
 
+### Fixed
+
+- In `map --format markdown`, a flow's trace command stays in one code span when
+  a file path or repository name contains a backtick.
+
 ## [0.4.3] - 2026-12-11
 
 The date is the publication target.

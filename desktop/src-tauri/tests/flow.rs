@@ -1361,6 +1361,20 @@ async fn a_page_too_large_is_asked_again_smaller() {
     assert_eq!(next["pagination"]["offset"], 1);
     assert_eq!(next["generation"], generation);
 
+    // `Reload` goes back to the largest page: the notes are small now, so it fits.
+    for i in 0..10 {
+        fx.update(
+            "one",
+            &format!("n{i}"),
+            "1",
+            json!({"title": "t", "body": "needle", "status": "active", "author": "t",
+                   "evidence": []}),
+        );
+    }
+    let v = app.asked_notes(Cmd::Reload).await;
+    assert_eq!(done(&v.notes).1["pagination"]["limit"], 50);
+    assert_eq!(done(&v.notes).1["pagination"]["offset"], 0);
+
     // One note that does not fit on its own is where the ladder ends.
     let huge = format!("huge {}", "x".repeat(64 * 1024 - 5));
     fx.note("one", "huge", "t", &huge, json!([]));

@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use riltra_desktop::session::{self, Cmd, Config, Mode, NoteQuery, Pick, Scope, Target, View};
+use riltra_desktop::session::{
+    self, Cmd, Config, Mode, NoteQuery, NoteRef, Pick, Scope, Target, View,
+};
 use riltra_desktop::sidecar::{self, Launch};
 use riltra_desktop::{folder, temp};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
@@ -147,6 +149,11 @@ fn more_notes(app: State<'_, App>, list: u64) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_note(app: State<'_, App>, from: NoteRef, list: u64, index: usize) -> Result<(), String> {
+    send(&app, Cmd::OpenNote { from, list, index })
+}
+
+#[tauri::command]
 fn again(app: State<'_, App>, target: Target) -> Result<(), String> {
     send(&app, Cmd::Again(target))
 }
@@ -212,6 +219,7 @@ fn main() {
             changes,
             search_notes,
             more_notes,
+            open_note,
             again,
             retry,
             cancel,

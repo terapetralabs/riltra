@@ -8,7 +8,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use riltra_desktop::session::{
-    self, Cmd, Config, FolderState, Mode, NoteBy, NoteQuery, Panel, Pick, Scope, Target, View,
+    self, Cmd, Config, FolderState, Mode, NoteBy, NoteQuery, NoteRef, Panel, Pick, Scope, Target,
+    View,
 };
 use riltra_desktop::sidecar::Launch;
 use riltra_desktop::verdict::IndexState;
@@ -252,9 +253,23 @@ impl App {
             .unwrap();
     }
 
-    /// No snapshot ever showed a payload that belongs to another repository.
+    /// No snapshot ever showed a payload that belongs to another repository, or relations
+    /// of another note than the one shown.
     fn assert_no_foreign_payload(&self) {
         for view in &self.seen {
+            for panel in [&view.outbound, &view.inbound] {
+                if let Panel::Done {
+                    data: Some(data), ..
+                } = panel
+                {
+                    let note = &done(&view.note).1["result"];
+                    assert_eq!(
+                        (&data["result"]["id"], &data["result"]["revision"]),
+                        (&note["id"], &note["revision"]),
+                        "relations of another note in {view:?}"
+                    );
+                }
+            }
             for panel in [
                 &view.status,
                 &view.map,
@@ -1519,6 +1534,361 @@ async fn notes_are_dropped_with_the_repository_or_folder() {
         })
         .await;
     assert_no_notes(&v);
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+fn pending(panel: &Panel) -> bool {
+    matches!(panel, Panel::Queued | Panel::Loading)
+}
+
+fn open_note(from: NoteRef, list: u64, index: usize) -> Cmd {
+    Cmd::OpenNote { from, list, index }
+}
+
+fn failed_as(panel: &Panel, kind: &str) -> bool {
+    matches!(panel, Panel::Failed { error, .. } if error == kind)
+}
+
+/// The record of the note shown.
+fn record(v: &View) -> &Value {
+    &done(&v.note).1["result"]
+}
+
+/// `(id, revision)` of the note shown.
+fn shown(v: &View) -> (&str, u64) {
+    let note = record(v);
+    (
+        note["id"].as_str().unwrap(),
+        note["revision"].as_u64().unwrap(),
+    )
+}
+
+impl App {
+    /// The note and, if it was answered, both relation lists have their answers.
+    async fn note_settled(&mut self) -> View {
+        self.until("note queued", |v| v.note == Panel::Queued).await;
+        self.until("note", |v| {
+            ![&v.note, &v.outbound, &v.inbound].into_iter().any(pending)
+        })
+        .await
+    }
+
+    async fn note_opened(&mut self, from: NoteRef, list: u64, index: usize) -> View {
+        self.send(open_note(from, list, index));
+        self.note_settled().await
+    }
+
+    /// Open the definition `one`, whose packet lists the note bound to it.
+    async fn linked_list(&mut self) -> u64 {
+        let v = self.searched("one", Mode::Name).await;
+        let v = self.opened(Pick::Results, done(&v.search).0, 0).await;
+        done(&v.detail).0
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_opens_at_the_listed_revision_with_relations() {
+    let fx = Fixture::new("note-open");
+    fx.notes("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    let linked = app.linked_list().await;
+
+    // The bound revision, not the head.
+    let v = app.note_opened(NoteRef::Linked, linked, 0).await;
+    assert_eq!(index_of(&v.note), &IndexState::NotApplicable);
+    assert_eq!(record(&v)["title"], "first title");
+    assert_eq!(shown(&v), ("d1", 1));
+    assert!(v.note_binding.is_some());
+    assert_eq!(done(&v.outbound).1["result"]["direction"], "outbound");
+    assert_eq!(done(&v.inbound).1["result"]["direction"], "inbound");
+
+    let v = app.note_opened(NoteRef::Current, done(&v.note).0, 0).await;
+    assert_eq!(shown(&v), ("d1", 2));
+    assert_eq!(v.note_binding, None);
+
+    let v = app.note_opened(NoteRef::Linked, linked, 0).await;
+    assert_eq!(done(&v.inbound).1["result"]["relations"][0]["src_id"], "d2");
+
+    // A list that is not the source's, an index outside it, and a note that is not
+    // superseded: nothing happens.
+    let (note, inbound) = (done(&v.note).0, done(&v.inbound).0);
+    for cmd in [
+        open_note(NoteRef::Linked, linked + 1000, 0),
+        open_note(NoteRef::Linked, linked, 5),
+        open_note(NoteRef::Inbound, note, 0),
+        open_note(NoteRef::Inbound, inbound, 1),
+        open_note(NoteRef::Outbound, done(&v.outbound).0, 0),
+        open_note(NoteRef::Current, inbound, 0),
+        open_note(NoteRef::Current, note, 1),
+        open_note(NoteRef::Superseded, note, 0),
+        open_note(NoteRef::Hits, note, 0),
+    ] {
+        app.send(cmd);
+    }
+    app.quiet().await;
+
+    let v = app.note_opened(NoteRef::Inbound, inbound, 0).await;
+    assert_eq!(shown(&v), ("d2", 1));
+    assert_eq!(v.note_binding, None);
+    let v = app
+        .note_opened(NoteRef::Outbound, done(&v.outbound).0, 0)
+        .await;
+    assert_eq!(shown(&v), ("d1", 1));
+    let v = app
+        .note_opened(NoteRef::Inbound, done(&v.inbound).0, 0)
+        .await;
+    let v = app.note_opened(NoteRef::Current, done(&v.note).0, 0).await;
+    assert_eq!(shown(&v), ("d2", 2));
+    assert_eq!(record(&v)["status"], "superseded");
+    let v = app
+        .note_opened(NoteRef::Superseded, done(&v.note).0, 0)
+        .await;
+    assert_eq!(shown(&v), ("d1", 2));
+
+    // `Reload` asks for the open note again, at its revision and with its binding.
+    let v = app.note_opened(NoteRef::Linked, linked, 0).await;
+    let (binding, before) = (v.note_binding, done(&v.note).0);
+    app.send(Cmd::Reload);
+    let v = app.note_settled().await;
+    assert_eq!(shown(&v), ("d1", 1));
+    assert_eq!(v.note_binding, binding);
+    assert_ne!(done(&v.note).0, before);
+    assert!(matches!(v.inbound, Panel::Done { .. }));
+
+    // A new note search closes the note, also for a later `Reload`.
+    let v = app.noted(query("title", NoteBy::Text)).await;
+    assert_eq!((&v.note, v.note_binding), (&Panel::Idle, None));
+    let v = app.asked_notes(Cmd::Reload).await;
+    assert_eq!(
+        (&v.note, &v.outbound, &v.inbound),
+        (&Panel::Idle, &Panel::Idle, &Panel::Idle)
+    );
+
+    let list = done(&v.notes).0;
+    app.send(open_note(NoteRef::Hits, list, 1));
+    app.send(open_note(NoteRef::Hits, list + 1000, 0));
+    let v = app.note_opened(NoteRef::Hits, list, 0).await;
+    assert_eq!(shown(&v), ("d1", 2));
+    assert_eq!(v.note_binding, None);
+
+    app.send(Cmd::Select("two".into()));
+    assert_no_notes(&app.loaded("two").await);
+    app.send(Cmd::Reload);
+    app.loaded("two").await;
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_store_is_store_missing() {
+    let fx = Fixture::new("note-gone");
+    fx.notes("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    let linked = app.linked_list().await;
+    app.note_opened(NoteRef::Linked, linked, 0).await;
+
+    let folder = fx.path("home/knowledge");
+    let gone = if std::fs::remove_dir_all(&folder).is_ok() {
+        folder
+    } else {
+        std::fs::rename(folder.join("one.db"), folder.join("one.moved")).unwrap();
+        folder.join("one.db")
+    };
+    app.send(Cmd::Reload);
+    app.until("note queued", |v| v.note == Panel::Queued).await;
+    let v = app
+        .until("all settled", |v| {
+            ![
+                &v.status,
+                &v.map,
+                &v.search,
+                &v.detail,
+                &v.note,
+                &v.outbound,
+                &v.inbound,
+            ]
+            .into_iter()
+            .any(pending)
+        })
+        .await;
+    assert!(failed_as(&v.note, "store_missing"), "{:?}", v.note);
+    assert_eq!((&v.outbound, &v.inbound), (&Panel::Idle, &Panel::Idle));
+    app.quiet().await;
+    assert!(!gone.exists(), "reading must not create the store");
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_repeats_only_the_failed_panel() {
+    let fx = Fixture::new("note-retry");
+    for i in 0..51 {
+        fx.note("one", &format!("n{i}"), "page", "b", json!([]));
+    }
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.linked_list().await;
+    let v = app.noted(query("page", NoteBy::Text)).await;
+    let list = done(&v.notes).0;
+    let v = app.asked_notes(Cmd::MoreNotes { list }).await;
+    let hits_list = done(&v.notes).0;
+
+    // A held change waits between the note and its relations; outbound is given up there.
+    fx.hold(20_000);
+    app.send(open_note(NoteRef::Hits, hits_list, 0));
+    app.send(changes(Scope::All, None));
+    app.until("relations waiting", |v| {
+        v.changes == Panel::Loading && v.outbound == Panel::Queued
+    })
+    .await;
+    app.send(Cmd::Cancel(Target::Outbound));
+    app.until("cancelled", |v| v.outbound == Panel::Cancelled)
+        .await;
+    fx.hold(0);
+    app.send(Cmd::Cancel(Target::Checks));
+    app.send(Cmd::Cancel(Target::Changes));
+    let v = app
+        .until("inbound", |v| matches!(v.inbound, Panel::Done { .. }))
+        .await;
+    let kept = |v: &View| {
+        (
+            done(&v.notes).0,
+            done(&v.note).0,
+            done(&v.detail).0,
+            done(&v.inbound).0,
+        )
+    };
+    let before = kept(&v);
+
+    app.send(Cmd::Timeout(Duration::ZERO));
+    app.send(Cmd::Again(Target::Outbound));
+    let v = app
+        .until("timed out", |v| v.outbound == Panel::TimedOut)
+        .await;
+    assert_eq!(kept(&v), before);
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    app.send(Cmd::Again(Target::Outbound));
+    let v = app
+        .until("repeated", |v| matches!(v.outbound, Panel::Done { .. }))
+        .await;
+    assert_eq!(kept(&v), before);
+
+    // Nothing to repeat on a panel with an answer, or on one that is not a note's.
+    for target in [
+        Target::Note,
+        Target::Outbound,
+        Target::Inbound,
+        Target::Detail,
+    ] {
+        app.send(Cmd::Again(target));
+    }
+    app.quiet().await;
+
+    // The note itself: its relations are asked for once it is back.
+    app.send(Cmd::Timeout(Duration::ZERO));
+    let v = app.note_opened(NoteRef::Hits, hits_list, 0).await;
+    assert_eq!(v.note, Panel::TimedOut);
+    assert_eq!((&v.outbound, &v.inbound), (&Panel::Idle, &Panel::Idle));
+    app.send(Cmd::Again(Target::Outbound));
+    app.quiet().await;
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    app.send(Cmd::Again(Target::Note));
+    let v = app.note_settled().await;
+    assert!(matches!(v.outbound, Panel::Done { .. }));
+    assert!(matches!(v.inbound, Panel::Done { .. }));
+    assert_eq!(done(&v.notes).0, hits_list);
+
+    // A later page of the list that timed out is asked for at the same offset.
+    let v = app.asked_notes(Cmd::Reload).await;
+    let list = done(&v.notes).0;
+    app.until("note reloaded", |v| matches!(v.inbound, Panel::Done { .. }))
+        .await;
+    app.send(Cmd::Timeout(Duration::ZERO));
+    let v = app.asked_notes(Cmd::MoreNotes { list }).await;
+    assert_eq!(v.notes, Panel::TimedOut);
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    let v = app.asked_notes(Cmd::Again(Target::Notes)).await;
+    assert_eq!(done(&v.notes).1["pagination"]["offset"], 50);
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relations_too_large_are_asked_again_smaller() {
+    let fx = Fixture::new("note-large");
+    for id in ["hub", "fan", "other"] {
+        fx.note("one", id, id, "b", json!([]));
+    }
+    let link = |relation: String, src: &str, dst: &str, length: usize| {
+        fx.knowledge(
+            &["link", "--repo", "one"],
+            json!({"relation_id": relation, "src_id": src, "src_revision": 1, "dst_id": dst,
+                   "dst_revision": 1, "kind": "supports", "author": "t",
+                   "rationale": "x".repeat(length)}),
+        );
+    };
+    for i in 0..10 {
+        let id = format!("s{i}");
+        fx.note("one", &id, "small", "b", json!([]));
+        link(format!("in{i}"), &id, "hub", 12_000);
+        link(format!("out{i}"), "fan", &id, 12_000);
+    }
+    fx.note("one", "huge", "huge", "b", json!([]));
+    link("huge".into(), "huge", "other", 64 * 1024);
+    fx.max_line.set(64 * 1024);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    let limits = |v: &View| {
+        [&v.outbound, &v.inbound].map(|p| done(p).1["pagination"]["limit"].as_u64().unwrap())
+    };
+
+    for (word, expected) in [("hub", [50, 1]), ("fan", [1, 50])] {
+        let v = app.noted(query(word, NoteBy::Text)).await;
+        let v = app.note_opened(NoteRef::Hits, done(&v.notes).0, 0).await;
+        assert_eq!(limits(&v), expected, "{word}");
+        // The note opened from it starts at the largest page again.
+        let (from, list) = match word {
+            "hub" => (NoteRef::Inbound, done(&v.inbound).0),
+            _ => (NoteRef::Outbound, done(&v.outbound).0),
+        };
+        let v = app.note_opened(from, list, 0).await;
+        assert_eq!(limits(&v), [50, 50], "after {word}");
+    }
+    assert!(
+        app.seen.iter().all(|v| [&v.outbound, &v.inbound]
+            .into_iter()
+            .all(|p| !matches!(p, Panel::Failed { .. }))),
+        "a smaller page is asked for, not a failure shown"
+    );
+
+    // One relation that does not fit on its own is where the ladder ends.
+    let v = app.noted(query("huge", NoteBy::Text)).await;
+    let v = app.note_opened(NoteRef::Hits, done(&v.notes).0, 0).await;
+    assert!(
+        failed_as(&v.outbound, "payload_too_large"),
+        "{:?}",
+        v.outbound
+    );
+    assert!(matches!(v.inbound, Panel::Done { .. }));
+    app.send(Cmd::Again(Target::Outbound));
+    app.until("again", |v| v.outbound == Panel::Queued).await;
+    let v = app.until("answered", |v| !pending(&v.outbound)).await;
+    assert!(
+        failed_as(&v.outbound, "payload_too_large"),
+        "{:?}",
+        v.outbound
+    );
     app.assert_no_foreign_payload();
     app.stop().await;
 }

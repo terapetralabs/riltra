@@ -135,6 +135,26 @@ pub enum Pick {
     Changes,
 }
 
+/// Where a note to open is named. As with `Pick`, the window names a row only: the id and
+/// revision are read here from the payload the backend sent.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteRef {
+    /// A row of the note search.
+    Hits,
+    /// A code binding of the open definition, at the bound revision.
+    Linked,
+    Outbound,
+    Inbound,
+    /// What superseded the open note (`index` 0).
+    Superseded,
+    /// The head revision of the open note (`index` 0).
+    Current,
+}
+
+/// The open note and its relations.
+const OF_NOTE: [Target; 3] = [Target::Note, Target::Outbound, Target::Inbound];
+
 /// Everything a new note search replaces.
 const OF_NOTES: [Target; 4] = [
     Target::Notes,
@@ -260,6 +280,12 @@ pub enum Cmd {
     MoreNotes {
         list: u64,
     },
+    /// Open the note a row names; `list` names the list the row is on.
+    OpenNote {
+        from: NoteRef,
+        list: u64,
+        index: usize,
+    },
     /// Repeat the request of one knowledge panel that has no answer.
     Again(Target),
     Cancel(Target),
@@ -347,6 +373,10 @@ struct Session<E: Fn(View)> {
     /// What the detail panel was asked about.
     selector: Option<Value>,
     notes_page: Page,
+    /// What the note panel was asked about: `id`, and `revision` unless it is the head.
+    note_selector: Option<Value>,
+    outbound_page: Page,
+    inbound_page: Page,
 }
 
 impl<E: Fn(View)> Session<E> {
@@ -378,6 +408,8 @@ impl<E: Fn(View)> Session<E> {
     fn page(&mut self, target: Target) -> Option<&mut Page> {
         match target {
             Target::Notes => Some(&mut self.notes_page),
+            Target::Outbound => Some(&mut self.outbound_page),
+            Target::Inbound => Some(&mut self.inbound_page),
             _ => None,
         }
     }
@@ -406,14 +438,76 @@ impl<E: Fn(View)> Session<E> {
         self.publish();
     }
 
+    /// What a row of a note list or of the open note names, if that list is still shown:
+    /// the selector, and the code binding it was reached through.
+    fn noted(&self, from: NoteRef, list: u64, index: usize) -> Option<(Value, Option<u64>)> {
+        let panel = match from {
+            NoteRef::Hits => &self.view.notes,
+            NoteRef::Linked => &self.view.detail,
+            NoteRef::Outbound => &self.view.outbound,
+            NoteRef::Inbound => &self.view.inbound,
+            NoteRef::Superseded | NoteRef::Current => &self.view.note,
+        };
+        let Panel::Done {
+            list: shown,
+            data: Some(data),
+            ..
+        } = panel
+        else {
+            return None;
+        };
+        if *shown != list {
+            return None;
+        }
+        let result = &data["result"];
+        let one = (index == 0).then_some(result);
+        let (row, id, revision) = match from {
+            NoteRef::Hits => (result["hits"].get(index)?, "id", "revision"),
+            NoteRef::Linked => {
+                let linked = &data["anchors"][0]["context"]["data"]["knowledge"]["bindings"];
+                let row = linked["bindings"].get(index)?;
+                (row, "record_id", "record_revision")
+            }
+            NoteRef::Outbound => (result["relations"].get(index)?, "dst_id", "dst_revision"),
+            NoteRef::Inbound => (result["relations"].get(index)?, "src_id", "src_revision"),
+            NoteRef::Superseded => (one?.get("superseded_by")?, "id", "revision"),
+            NoteRef::Current => (one?, "id", "revision"),
+        };
+        let mut selector = json!({ "id": row[id].as_str()? });
+        if from != NoteRef::Current {
+            selector["revision"] = json!(row[revision].as_u64()?);
+        }
+        let binding = match from {
+            NoteRef::Linked => row["binding_id"].as_u64(),
+            _ => None,
+        };
+        Some((selector, binding))
+    }
+
+    /// `id` and `revision` of the note on screen: what its relations are asked about.
+    fn shown_note(&self) -> Option<Value> {
+        let Panel::Done {
+            data: Some(data), ..
+        } = &self.view.note
+        else {
+            return None;
+        };
+        let note = &data["result"];
+        Some(json!({ "id": note["id"], "revision": note["revision"] }))
+    }
+
     fn again(&mut self, target: Target) {
-        if target != Target::Notes {
+        if !OF_NOTES.contains(&target) {
             return;
         }
-        match &self.view.notes {
+        match self.panel(target) {
             // The store moved on: its later pages are of another list.
-            Panel::Failed { error, .. } if error == "conflict" => self.notes_page.from = None,
-            Panel::Failed { .. } | Panel::Cancelled | Panel::TimedOut => {}
+            Some(Panel::Failed { error, .. }) if error == "conflict" => {
+                if let Some(page) = self.page(target) {
+                    page.from = None;
+                }
+            }
+            Some(Panel::Failed { .. } | Panel::Cancelled | Panel::TimedOut) => {}
             _ => return,
         }
         self.enqueue(target);
@@ -580,6 +674,9 @@ impl<E: Fn(View)> Session<E> {
         self.view.note_binding = None;
         self.selector = None;
         self.notes_page = Page::default();
+        self.note_selector = None;
+        self.outbound_page = Page::default();
+        self.inbound_page = Page::default();
     }
 
     async fn open_folder(&mut self) {
@@ -647,6 +744,11 @@ impl<E: Fn(View)> Session<E> {
                         self.notes_page = Page::default();
                         self.enqueue(Target::Notes);
                     }
+                    if self.note_selector.is_some() {
+                        // Relations are asked for again once the note is back.
+                        self.drop_panels(&OF_NOTE).await;
+                        self.enqueue(Target::Note);
+                    }
                     self.publish();
                 }
             }
@@ -654,6 +756,7 @@ impl<E: Fn(View)> Session<E> {
                 if let Some(query) = query.checked().filter(|_| self.view.repo.is_some()) {
                     self.drop_panels(&OF_NOTES).await;
                     self.view.note_binding = None;
+                    self.note_selector = None;
                     self.notes_page = Page::default();
                     self.view.note_query = Some(query);
                     self.enqueue(Target::Notes);
@@ -661,6 +764,16 @@ impl<E: Fn(View)> Session<E> {
                 }
             }
             Cmd::MoreNotes { list } => self.more_notes(list),
+            Cmd::OpenNote { from, list, index } => {
+                // Read first: the row may be on a panel that is dropped next.
+                if let Some((selector, binding)) = self.noted(from, list, index) {
+                    self.drop_panels(&OF_NOTE).await;
+                    self.note_selector = Some(selector);
+                    self.view.note_binding = binding;
+                    self.enqueue(Target::Note);
+                    self.publish();
+                }
+            }
             Cmd::Again(target) => self.again(target),
             Cmd::Search { text, mode } => {
                 let text = text.trim().to_string();
@@ -819,8 +932,26 @@ impl<E: Fn(View)> Session<E> {
                 }
                 ("riltra_knowledge_search", args)
             }
-            // Nothing queues these yet: no command opens a note.
-            Target::Note | Target::Outbound | Target::Inbound => return,
+            Target::Note => {
+                let Some(mut args) = self.note_selector.clone() else {
+                    return;
+                };
+                args["repo"] = json!(repo);
+                ("riltra_knowledge_show", args)
+            }
+            Target::Outbound | Target::Inbound => {
+                let Some(mut args) = self.shown_note() else {
+                    return;
+                };
+                let (direction, rung) = match target {
+                    Target::Outbound => ("outbound", self.outbound_page.rung),
+                    _ => ("inbound", self.inbound_page.rung),
+                };
+                args["repo"] = json!(repo);
+                args["direction"] = json!(direction);
+                args["limit"] = json!(LADDER[rung]);
+                ("riltra_knowledge_related", args)
+            }
         };
         let sent = match &self.sidecar {
             Some(sidecar) => sidecar.send(tool, args).await,
@@ -933,6 +1064,13 @@ impl<E: Fn(View)> Session<E> {
                 Some(index) => self.accept(target, index, Some(payload)),
                 None => self.accept_repos(&payload),
             }
+            if target == Target::Note {
+                // Asked for at the id and revision this answer names.
+                self.outbound_page = Page::default();
+                self.inbound_page = Page::default();
+                self.enqueue(Target::Outbound);
+                self.enqueue(Target::Inbound);
+            }
         }
         self.publish();
     }
@@ -1031,6 +1169,9 @@ pub async fn run(
         queue: VecDeque::new(),
         selector: None,
         notes_page: Page::default(),
+        note_selector: None,
+        outbound_page: Page::default(),
+        inbound_page: Page::default(),
     };
     loop {
         // Take every waiting command before starting the next request.

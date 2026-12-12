@@ -49,6 +49,7 @@ mod paths;
 mod progress;
 mod provider_setup;
 mod registry;
+mod repair;
 mod repo_default;
 mod response;
 mod scan;

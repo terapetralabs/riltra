@@ -4,6 +4,17 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- Index repair guidance now comes from the core. `index status` and the
+  `index_status` member of `riltra_repo_status` end with a `repair` member
+  (`null`, or `condition`, `message` and the exact `command`). The next actions
+  of `riltra_project_overview` and `riltra_project_map` gain optional
+  `condition` and `command`, and the MCP errors `schema_outdated`,
+  `schema_ahead` and `concept_not_built` gain `condition` and `command`. A newer
+  schema names its condition and offers no command. Existing members and message
+  text are unchanged. See "Index repair guidance" in the capabilities guide.
+
 ## [0.4.3] - 2026-12-11
 
 The date is the publication target.

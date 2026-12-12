@@ -52,6 +52,10 @@ fn overview_cli_reports_no_index_without_writing_storage() {
     let report: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(report["repo"], "demo");
     assert_eq!(report["snapshot"]["status"], "no-index");
+    let action = &report["next_actions"][0];
+    assert_eq!(action["kind"], "build_index");
+    assert_eq!(action["condition"], "no_index");
+    assert_eq!(action["command"], "riltra index --repo demo");
     assert_eq!(text, String::from_utf8(second.stdout).unwrap());
     assert_eq!(
         stage2::snapshot(&home),

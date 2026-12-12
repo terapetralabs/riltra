@@ -36,6 +36,7 @@ use crate::docs;
 use crate::json;
 use crate::knowledge_store_absent;
 use crate::lexical;
+use crate::repair;
 use crate::{
     context, doctor, git, grep, ignore, index, knowledge, knowledge_binding, knowledge_search,
     knowledge_store, map, overview, packet, paths, registry, response, store,
@@ -1022,6 +1023,52 @@ fn tool_error(kind: &str, message: &str) -> CallToolResult {
     CallToolResult::structured_error(value)
 }
 
+/// A classified refusal that also names the verified repair condition and the
+/// exact command for it (`null` when no command applies, as for a newer schema).
+fn repair_error(
+    kind: &str,
+    message: &str,
+    condition: &str,
+    command: Option<String>,
+) -> CallToolResult {
+    let value = serde_json::json!({
+        "kind": kind,
+        "message": message,
+        "condition": condition,
+        "command": command,
+    });
+    #[cfg(feature = "semantic-knowledge")]
+    let value = {
+        let mut value = value;
+        json::sort_value_keys(&mut value);
+        value
+    };
+    CallToolResult::structured_error(value)
+}
+
+/// The refusal for an older schema, with the migration command.
+fn outdated_error(repo: &str, version: u32) -> CallToolResult {
+    repair_error(
+        "schema_outdated",
+        &outdated_message(repo, version),
+        repair::SCHEMA_OLDER,
+        Some(repair::index_status_command(repo)),
+    )
+}
+
+/// The refusal for a newer schema: the store stays untouched, no command.
+fn ahead_error(version: u32) -> CallToolResult {
+    repair_error(
+        "schema_ahead",
+        &format!(
+            "database schema v{version} is newer than supported v{}",
+            store::SCHEMA_VERSION
+        ),
+        repair::SCHEMA_NEWER,
+        None,
+    )
+}
+
 fn repo_status_doc(input: &RepoStatusInput) -> CallToolResult {
     let home = paths::config_dir();
     let reg = match registry::load(&paths::registry_path()) {
@@ -1060,7 +1107,7 @@ fn repo_status_doc(input: &RepoStatusInput) -> CallToolResult {
     let (_, ignore) = ignore::load_rules(&canon);
     let index_status = match index_status_doc(&home, &input.repo, &recorded) {
         Ok(text) => text,
-        Err((kind, message)) => return tool_error(kind, &message),
+        Err(error) => return error,
     };
     let mut value: serde_json::Value = match serde_json::from_str(&response::repo_status_json(
         &input.repo,
@@ -1091,9 +1138,9 @@ fn repo_status_doc(input: &RepoStatusInput) -> CallToolResult {
 /// One migration pointer for outdated schemas: actionable CLI instruction,
 /// identical for both index-reading tools.
 fn outdated_message(repo: &str, version: u32) -> String {
-    let quoted = crate::provider_setup::quote(crate::provider_setup::Shell::current(), repo);
     format!(
-        "index schema v{version} is outdated; run `riltra index status --repo {quoted}` with the CLI to migrate, then retry"
+        "index schema v{version} is outdated; run `{}` with the CLI to migrate, then retry",
+        repair::index_status_command(repo)
     )
 }
 
@@ -1136,11 +1183,7 @@ fn project_map_doc(input: &MapInput) -> CallToolResult {
     }
 }
 
-fn index_status_doc(
-    home: &Path,
-    repo: &str,
-    recorded: &str,
-) -> Result<String, (&'static str, String)> {
+fn index_status_doc(home: &Path, repo: &str, recorded: &str) -> Result<String, CallToolResult> {
     match store::open_read(&store::db_path(home, repo)) {
         store::IndexRead::Missing => Ok(response::index_status_json(
             repo,
@@ -1152,23 +1195,15 @@ fn index_status_doc(
             },
             false,
         )),
-        store::IndexRead::Outdated(version) => {
-            Err(("schema_outdated", outdated_message(repo, version)))
-        }
-        store::IndexRead::Ahead(version) => Err((
-            "schema_ahead",
-            format!(
-                "database schema v{version} is newer than supported v{}",
-                store::SCHEMA_VERSION
-            ),
-        )),
-        store::IndexRead::Error(message) => Err(("store_error", message)),
+        store::IndexRead::Outdated(version) => Err(outdated_error(repo, version)),
+        store::IndexRead::Ahead(version) => Err(ahead_error(version)),
+        store::IndexRead::Error(message) => Err(tool_error("store_error", &message)),
         store::IndexRead::Ready(mut conn) => {
             // The FTS flag reflects build capability, not revision content.
             let fts = store::fts_available(&conn);
             let tx = match conn.transaction() {
                 Ok(tx) => tx,
-                Err(e) => return Err(("store_error", e.to_string())),
+                Err(e) => return Err(tool_error("store_error", &e.to_string())),
             };
             let freshness = index::evaluate_tx(&tx, Path::new(recorded));
             let _ = tx.commit();
@@ -1315,16 +1350,8 @@ fn code_search_doc(input: &CodeSearchInput) -> CallToolResult {
             None,
             None,
         ),
-        store::IndexRead::Outdated(version) => {
-            tool_error("schema_outdated", &outdated_message(&input.repo, version))
-        }
-        store::IndexRead::Ahead(version) => tool_error(
-            "schema_ahead",
-            &format!(
-                "database schema v{version} is newer than supported v{}",
-                store::SCHEMA_VERSION
-            ),
-        ),
+        store::IndexRead::Outdated(version) => outdated_error(&input.repo, version),
+        store::IndexRead::Ahead(version) => ahead_error(version),
         store::IndexRead::Error(message) => tool_error("store_error", &message),
         store::IndexRead::Ready(mut conn) => {
             // One read transaction across snapshot read, verdict, and fact
@@ -1417,18 +1444,8 @@ fn grep_doc(input: &GrepInput, compact: bool) -> CallToolResult {
     };
     let outcome = match store::open_read(&store::db_path(&home, &input.repo)) {
         store::IndexRead::Missing => grep::grep_repo(&root, None, &req),
-        store::IndexRead::Outdated(version) => {
-            return tool_error("schema_outdated", &outdated_message(&input.repo, version))
-        }
-        store::IndexRead::Ahead(version) => {
-            return tool_error(
-                "schema_ahead",
-                &format!(
-                    "database schema v{version} is newer than supported v{}",
-                    store::SCHEMA_VERSION
-                ),
-            )
-        }
+        store::IndexRead::Outdated(version) => return outdated_error(&input.repo, version),
+        store::IndexRead::Ahead(version) => return ahead_error(version),
         store::IndexRead::Error(message) => return tool_error("store_error", &message),
         store::IndexRead::Ready(mut conn) => {
             let tx = match conn.transaction() {
@@ -1488,13 +1505,18 @@ fn query_doc(input: &QueryInput) -> CallToolResult {
             &input.text,
             expand,
         )),
-        store::IndexRead::Outdated(version) => tool_error(
+        store::IndexRead::Outdated(version) => repair_error(
             "schema_outdated",
             &lexical::outdated_message(&input.repo, version),
+            repair::SCHEMA_OLDER,
+            Some(repair::index_command(&input.repo)),
         ),
-        store::IndexRead::Ahead(version) => {
-            tool_error("schema_ahead", &lexical::ahead_message(version))
-        }
+        store::IndexRead::Ahead(version) => repair_error(
+            "schema_ahead",
+            &lexical::ahead_message(version),
+            repair::SCHEMA_NEWER,
+            None,
+        ),
         store::IndexRead::Error(message) => tool_error("store_error", &message),
         store::IndexRead::Ready(mut conn) => {
             match lexical::ready_document(
@@ -1506,7 +1528,12 @@ fn query_doc(input: &QueryInput) -> CallToolResult {
                 expand,
             ) {
                 Ok(text) => exact_doc(&text),
-                Err(refusal) => tool_error(refusal.kind, &refusal.message),
+                Err(refusal) => match refusal.repair {
+                    Some((condition, command)) => {
+                        repair_error(refusal.kind, &refusal.message, condition, command)
+                    }
+                    None => tool_error(refusal.kind, &refusal.message),
+                },
             }
         }
     }
@@ -1684,17 +1711,8 @@ fn resolve_name(
         store::IndexRead::Missing => Ok(index::TargetResolution::Doc(
             index::no_index_target_document(repo, query),
         )),
-        store::IndexRead::Outdated(version) => Err(tool_error(
-            "schema_outdated",
-            &outdated_message(repo, version),
-        )),
-        store::IndexRead::Ahead(version) => Err(tool_error(
-            "schema_ahead",
-            &format!(
-                "database schema v{version} is newer than supported v{}",
-                store::SCHEMA_VERSION
-            ),
-        )),
+        store::IndexRead::Outdated(version) => Err(outdated_error(repo, version)),
+        store::IndexRead::Ahead(version) => Err(ahead_error(version)),
         store::IndexRead::Error(message) => Err(tool_error("store_error", &message)),
         store::IndexRead::Ready(conn) => {
             index::resolve_target(&conn, repo, query).map_err(|e| tool_error("store_error", &e))
@@ -1894,16 +1912,8 @@ fn graph_doc(
     };
     match store::open_read(&store::db_path(&home, repo)) {
         store::IndexRead::Missing => missing_index(),
-        store::IndexRead::Outdated(version) => {
-            tool_error("schema_outdated", &outdated_message(repo, version))
-        }
-        store::IndexRead::Ahead(version) => tool_error(
-            "schema_ahead",
-            &format!(
-                "database schema v{version} is newer than supported v{}",
-                store::SCHEMA_VERSION
-            ),
-        ),
+        store::IndexRead::Outdated(version) => outdated_error(repo, version),
+        store::IndexRead::Ahead(version) => ahead_error(version),
         store::IndexRead::Error(message) => tool_error("store_error", &message),
         store::IndexRead::Ready(mut conn) => match prepared {
             Prepared::Edge(request, canon, validated) => {
@@ -2054,18 +2064,8 @@ fn packet_doc_with_home(input: PacketInput, config_home: &Path) -> CallToolResul
     };
     let result = match store::open_read(&store::db_path(&home, &input.repo)) {
         store::IndexRead::Missing => Ok(packet::no_index(&input.repo, &request)),
-        store::IndexRead::Outdated(v) => {
-            return tool_error("schema_outdated", &outdated_message(&input.repo, v))
-        }
-        store::IndexRead::Ahead(v) => {
-            return tool_error(
-                "schema_ahead",
-                &format!(
-                    "database schema v{v} is newer than supported v{}",
-                    store::SCHEMA_VERSION
-                ),
-            )
-        }
+        store::IndexRead::Outdated(v) => return outdated_error(&input.repo, v),
+        store::IndexRead::Ahead(v) => return ahead_error(v),
         store::IndexRead::Error(e) => return tool_error("store_error", &e),
         store::IndexRead::Ready(mut conn) => {
             packet::query_conn_classified(&mut conn, &home, &entry, &input.repo, &root, &request)
@@ -2162,16 +2162,8 @@ fn context_doc(input: &ContextInput) -> CallToolResult {
     }
     match store::open_read(&store::db_path(&home, &input.repo)) {
         store::IndexRead::Missing => missing_index(),
-        store::IndexRead::Outdated(version) => {
-            tool_error("schema_outdated", &outdated_message(&input.repo, version))
-        }
-        store::IndexRead::Ahead(version) => tool_error(
-            "schema_ahead",
-            &format!(
-                "database schema v{version} is newer than supported v{}",
-                store::SCHEMA_VERSION
-            ),
-        ),
+        store::IndexRead::Outdated(version) => outdated_error(&input.repo, version),
+        store::IndexRead::Ahead(version) => ahead_error(version),
         store::IndexRead::Error(message) => tool_error("store_error", &message),
         store::IndexRead::Ready(mut conn) => {
             let result = match context::query_conn(

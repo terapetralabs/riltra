@@ -917,6 +917,46 @@ Exit codes follow the CLI contract. An unknown repository, a moved root, or a
 storage error exits with 3. A usage error exits with 2. Every other case,
 including a missing or outdated index, exits with 0.
 
+## Index repair guidance
+
+The core, not the client, words the repair of a non-fresh index. A client shows
+these strings and never composes its own message or command. Every member below
+is additive; no existing member changed its meaning.
+
+Conditions are fixed strings: `no_index`, `stale`, `schema_older`,
+`schema_newer`, `graph_proof_incompatible`, `concept_not_built`. A command is
+offered only for a condition the backend verified, and the repository name is
+quoted for the shell of the platform the binary runs on (PowerShell on Windows,
+POSIX `sh` elsewhere).
+
+- **`riltra index status` and the `index_status` member of `riltra_repo_status`**
+  (one document) end with `"repair"`, after `snapshot`: `null`, or
+  `{"condition","message","command"}`. `no_index` covers `no-index` and
+  `no-snapshot`; `stale` covers a `stale` verdict. Both carry
+  `riltra index --repo <name>`. A `fresh` verdict, and an `unknown` verdict for
+  a reason a reindex may not fix (`root-unreadable`, `db-unreadable`,
+  `content-unverifiable`), report `null`. A reader that finds no `repair` key
+  is talking to a core older than this field and must not read it as `null`.
+- **`next_actions` of `riltra_project_overview` and `riltra_project_map`**
+  gain optional `condition` and `command`, after `reason`, present only on
+  actions that repair an index. `build_index`: `no_index` with
+  `riltra index --repo <name>`. `review_freshness` for a snapshot that is not
+  fresh: `stale` with `riltra index --repo <name>` only when the verdict is
+  `stale`; an `unknown` snapshot has neither member. `refresh_index` for an
+  older schema: `schema_older` with `riltra index status --repo <name>`, which
+  migrates and writes the store, so it needs the user's approval. `refresh_index`
+  for stored relationships that fail the graph-proof check:
+  `graph_proof_incompatible` with `riltra index --full --repo <name>`.
+  `use_compatible_build` for a newer schema: `schema_newer` with **no**
+  `command`: a `condition` without a `command` means no command applies (do not
+  reindex). The `reason` stays the human sentence.
+- **MCP errors** `schema_outdated`, `schema_ahead` and `concept_not_built` gain
+  `condition` and `command` beside `kind` and `message`. `command` is `null` for
+  `schema_ahead`. `schema_outdated` carries `riltra index status --repo <name>`
+  for every tool except `riltra_code_query`, which carries
+  `riltra index --repo <name>` because concept search needs a rebuild. The CLI
+  prints the same `message` text on stderr; it has no JSON error body.
+
 ## Optional semantic knowledge search
 
 The default-off `semantic-knowledge` build feature adds local vector search

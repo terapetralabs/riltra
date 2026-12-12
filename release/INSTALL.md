@@ -23,11 +23,11 @@ the GitHub release, verify the checksum, and then install. To use a local
 archive instead, pass it explicitly:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -ArchivePath .\riltra-0.4.3-windows-x64.zip
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -ArchivePath .\riltra-0.4.4-windows-x64.zip
 ```
 
 ```sh
-sh install.sh --archive ./riltra-0.4.3-linux-x64.tar.gz
+sh install.sh --archive ./riltra-0.4.4-linux-x64.tar.gz
 ```
 
 The archive and its `.sha256` must sit together. A missing, malformed, or
@@ -59,18 +59,18 @@ payload and are not removed by reinstalling.
 Check the installed version with `riltra --version`, then review the [published
 releases](https://github.com/terapetralabs/riltra/releases) and their notes for
 the version you want. To update an archive install, run the same installer
-again with that version selected. The scripts currently default to `0.4.3`. If you run the scripts from a
-source checkout before the `0.4.3` assets are published, the default cannot be
+again with that version selected. The scripts currently default to `0.4.4`. If you run the scripts from a
+source checkout before the `0.4.4` assets are published, the default cannot be
 downloaded: select a version already listed on the releases page explicitly.
 Pass the version listed on the release page without the leading `v` when
-selecting another release (these examples select the published `0.4.2`):
+selecting another release (these examples select the published `0.4.3`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version 0.4.2
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version 0.4.3
 ```
 
 ```sh
-sh install.sh --version 0.4.2
+sh install.sh --version 0.4.3
 ```
 
 The installers verify the archive's adjacent SHA-256 file and replace the

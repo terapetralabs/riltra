@@ -1880,7 +1880,12 @@ fn flow_text(flow: &Flow) -> String {
             ));
         }
     }
-    lines.push(format!("Trace: `{}`", one_line(&flow.trace_command)));
+    // Its own paragraph: an unpaired backtick above must not open a span here.
+    lines.push(String::new());
+    lines.push(format!(
+        "Trace: {}",
+        code_span(&one_line(&flow.trace_command))
+    ));
     lines.join("\n")
 }
 
@@ -1918,6 +1923,23 @@ fn omissions_section(map: &AreaMap) -> String {
 /// Line breaks become spaces so a name cannot split a Markdown line.
 fn one_line(text: &str) -> String {
     text.replace(['\r', '\n'], " ")
+}
+
+/// A CommonMark code span that holds `text` whole: the delimiter is one
+/// backtick longer than any run inside, with one space of padding where an edge
+/// would otherwise join the delimiter or be stripped.
+fn code_span(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`')
+        || text.ends_with('`')
+        || (text.starts_with(' ') && text.ends_with(' '))
+    {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
 }
 
 /// A table cell: one line, with `|` escaped.
@@ -3306,6 +3328,86 @@ mod tests {
         assert!(body.area_paths.is_empty());
     }
 
+    /// Reads a code span as CommonMark does: the first backtick run opens it,
+    /// the next run of the same length closes it, and one space is stripped
+    /// from each side when both are there.
+    fn read_code_span(line: &str) -> Option<(String, &str)> {
+        let open = line.len() - line.trim_start_matches('`').len();
+        let mut at = open;
+        while let Some(found) = line[at..].find('`') {
+            let start = at + found;
+            let run = line[start..].len() - line[start..].trim_start_matches('`').len();
+            if run == open && open > 0 {
+                let mut body = &line[open..start];
+                if body.starts_with(' ') && body.ends_with(' ') && !body.trim().is_empty() {
+                    body = &body[1..body.len() - 1];
+                }
+                return Some((body.to_string(), &line[start + run..]));
+            }
+            at = start + run;
+        }
+        None
+    }
+
+    #[test]
+    fn markdown_trace_command_stays_in_one_code_span() {
+        let path_commands = ["a`b.rs", "a``b`c.rs", "`a.rs", "a.rs`"]
+            .map(|path| trace_command(Shell::PowerShell, "r", path, 1, 4));
+        // A backtick at either edge of the span content needs space padding.
+        let edges = ["`a", "a`", "``", " a "].map(str::to_string);
+        for command in path_commands.into_iter().chain(edges) {
+            let mut flow = sample_flow("a", Vec::new());
+            flow.trace_command = command.clone();
+            let mut map = fixed_map(1);
+            map.flows = vec![flow];
+            let text = render_markdown(&map);
+            let line = text
+                .lines()
+                .find_map(|line| line.strip_prefix("Trace: "))
+                .unwrap();
+            assert_eq!(read_code_span(line), Some((command, "")), "{line}");
+        }
+    }
+
+    /// The code spans of one paragraph: a backtick run with no later run of the
+    /// same length is plain text. Spans may cross lines.
+    fn code_spans(mut rest: &str) -> Vec<String> {
+        let mut spans = Vec::new();
+        while let Some(found) = rest.find('`') {
+            rest = &rest[found..];
+            match read_code_span(rest) {
+                Some((body, after)) => {
+                    spans.push(body);
+                    rest = after;
+                }
+                None => rest = rest.trim_start_matches('`'),
+            }
+        }
+        spans
+    }
+
+    #[test]
+    fn markdown_trace_command_is_not_opened_by_an_earlier_line() {
+        let command = trace_command(Shell::PowerShell, "r", "a`b.rs", 1, 4);
+        let definition = FlowDefinition {
+            path: "a`b.rs".to_string(),
+            line: 3,
+            col: 1,
+            name: None,
+            distance: 1,
+        };
+        let mut flow = sample_flow("a", vec![definition]);
+        flow.trace_command = command.clone();
+        let mut map = fixed_map(1);
+        map.flows = vec![flow];
+        let text = render_markdown(&map);
+        let paragraph = text
+            .split("\n\n")
+            .find(|block| block.contains("Trace: "))
+            .unwrap();
+        assert!(code_spans(paragraph).contains(&command), "{paragraph}");
+    }
+
     #[test]
     fn flow_trace_command_is_quoted() {
         assert_eq!(
@@ -3796,6 +3898,7 @@ mod tests {
             "- crates/a → crates/b (Unverified)",
             "Definitions reached:",
             "- crates/b/lib.rs:1 helper (distance 1)",
+            "",
             "Trace: `riltra trace --repo demo --path crates/a/main.rs --line 1 --col 1 --depth 3`",
             "",
             "## Next actions",

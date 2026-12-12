@@ -4,6 +4,10 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-12
+
+The date is the publication target.
+
 ### Added
 
 - Index repair guidance now comes from the core. `index status` and the
@@ -13,7 +17,14 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
   `condition` and `command`, and the MCP errors `schema_outdated`,
   `schema_ahead` and `concept_not_built` gain `condition` and `command`. A newer
   schema names its condition and offers no command. Existing members and message
-  text are unchanged. See "Index repair guidance" in the capabilities guide.
+  text are unchanged. A `stale` verdict whose only reason is `dirty` names no
+  repair, because a rebuild does not clear it. See "Index repair guidance" in the
+  capabilities guide.
+
+### Fixed
+
+- In `map --format markdown`, a flow's trace command stays in one code span when
+  a file path or repository name contains a backtick.
 
 ## [0.4.3] - 2026-12-11
 

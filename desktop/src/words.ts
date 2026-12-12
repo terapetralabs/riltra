@@ -27,7 +27,7 @@ export function indexWords(index: IndexState): string {
 
 export const busy = (p: Panel) => p.state === "loading" || p.state === "queued";
 
-/** Where an edge's call is: core 0.4.3 sends the file and a byte range, no caller name. */
+/** Where an edge's call is: the core sends the file and a byte range, no caller name. */
 export const callSite = (edge: any) =>
   edge.caller_span ? `${edge.caller_path} bytes ${edge.caller_span[0]}–${edge.caller_span[1]}` : edge.caller_path;
 

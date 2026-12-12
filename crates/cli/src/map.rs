@@ -1206,7 +1206,7 @@ fn with_snapshot(
     }
     if status != SnapshotState::Fresh {
         // Only a verified `stale` verdict names a repair; `unknown` does not.
-        let stale = status == SnapshotState::Stale;
+        let stale = status == SnapshotState::Stale && repair::rebuild_can_clear(&reasons);
         next_actions.push(NextAction {
             condition: stale.then_some(repair::STALE),
             command: stale.then(|| repair::index_command(repo)),

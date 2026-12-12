@@ -57,7 +57,7 @@ pub fn for_freshness(repo: &str, status: &str, reasons: &[String]) -> Option<Rep
             command: Some(index_command(repo)),
         });
     }
-    if status == "stale" {
+    if status == "stale" && rebuild_can_clear(reasons) {
         return Some(Repair {
             condition: STALE,
             message:
@@ -66,6 +66,12 @@ pub fn for_freshness(repo: &str, status: &str, reasons: &[String]) -> Option<Rep
         });
     }
     None
+}
+
+/// Whether a `stale` verdict has a reason a rebuild removes. `dirty` alone stays after
+/// a rebuild of a dirty worktree, so it names no mismatch and no command.
+pub fn rebuild_can_clear(reasons: &[String]) -> bool {
+    reasons.iter().any(|r| r != "dirty")
 }
 
 /// `null`, or `{"condition":..,"message":..,"command":..|null}`.
@@ -126,6 +132,8 @@ mod tests {
     #[test]
     fn fresh_and_unverifiable_have_no_repair() {
         assert!(for_freshness("demo", "fresh", &[]).is_none());
+        assert!(for_freshness("demo", "stale", &reasons(&["dirty"])).is_none());
+        assert!(for_freshness("demo", "stale", &reasons(&["dirty", "head-changed"])).is_some());
         for reason in ["root-unreadable", "db-unreadable", "content-unverifiable"] {
             assert!(for_freshness("demo", "unknown", &reasons(&[reason])).is_none());
         }

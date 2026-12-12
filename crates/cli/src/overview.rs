@@ -354,7 +354,8 @@ pub fn collect(home: &Path, repo: &str, root: &Path) -> Result<ProjectOverview, 
             }
             if value.snapshot.status != SnapshotState::Fresh {
                 // Only a verified `stale` verdict names a repair; `unknown` does not.
-                let stale = value.snapshot.status == SnapshotState::Stale;
+                let stale = value.snapshot.status == SnapshotState::Stale
+                    && repair::rebuild_can_clear(&value.snapshot.reasons);
                 value.next_actions.push(NextAction {
                     condition: stale.then_some(repair::STALE),
                     command: stale.then(|| repair::index_command(repo)),

@@ -1183,6 +1183,7 @@ fn project_map_doc(input: &MapInput) -> CallToolResult {
     }
 }
 
+#[cfg_attr(feature = "semantic-knowledge", allow(clippy::result_large_err))]
 fn index_status_doc(home: &Path, repo: &str, recorded: &str) -> Result<String, CallToolResult> {
     match store::open_read(&store::db_path(home, repo)) {
         store::IndexRead::Missing => Ok(response::index_status_json(

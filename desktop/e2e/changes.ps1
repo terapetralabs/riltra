@@ -173,8 +173,14 @@ c.close()
     Check 'proof : the inspector withholds relations and names the proof' ($side -match 'Withheld: graph_proof incompatible' -and $side -match 'graph_proof\s+incompatible') ($side -replace '\s+', ' ')
     Check 'proof : the omission is listed' ((Body) -match 'graph_proof_incompatible')
     Shot '12-proof'
-    $null = Page-Eval "document.querySelector('#proof-strip .command button').focus(); true"
-    $copied = Check-Copy 'proof : the full reindex command is copied' 'riltra index --full --repo proof'
+    # Without the repair contract the window has no button, and the fixture reindexes itself.
+    $copied = 'riltra index --full --repo proof'
+    if ($RepairContract) {
+        $null = Page-Eval "document.querySelector('#proof-strip .command button').focus(); true"
+        $copied = Check-Copy 'proof : the full reindex command is copied' $copied
+    } else {
+        Check 'proof : no command the core did not send' (-not (Page-Eval "!!document.querySelector('#proof-strip .command')"))
+    }
     Set-Content (Join-Path $extra 'line.ps1') "Set-Alias riltra '$($core.Replace("'", "''"))'`n$copied`nexit `$LASTEXITCODE"
     $env:RILTRA_HOME = $home9
     $p = Start-Process pwsh -ArgumentList '-NoProfile', '-File', 'line.ps1' -WorkingDirectory $extra -Wait -PassThru -WindowStyle Hidden
@@ -189,8 +195,13 @@ c.close()
     $null = Page-Send 'Input.insertText' @{ text = 'load' }
     Key 'Enter'
     Check 'concept : the window shows the core message' (Wait-Text 'results' 'concept search table .* was never built') (Text 'results')
-    $null = Page-Eval "document.querySelector('#results .command button').focus(); true"
-    $copied = Check-Copy 'concept : the core rebuild command is copied' 'riltra index --repo concept'
+    $copied = 'riltra index --repo concept'
+    if ($RepairContract) {
+        $null = Page-Eval "document.querySelector('#results .command button').focus(); true"
+        $copied = Check-Copy 'concept : the core rebuild command is copied' $copied
+    } else {
+        Check 'concept : no command the core did not send' (-not (Page-Eval "!!document.querySelector('#results .command')"))
+    }
     Set-Content (Join-Path $extra 'line.ps1') "Set-Alias riltra '$($core.Replace("'", "''"))'`n$copied`nexit `$LASTEXITCODE"
     $env:RILTRA_HOME = $home9
     $p = Start-Process pwsh -ArgumentList '-NoProfile', '-File', 'line.ps1' -WorkingDirectory $extra -Wait -PassThru -WindowStyle Hidden
@@ -237,8 +248,12 @@ c.close()
     Check 'checks : a limit count and its paths are apart' ($limits -match '× \d+ \S' -and $limits -notmatch '× \d+[^\d\s]') ($limits -replace '\s+', ' ')
     $side = Page-Eval "document.querySelector('aside').innerText"
     Check 'checks : the project instruction is quoted with its line' ($side -match 'AGENTS\.md:\d+' -and $side -match 'cargo test')
-    $null = Page-Eval "document.querySelector('aside .command button').focus(); true"
-    $null = Check-Copy 'checks : the command is copied, never run' 'riltra index --repo chg'
+    if ($RepairContract) {
+        $null = Page-Eval "document.querySelector('aside .command button').focus(); true"
+        $null = Check-Copy 'checks : the command is copied, never run' 'riltra index --repo chg'
+    } else {
+        Check 'checks : no command the core did not send' (-not (Page-Eval "!!document.querySelector('aside .command')"))
+    }
     Shot '13-changes'
 
     Load-Scope 'staged'

@@ -15,6 +15,9 @@ param(
     [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
+# shortcut: the pinned core is older than the repair contract and sends no command, so the
+# window offers none. Set this to $true when $CoreSha moves to a core that sends them.
+$RepairContract = $false
 $product = 'Riltra Desktop P0'
 $install = Join-Path $env:LOCALAPPDATA $product
 $data = Join-Path $env:LOCALAPPDATA 'dev.riltra.desktop.p0'
@@ -403,7 +406,11 @@ try {
     Select-Repo 'bare'
     Check 'no index : top bar' (Wait-Text 'index-status' 'Index: no-index') (Text 'index-status')
     Check 'no index : map is unavailable, not an empty list' (Wait-Text 'map-state' 'Map unavailable\. no-index') (Text 'map-state')
-    Check 'no index : remediation command' ((Text 'strip') -match 'riltra index --repo bare')
+    if ($RepairContract) {
+        Check 'no index : remediation command' ((Text 'strip') -match 'riltra index --repo bare')
+    } else {
+        Check 'no index : no command the core did not send' ((Text 'strip') -notmatch 'riltra index')
+    }
     Shot '2-no-index'
     Select-Repo 'two'
     Check 'stale : reasons shown' (Wait-Text 'index-status' 'stale:.*head-changed') (Text 'index-status')
@@ -584,6 +591,10 @@ try {
     foreach ($i in 0..2) {
         Select-Repo $names[$i]
         $null = Wait-Until { if ((Text 'strip') -match 'no-index') { $true } } 15
+        if (-not $RepairContract) {
+            Check "copy $i : no command the core did not send" (-not (Page-Eval "!!document.querySelector('#strip .command')"))
+            continue
+        }
         $label = Page-Eval "(() => { const b = document.querySelector('#strip .command button'); b?.focus(); return b?.innerText ?? '' })()"
         Check "copy $i : the button names PowerShell" ($label -eq 'Copy PowerShell command') $label
         $copied = Check-Copy "copy $i : clipboard holds the quoted command" "riltra index --repo $($quoted[$i])"

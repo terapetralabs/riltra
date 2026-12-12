@@ -8,11 +8,11 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use riltra_desktop::session::{
-    self, Cmd, Config, FolderState, Mode, NoteBy, NoteQuery, NoteRef, Panel, Pick, Scope, Target,
-    View,
+    self, Cmd, CodeTab, Config, FolderState, Mode, NoteBy, NoteQuery, NoteRef, Panel, Pick, Scope,
+    Screen, Target, View,
 };
 use riltra_desktop::sidecar::Launch;
-use riltra_desktop::verdict::IndexState;
+use riltra_desktop::verdict::{IndexState, Repair};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
@@ -173,11 +173,21 @@ impl Fixture {
     }
 
     fn app_with(&self, bin: PathBuf, saved: Option<&str>) -> App {
+        self.app_with_path(bin, saved, None)
+    }
+
+    fn app_with_path(
+        &self,
+        bin: PathBuf,
+        saved: Option<&str>,
+        isolated_path: Option<PathBuf>,
+    ) -> App {
         let path = std::env::join_paths(
             std::iter::once(self.path("shim"))
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
+        let path = isolated_path.map(Into::into).unwrap_or(path);
         let config = Config {
             launch: Launch {
                 bin,
@@ -349,6 +359,48 @@ async fn missing_folder_empty_registry_and_broken_registry_differ() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn indexed_repository_when_git_is_missing() {
+    let fx = Fixture::new("missing-git");
+    let empty = fx.path("no-git");
+    std::fs::create_dir_all(&empty).unwrap();
+    let isolated_core = empty.join(if cfg!(windows) { "core.exe" } else { "core" });
+    std::fs::copy(core(), &isolated_core).unwrap();
+    if cfg!(windows) {
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"));
+        for dir in [windows.join("System32"), windows] {
+            assert!(
+                !dir.join("git.exe").is_file(),
+                "Git is discoverable outside PATH in {}",
+                dir.display()
+            );
+        }
+    }
+    let mut app = fx.app_with_path(isolated_core, Some("home"), Some(empty));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app
+        .until("status and map finished", |v| {
+            !pending(&v.status)
+                && !pending(&v.map)
+                && v.status != Panel::Idle
+                && v.map != Panel::Idle
+        })
+        .await;
+    let (_, status) = done(&v.status);
+    assert_eq!(status["git"]["present"], true);
+    assert_eq!(status["git"]["valid"], false);
+    assert!(matches!(
+        index_of(&v.status),
+        IndexState::Stale { .. } | IndexState::Unknown { .. }
+    ));
+    assert!(matches!(
+        index_of(&v.map),
+        IndexState::Stale { .. } | IndexState::Unknown { .. }
+    ));
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn no_index_stale_and_schema_mismatch_are_distinct_states() {
     let fx = Fixture::new("states");
     let mut app = fx.app(Some("home"));
@@ -404,6 +456,52 @@ async fn no_index_stale_and_schema_mismatch_are_distinct_states() {
         assert_eq!(index_of(&v.status), &expected);
         assert_eq!(index_of(&v.map), &expected);
     }
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+fn repair_of(panel: &Panel) -> Option<&Repair> {
+    match panel {
+        Panel::Done { repair, .. } => repair.as_ref(),
+        _ => None,
+    }
+}
+
+/// What the core itself put in `index_status.repair`, read from the payload kept unchanged.
+fn core_repair(panel: &Panel) -> Option<Repair> {
+    let Panel::Done {
+        data: Some(data), ..
+    } = panel
+    else {
+        return None;
+    };
+    let repair = &data["index_status"]["repair"];
+    Some(Repair {
+        condition: repair["condition"].as_str()?.to_string(),
+        message: repair["message"].as_str().map(String::from),
+        command: repair["command"].as_str().map(String::from),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn index_repair_guidance_is_only_what_the_core_sent() {
+    let fx = Fixture::new("repair-guidance");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("bare".into()));
+    let v = app.loaded("bare").await;
+    // Whatever core is bundled, the panel holds the core's guidance and nothing of its own.
+    assert_eq!(repair_of(&v.status), core_repair(&v.status).as_ref());
+    // A core that has the repair contract names the command; the check runs when one is given.
+    if std::env::var_os("RILTRA_TEST_CORE_REPAIR").is_some() {
+        let repair = repair_of(&v.status).expect("a repair for a repository with no index");
+        assert_eq!(repair.condition, "no_index");
+        assert_eq!(repair.command.as_deref(), Some("riltra index --repo bare"));
+    }
+    // A healthy index has none.
+    app.send(Cmd::Select("two".into()));
+    let v = app.loaded("two").await;
+    assert_eq!(repair_of(&v.status), None);
     app.assert_no_foreign_payload();
     app.stop().await;
 }
@@ -551,6 +649,273 @@ impl App {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn definition_history_reloads_and_is_cleared_on_repo_change() {
+    let fx = Fixture::new("definition-history");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    let v = app.searched("n", Mode::Name).await;
+    let (search_list, found) = done(&v.search);
+    let rows = found["results"].as_array().unwrap();
+    let main = rows.iter().position(|r| r["name"] == "main").unwrap();
+    let one = rows.iter().position(|r| r["name"] == "one").unwrap();
+    let v = app.opened(Pick::Results, search_list, main).await;
+    let stale_location = v.location_generation;
+    let main_list = done(&v.detail).0;
+    let main_anchor = done(&v.detail).1["anchors"][0]["resolved"].clone();
+    app.send(Cmd::SetCodeTab {
+        tab: CodeTab::Source,
+        list: main_list,
+    });
+    app.until("source tab", |v| v.code_tab == CodeTab::Source)
+        .await;
+    let v = app.opened(Pick::Results, search_list, one).await;
+    let one_list = done(&v.detail).0;
+    app.send(Cmd::ShowResults {
+        screen: Screen::Code,
+        generation: stale_location,
+    });
+    let one_anchor = done(&v.detail).1["anchors"][0]["resolved"].clone();
+    app.send(Cmd::SetCodeTab {
+        tab: CodeTab::Impact,
+        list: one_list,
+    });
+    let v = app
+        .until("impact tab", |v| v.code_tab == CodeTab::Impact)
+        .await;
+    assert!(v.can_go_back);
+    assert!(
+        v.history_inspector,
+        "stale pane action must not hide the new definition"
+    );
+    let first_move = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("back", |v| {
+            v.history_move > first_move && matches!(v.detail, Panel::Done { .. })
+        })
+        .await;
+    assert_ne!(done(&v.detail).0, main_list);
+    assert_eq!(done(&v.detail).1["anchors"][0]["resolved"], main_anchor);
+    assert_eq!(v.code_tab, CodeTab::Source);
+    assert_eq!(v.impact, Panel::Idle);
+    assert!(v.can_go_forward);
+    let back_move = v.history_move;
+    app.send(Cmd::SetCodeTab {
+        tab: CodeTab::Relations,
+        list: one_list,
+    });
+    app.send(Cmd::Forward);
+    let v = app
+        .until("forward", |v| {
+            v.history_move > back_move && matches!(v.detail, Panel::Done { .. })
+        })
+        .await;
+    assert_ne!(done(&v.detail).0, one_list);
+    assert_eq!(done(&v.detail).1["anchors"][0]["resolved"], one_anchor);
+    assert_eq!(v.code_tab, CodeTab::Impact);
+    assert!(v.can_go_back);
+    let forward_move = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("back again", |v| {
+            v.history_move > forward_move && matches!(v.detail, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.code_tab, CodeTab::Source);
+    assert_eq!(done(&v.detail).1["anchors"][0]["resolved"], main_anchor);
+
+    app.send(Cmd::Select("two".into()));
+    let v = app.loaded("two").await;
+    assert!(!v.can_go_back && !v.can_go_forward);
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn history_restores_views_and_reloads_inactive_panels() {
+    let fx = Fixture::new("view-history");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.send(Cmd::Navigate(Screen::Changes));
+    let v = app
+        .until("changes", |v| {
+            v.screen == Screen::Changes
+                && matches!(v.changes, Panel::Done { .. })
+                && matches!(v.checks, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.changeset.as_ref().unwrap().scope, Scope::All);
+    app.send(Cmd::Changes {
+        scope: Scope::Staged,
+        base: None,
+    });
+    let v = app
+        .until("staged", |v| {
+            v.changeset
+                .as_ref()
+                .is_some_and(|c| c.scope == Scope::Staged)
+                && matches!(v.changes, Panel::Done { .. })
+                && matches!(v.checks, Panel::Done { .. })
+        })
+        .await;
+    let stale_generation = v.navigation_generation;
+    let folder = v.folder_path.clone();
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("back to all", |v| {
+            v.history_move > before
+                && v.changeset.as_ref().is_some_and(|c| c.scope == Scope::All)
+                && matches!(v.changes, Panel::Done { .. })
+                && matches!(v.checks, Panel::Done { .. })
+        })
+        .await;
+    assert!(v.can_go_forward);
+    app.send(Cmd::UiChanges {
+        scope: Scope::Staged,
+        base: None,
+        screen: Screen::Changes,
+        repo: "one".into(),
+        folder,
+        generation: stale_generation,
+    });
+    app.quiet().await;
+    let change_list = done(&v.changes).0;
+    let v = app.searched("one", Mode::Name).await;
+    assert_eq!(v.screen, Screen::Code);
+    app.send(Cmd::UiChanges {
+        scope: Scope::Staged,
+        base: None,
+        screen: Screen::Changes,
+        repo: "one".into(),
+        folder: v.folder_path.clone(),
+        generation: v.navigation_generation,
+    });
+    app.quiet().await;
+    let code_list = done(&v.search).0;
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("back to changes", |v| {
+            v.history_move > before
+                && v.screen == Screen::Changes
+                && matches!(v.changes, Panel::Done { .. })
+                && matches!(v.checks, Panel::Done { .. })
+        })
+        .await;
+    assert_ne!(done(&v.changes).0, change_list);
+    let before = v.history_move;
+    app.send(Cmd::Forward);
+    let v = app
+        .until("forward to code", |v| {
+            v.history_move > before
+                && v.screen == Screen::Code
+                && matches!(v.search, Panel::Done { .. })
+        })
+        .await;
+    assert_ne!(done(&v.search).0, code_list);
+    app.send(Cmd::Navigate(Screen::Changes));
+    let v = app
+        .until("changes reloaded", |v| {
+            v.screen == Screen::Changes
+                && matches!(v.changes, Panel::Done { .. })
+                && matches!(v.checks, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.changeset.as_ref().unwrap().scope, Scope::All);
+    app.send(Cmd::Select("two".into()));
+    let v = app.loaded("two").await;
+    assert!(!v.can_go_back && !v.can_go_forward);
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn history_refreshes_index_status_and_preserves_results_pane() {
+    let fx = Fixture::new("history-freshness");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    assert_eq!(index_of(&v.status), &IndexState::Fresh);
+    let v = app.searched("one", Mode::Name).await;
+    let v = app.opened(Pick::Results, done(&v.search).0, 0).await;
+    assert!(v.history_inspector);
+    app.send(Cmd::ShowResults {
+        screen: Screen::Code,
+        generation: v.location_generation,
+    });
+    app.until("results pane", |v| !v.history_inspector).await;
+    app.send(Cmd::Navigate(Screen::Overview));
+    let v = app
+        .until("overview", |v| v.screen == Screen::Overview)
+        .await;
+    std::fs::write(
+        fx.path("one/src/main.rs"),
+        "fn main() {}\nfn one() { changed(); }\n",
+    )
+    .unwrap();
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("refreshed code", |v| {
+            v.screen == Screen::Code
+                && v.history_move > before
+                && matches!(v.status, Panel::Done { .. })
+                && matches!(v.detail, Panel::Done { .. })
+        })
+        .await;
+    assert!(!v.history_inspector);
+    assert!(matches!(index_of(&v.status), IndexState::Stale { .. }));
+    assert_ne!(
+        done(&v.detail).1["anchors"][0]["source_reason"],
+        Value::Null
+    );
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn consecutive_note_filters_from_one_view_are_both_applied() {
+    let fx = Fixture::new("history-filters");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.send(Cmd::Navigate(Screen::Knowledge));
+    let v = app
+        .until("knowledge", |v| v.screen == Screen::Knowledge)
+        .await;
+    let mut first = query("note", NoteBy::Text);
+    first.archived = true;
+    let mut second = first.clone();
+    second.superseded = true;
+    for query in [first, second] {
+        app.send(Cmd::UiSearchNotes {
+            query,
+            screen: Screen::Knowledge,
+            repo: "one".into(),
+            folder: v.folder_path.clone(),
+            generation: v.navigation_generation,
+        });
+    }
+    let v = app
+        .until("both filters", |v| {
+            v.note_query
+                .as_ref()
+                .is_some_and(|q| q.archived && q.superseded)
+                && matches!(v.notes, Panel::Done { .. })
+        })
+        .await;
+    assert!(v.note_query.unwrap().archived);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn search_candidates_detail_and_source() {
     let fx = Fixture::new("code");
     let mut app = fx.app(Some("home"));
@@ -686,6 +1051,259 @@ async fn a_reply_for_an_earlier_search_or_selection_never_appears() {
             .await
             .is_err()
     );
+    app.stop().await;
+}
+
+fn varint(mut v: u64, out: &mut Vec<u8>) {
+    loop {
+        let mut b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn tag(field: u32, wire: u32, out: &mut Vec<u8>) {
+    varint(((field << 3) | wire) as u64, out);
+}
+
+fn len_field(field: u32, bytes: &[u8], out: &mut Vec<u8>) {
+    tag(field, 2, out);
+    varint(bytes.len() as u64, out);
+    out.extend_from_slice(bytes);
+}
+
+fn str_field(field: u32, value: &str, out: &mut Vec<u8>) {
+    len_field(field, value.as_bytes(), out);
+}
+
+fn varint_field(field: u32, value: u64, out: &mut Vec<u8>) {
+    tag(field, 0, out);
+    varint(value, out);
+}
+
+fn single_range(line: i64, start: i64, end: i64) -> Vec<u8> {
+    let mut r = Vec::new();
+    varint_field(1, line as u64, &mut r);
+    varint_field(2, start as u64, &mut r);
+    varint_field(3, end as u64, &mut r);
+    r
+}
+
+fn occurrence(symbol: &str, roles: u64, line: i64, start: i64, end: i64) -> Vec<u8> {
+    let mut o = Vec::new();
+    if !symbol.is_empty() {
+        str_field(2, symbol, &mut o);
+    }
+    varint_field(3, roles, &mut o);
+    len_field(8, &single_range(line, start, end), &mut o);
+    o
+}
+
+fn symbol_info(symbol: &str, display: &str) -> Vec<u8> {
+    let mut s = Vec::new();
+    str_field(1, symbol, &mut s);
+    str_field(6, display, &mut s);
+    s
+}
+
+fn document(rel: &str, occs: &[Vec<u8>], symbols: &[Vec<u8>]) -> Vec<u8> {
+    let mut d = Vec::new();
+    str_field(1, rel, &mut d);
+    for o in occs {
+        len_field(2, o, &mut d);
+    }
+    for s in symbols {
+        len_field(3, s, &mut d);
+    }
+    varint_field(6, 1, &mut d);
+    d
+}
+
+/// Full SCIP index payload with UTF-8 positions and the given documents.
+fn index_bytes(root: &Path, docs: &[Vec<u8>]) -> Vec<u8> {
+    let mut tool = Vec::new();
+    str_field(1, "scip-test-cli", &mut tool);
+    str_field(2, "1.0", &mut tool);
+    let mut md = Vec::new();
+    len_field(2, &tool, &mut md);
+    str_field(
+        3,
+        &format!("file://{}", root.to_string_lossy().replace('\\', "/")),
+        &mut md,
+    );
+    varint_field(4, 1, &mut md);
+    let mut out = Vec::new();
+    len_field(1, &md, &mut out);
+    for d in docs {
+        len_field(2, d, &mut out);
+    }
+    out
+}
+
+fn module_occurrence(symbol: &str) -> Vec<u8> {
+    let mut range = Vec::new();
+    varint_field(1, 0, &mut range);
+    varint_field(2, 0, &mut range);
+    varint_field(3, 1, &mut range);
+    varint_field(4, 11, &mut range);
+    let mut occurrence = Vec::new();
+    str_field(2, symbol, &mut occurrence);
+    varint_field(3, 1, &mut occurrence);
+    len_field(9, &range, &mut occurrence);
+    occurrence
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn semantic_import_with_enclosing_occurrence_exposes_proven_relations_and_map_hubs() {
+    let fx = Fixture::new("semantic-map");
+    let symbol = "scip-test test pkg 1.0.0 crate/one().";
+    let doc = document(
+        "src/main.rs",
+        &[
+            module_occurrence("scip-test test pkg 1.0.0 crate/"),
+            occurrence(symbol, 1, 1, 3, 6),
+            occurrence(symbol, 0, 0, 12, 15),
+        ],
+        &[symbol_info(symbol, "one")],
+    );
+    let scip = fx.path("semantic.scip");
+    std::fs::write(&scip, index_bytes(&fx.path("one"), &[doc])).unwrap();
+    fx.riltra(
+        "home",
+        &[
+            "semantic",
+            "import",
+            "--repo",
+            "one",
+            "--scip",
+            scip.to_str().unwrap(),
+        ],
+    );
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    let map = done(&v.map).1;
+    let area = map["areas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["area"] == "src")
+        .unwrap();
+    assert!(
+        area["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hub| hub["name"] == "one" && hub["inbound_proven"].as_u64().unwrap_or(0) > 0),
+        "{area}"
+    );
+    assert!(area["proven_internal"].as_u64().unwrap_or(0) > 0, "{area}");
+    let v = app.searched("one", Mode::Name).await;
+    let v = app.opened(Pick::Results, done(&v.search).0, 0).await;
+    let detail = done(&v.detail).0;
+    app.send(Cmd::EnsureCodeTab {
+        tab: CodeTab::Relations,
+        list: detail,
+    });
+    app.until("relations", |v| {
+        matches!(v.callers, Panel::Done { .. }) && matches!(v.callees, Panel::Done { .. })
+    })
+    .await;
+    app.send(Cmd::SetCodeTab {
+        tab: CodeTab::Impact,
+        list: detail,
+    });
+    app.send(Cmd::EnsureCodeTab {
+        tab: CodeTab::Impact,
+        list: detail,
+    });
+    let v = app
+        .until("impact", |v| matches!(v.impact, Panel::Done { .. }))
+        .await;
+    let callers = done(&v.callers).1;
+    assert_eq!(callers["anchor"]["kind"], "semantic");
+    assert_eq!(callers["anchor"]["symbol_uri"], symbol);
+    assert!(
+        callers["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["kind"] == "CALLS"),
+        "{callers}"
+    );
+    let impact = done(&v.impact).1;
+    assert!(
+        impact["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|path| path["basis"] == "proven"
+                && path["edges"]
+                    .as_array()
+                    .is_some_and(|edges| edges.iter().any(|edge| edge["kind"] == "CALLS"))),
+        "{impact}"
+    );
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn semantic_import_without_enclosing_occurrence_keeps_syntax_fallback() {
+    let fx = Fixture::new("semantic-narrow");
+    let symbol = "scip-test test pkg 1.0.0 crate/one().";
+    let doc = document(
+        "src/main.rs",
+        &[
+            occurrence(symbol, 1, 1, 3, 6),
+            occurrence(symbol, 0, 0, 12, 15),
+        ],
+        &[symbol_info(symbol, "one")],
+    );
+    let scip = fx.path("semantic.scip");
+    std::fs::write(&scip, index_bytes(&fx.path("one"), &[doc])).unwrap();
+    fx.riltra(
+        "home",
+        &[
+            "semantic",
+            "import",
+            "--repo",
+            "one",
+            "--scip",
+            scip.to_str().unwrap(),
+        ],
+    );
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    let area = done(&v.map).1["areas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["area"] == "src")
+        .unwrap();
+    assert!(area["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|h| h["name"] == "one" && h["inbound_proven"].as_u64().unwrap_or(0) > 0));
+    let v = app.searched("one", Mode::Name).await;
+    app.opened(Pick::Results, done(&v.search).0, 0).await;
+    app.send(Cmd::Relations);
+    let v = app
+        .until("callers", |v| matches!(v.callers, Panel::Done { .. }))
+        .await;
+    let callers = done(&v.callers).1;
+    assert_eq!(callers["anchor"]["kind"], "syntax-fallback");
+    assert_eq!(callers["verification"], "Unverified");
+    assert!(callers["edges"].as_array().unwrap().is_empty());
     app.stop().await;
 }
 
@@ -1585,6 +2203,93 @@ impl App {
         let v = self.opened(Pick::Results, done(&v.search).0, 0).await;
         done(&v.detail).0
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn history_restores_area_and_linked_note_binding() {
+    let fx = Fixture::new("history-binding");
+    fx.notes("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    let map_list = done(&v.map).0;
+    app.send(Cmd::SelectArea {
+        list: map_list,
+        index: 0,
+    });
+    let v = app.until("area", |v| v.selected_area.is_some()).await;
+    let area = v.selected_area.clone();
+    app.send(Cmd::SelectArea {
+        list: map_list,
+        index: 0,
+    });
+    app.quiet().await;
+    let linked = app.linked_list().await;
+    let v = app.note_opened(NoteRef::Linked, linked, 0).await;
+    let binding = v.note_binding;
+    assert!(binding.is_some());
+    app.send(Cmd::Navigate(Screen::Overview));
+    let v = app
+        .until("overview", |v| v.screen == Screen::Overview)
+        .await;
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("restored note", |v| {
+            v.history_move > before
+                && v.screen == Screen::Knowledge
+                && matches!(v.note, Panel::Done { .. })
+                && matches!(v.detail, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.note_binding, binding);
+    assert_eq!(shown(&v), ("d1", 1));
+    let detail = done(&v.detail);
+    let rows = detail.1["anchors"][0]["context"]["data"]["knowledge"]["bindings"]["bindings"]
+        .as_array()
+        .unwrap();
+    assert!(rows.iter().any(|row| row["binding_id"].as_u64() == binding
+        && row["record_id"] == "d1"
+        && row["record_revision"] == 1));
+    let old_note_list = done(&v.note).0;
+    let old_detail_list = detail.0;
+    let before = v.history_move;
+    app.send(Cmd::Forward);
+    let v = app
+        .until("restored area", |v| {
+            v.history_move > before
+                && v.screen == Screen::Overview
+                && matches!(v.map, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.selected_area, area);
+    assert_ne!(done(&v.map).0, map_list);
+    app.send(Cmd::LinkedDefinition {
+        note_list: old_note_list,
+        detail_list: old_detail_list,
+    });
+    app.quiet().await;
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("note again", |v| {
+            v.screen == Screen::Knowledge
+                && v.history_move > before
+                && matches!(v.note, Panel::Done { .. })
+                && matches!(v.detail, Panel::Done { .. })
+        })
+        .await;
+    app.send(Cmd::LinkedDefinition {
+        note_list: done(&v.note).0,
+        detail_list: done(&v.detail).0,
+    });
+    app.until("linked definition", |v| {
+        v.screen == Screen::Code && v.history_inspector
+    })
+    .await;
+    app.assert_no_foreign_payload();
+    app.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use riltra_desktop::session::{
-    self, Cmd, Config, Mode, NoteQuery, NoteRef, Pick, Scope, Target, View,
+    self, Cmd, CodeTab, Config, Mode, NoteQuery, NoteRef, Pick, Scope, Screen, Target, View,
 };
 use riltra_desktop::sidecar::{self, Launch};
 use riltra_desktop::{folder, temp};
@@ -114,33 +114,121 @@ fn retry(app: State<'_, App>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn search(app: State<'_, App>, text: String, mode: Mode) -> Result<(), String> {
-    send(&app, Cmd::Search { text, mode })
+fn search(
+    app: State<'_, App>,
+    text: String,
+    mode: Mode,
+    source_screen: Screen,
+    source_repo: String,
+    source_folder: String,
+    source_generation: u64,
+) -> Result<(), String> {
+    send(
+        &app,
+        Cmd::UiSearch {
+            text,
+            mode,
+            screen: source_screen,
+            repo: source_repo,
+            folder: source_folder,
+            generation: source_generation,
+        },
+    )
 }
 
 #[tauri::command]
 fn open(app: State<'_, App>, from: Pick, list: u64, index: usize) -> Result<(), String> {
-    send(&app, Cmd::Open { from, list, index })
+    send(&app, Cmd::UiOpen { from, list, index })
 }
 
 #[tauri::command]
-fn relations(app: State<'_, App>) -> Result<(), String> {
-    send(&app, Cmd::Relations)
+fn back(app: State<'_, App>) -> Result<(), String> {
+    send(&app, Cmd::Back)
 }
 
 #[tauri::command]
-fn impact(app: State<'_, App>) -> Result<(), String> {
-    send(&app, Cmd::Impact)
+fn forward(app: State<'_, App>) -> Result<(), String> {
+    send(&app, Cmd::Forward)
 }
 
 #[tauri::command]
-fn changes(app: State<'_, App>, scope: Scope, base: Option<String>) -> Result<(), String> {
-    send(&app, Cmd::Changes { scope, base })
+fn show_results(app: State<'_, App>, screen: Screen, generation: u64) -> Result<(), String> {
+    send(&app, Cmd::ShowResults { screen, generation })
 }
 
 #[tauri::command]
-fn search_notes(app: State<'_, App>, query: NoteQuery) -> Result<(), String> {
-    send(&app, Cmd::SearchNotes(query))
+fn linked_definition(app: State<'_, App>, note_list: u64, detail_list: u64) -> Result<(), String> {
+    send(
+        &app,
+        Cmd::LinkedDefinition {
+            note_list,
+            detail_list,
+        },
+    )
+}
+
+#[tauri::command]
+fn select_area(app: State<'_, App>, list: u64, index: usize) -> Result<(), String> {
+    send(&app, Cmd::SelectArea { list, index })
+}
+
+#[tauri::command]
+fn navigate(app: State<'_, App>, screen: Screen) -> Result<(), String> {
+    send(&app, Cmd::Navigate(screen))
+}
+
+#[tauri::command]
+fn set_code_tab(app: State<'_, App>, tab: CodeTab, list: u64) -> Result<(), String> {
+    send(&app, Cmd::SetCodeTab { tab, list })
+}
+
+#[tauri::command]
+fn ensure_code_tab(app: State<'_, App>, tab: CodeTab, list: u64) -> Result<(), String> {
+    send(&app, Cmd::EnsureCodeTab { tab, list })
+}
+
+#[tauri::command]
+fn changes(
+    app: State<'_, App>,
+    scope: Scope,
+    base: Option<String>,
+    source_screen: Screen,
+    source_repo: String,
+    source_folder: String,
+    source_generation: u64,
+) -> Result<(), String> {
+    send(
+        &app,
+        Cmd::UiChanges {
+            scope,
+            base,
+            screen: source_screen,
+            repo: source_repo,
+            folder: source_folder,
+            generation: source_generation,
+        },
+    )
+}
+
+#[tauri::command]
+fn search_notes(
+    app: State<'_, App>,
+    query: NoteQuery,
+    source_screen: Screen,
+    source_repo: String,
+    source_folder: String,
+    source_generation: u64,
+) -> Result<(), String> {
+    send(
+        &app,
+        Cmd::UiSearchNotes {
+            query,
+            screen: source_screen,
+            repo: source_repo,
+            folder: source_folder,
+            generation: source_generation,
+        },
+    )
 }
 
 #[tauri::command]
@@ -150,7 +238,7 @@ fn more_notes(app: State<'_, App>, list: u64) -> Result<(), String> {
 
 #[tauri::command]
 fn open_note(app: State<'_, App>, from: NoteRef, list: u64, index: usize) -> Result<(), String> {
-    send(&app, Cmd::OpenNote { from, list, index })
+    send(&app, Cmd::UiOpenNote { from, list, index })
 }
 
 #[tauri::command]
@@ -214,8 +302,14 @@ fn main() {
             reload,
             search,
             open,
-            relations,
-            impact,
+            back,
+            forward,
+            navigate,
+            select_area,
+            linked_definition,
+            show_results,
+            set_code_tab,
+            ensure_code_tab,
             changes,
             search_notes,
             more_notes,

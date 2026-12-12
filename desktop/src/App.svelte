@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
+  import { tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import Changes from "./Changes.svelte";
   import Code from "./Code.svelte";
-  import { shellArg } from "./command";
   import Knowledge from "./Knowledge.svelte";
   import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
@@ -20,22 +20,55 @@
     if (next && (!view || next.seq > view.seq)) view = next;
   };
   const call = (name: string, args?: Record<string, unknown>) =>
-    invoke(name, args).then(
+    invoke(name, ["search", "search_notes", "changes"].includes(name) ? {
+      ...args, sourceScreen: view?.screen, sourceRepo: view?.repo, sourceFolder: view?.folder_path, sourceGeneration: view?.navigation_generation,
+    } : args).then(
       () => (problem = ""),
       (e) => (problem = String(e)),
     );
   listen<View>("view", (e) => show(e.payload)).then(async () => show(await invoke<View | null>("view")));
   listen<string>("problem", (e) => (problem = e.payload));
 
-  let screen = $state<"overview" | "changes" | "code" | "knowledge">("overview");
-  // Set when a view is entered with something already chosen: a definition from Changes or
-  // from a note, or a note from a definition.
-  let follow = $state(false);
+  const screen = $derived(view?.screen ?? "overview");
   let text = $state("");
   let mode = $state<"name" | "words">("name");
   // The Knowledge view has its own choice, so the others keep theirs.
   let by = $state<NoteQuery["by"]>("text");
   let filters = $state<NoteFilters>({ kind: null, archived: false, superseded: false, retracted: false });
+  let lastHistoryMove = 0;
+  let lastScreen: View["screen"] | null = null;
+  $effect(() => {
+    if (view && (view.history_move !== lastHistoryMove || view.screen !== lastScreen)) {
+      lastScreen = view.screen;
+      if (view.screen === "knowledge" && view.note_query) {
+        text = view.note_query.text;
+        by = view.note_query.by;
+        filters = { kind: view.note_query.kind, archived: view.note_query.archived,
+          superseded: view.note_query.superseded, retracted: view.note_query.retracted };
+      } else if (view.screen === "knowledge") {
+        text = "";
+        by = "text";
+        filters = { kind: null, archived: false, superseded: false, retracted: false };
+      } else if (view.screen === "code" && view.query) {
+        text = view.query.text;
+        mode = view.query.mode;
+      }
+    }
+    if (view && view.history_move !== lastHistoryMove) {
+      lastHistoryMove = view.history_move;
+      const move = view.history_move;
+      const repository = view.repo;
+      const folder = view.folder_path;
+      tick().then(() => {
+        if (view?.history_move === move && view.repo === repository && view.folder_path === folder) {
+          const target = screen === "code" ? (view.history_inspector ? "#detail-title" : "#results-title")
+            : screen === "knowledge" ? (view.history_inspector ? "#note-title" : "#notes-title")
+            : screen === "changes" ? "#changes-title" : "#areas-title";
+          (document.querySelector<HTMLElement>(target) ?? document.querySelector<HTMLElement>("#workspace"))?.focus();
+        }
+      });
+    }
+  });
   const notes = $derived(screen === "knowledge");
   // A path is compared byte for byte: it is not trimmed and may be long.
   const asPath = $derived(notes && by === "path");
@@ -59,29 +92,33 @@
       call("search_notes", { query: { text, by, ...filters } });
       return;
     }
-    follow = false;
-    screen = "code";
     call("search", { text, mode });
   }
   function openTouched(list: number, index: number) {
-    follow = true;
     call("open", { from: "changes", list, index });
-    screen = "code";
     focusLater("#detail-title");
   }
   function openLinked(index: number) {
     if (view?.detail.state !== "done") return;
-    follow = true;
     call("open_note", { from: "linked", list: view.detail.list, index });
-    screen = "knowledge";
     focusLater("#note-title");
   }
   function toDefinition() {
-    follow = true;
-    screen = "code";
+    if (view?.note.state !== "done" || view.detail.state !== "done") return;
+    call("linked_definition", { noteList: view.note.list, detailList: view.detail.list });
     focusLater("#detail-title");
   }
   function shortcut(event: KeyboardEvent) {
+    const back = (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "ArrowLeft") ||
+      (event.metaKey && !event.altKey && !event.ctrlKey && event.key === "[");
+    const forward = (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "ArrowRight") ||
+      (event.metaKey && !event.altKey && !event.ctrlKey && event.key === "]");
+    if (!event.shiftKey && (back || forward)) {
+      event.preventDefault();
+      if (back && view?.can_go_back) call("back");
+      if (forward && view?.can_go_forward) call("forward");
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
       document.querySelector<HTMLInputElement>("#query")?.select();
@@ -95,6 +132,16 @@
   const sameHome = $derived(view && view.folder_origin !== "Default");
   const strip = $derived(
     view?.status.state === "done" && view.status.index.kind !== "fresh" ? view.status.index : null,
+  );
+  // The core's own words and command for the index state, shown as they came. A core that
+  // sends none (older than the repair contract) leaves only the state label above.
+  const guide = $derived(
+    view?.status.state === "done" ? (view.status.repair ?? (view.map.state === "done" ? view.map.repair : null)) : null,
+  );
+  const proof = $derived(
+    view?.map.state === "done"
+      ? ((view.map.data?.next_actions ?? []) as any[]).find((a) => a.condition === "graph_proof_incompatible")
+      : null,
   );
   const copy = (text: string) =>
     navigator.clipboard.writeText(text).then(
@@ -138,17 +185,21 @@
       id="repo"
       disabled={!ready}
       value={view?.repo ?? ""}
-      onchange={(e) => { follow = false; call("select", { name: e.currentTarget.value }); }}
+      onchange={(e) => call("select", { name: e.currentTarget.value })}
     >
       <option value="" disabled>Choose…</option>
       {#each view?.repos ?? [] as r (r.name)}<option value={r.name}>{r.name}</option>{/each}
     </select>
   </label>
+  <nav aria-label="Navigation history">
+    <button id="history-back" disabled={!view?.can_go_back} onclick={() => call("back")}>Back</button>
+    <button id="history-forward" disabled={!view?.can_go_forward} onclick={() => call("forward")}>Forward</button>
+  </nav>
   <nav aria-label="Views">
-    <button id="nav-overview" aria-current={screen === "overview" ? "page" : undefined} onclick={() => (screen = "overview")}>Overview</button>
-    <button id="nav-changes" aria-current={screen === "changes" ? "page" : undefined} onclick={() => (screen = "changes")}>Changes</button>
-    <button id="nav-code" aria-current={screen === "code" ? "page" : undefined} onclick={() => { follow = false; screen = "code"; }}>Code</button>
-    <button id="nav-knowledge" aria-current={screen === "knowledge" ? "page" : undefined} onclick={() => { follow = false; screen = "knowledge"; }}>Knowledge</button>
+    <button id="nav-overview" aria-current={screen === "overview" ? "page" : undefined} onclick={() => call("navigate", { screen: "overview" })}>Overview</button>
+    <button id="nav-changes" aria-current={screen === "changes" ? "page" : undefined} onclick={() => call("navigate", { screen: "changes" })}>Changes</button>
+    <button id="nav-code" aria-current={screen === "code" ? "page" : undefined} onclick={() => call("navigate", { screen: "code" })}>Code</button>
+    <button id="nav-knowledge" aria-current={screen === "knowledge" ? "page" : undefined} onclick={() => call("navigate", { screen: "knowledge" })}>Knowledge</button>
   </nav>
   <form role="search" onsubmit={search}>
     <input
@@ -226,36 +277,33 @@
   {#if strip && view.repo}
     <div id="strip" class="strip warn">
       <strong>{indexWords(strip)}</strong>
-      {#if strip.kind === "schema-newer"}
-        <p>Update the viewer. Do not reindex with this core.</p>
-      {:else}
-        {@render command(`riltra index --repo ${shellArg(view.repo)}`)}
-      {/if}
+      {#if guide?.message}<p>{guide.message}</p>{/if}
+      {#if guide?.command}{@render command(guide.command)}{/if}
     </div>
   {/if}
 
   {#if view.repo && view.map.state === "done" && view.map.data?.graph_proof === "incompatible"}
     <div id="proof-strip" class="strip warn">
-      <strong>Relations are withheld: graph_proof incompatible</strong>
-      <p>The relations stored in this index do not pass the core's graph proof check, so none are shown. A full reindex rebuilds them.</p>
-      {@render command(`riltra index --full --repo ${shellArg(view.repo)}`)}
+      <strong>graph_proof: incompatible</strong>
+      {#if proof?.reason}<p>{proof.reason}</p>{/if}
+      {#if proof?.command}{@render command(proof.command)}{/if}
     </div>
   {/if}
 
-  <main>
+  <main id="workspace" tabindex="-1">
     {#if !view.repo}
       <p>Choose a repository.</p>
     {:else}
       <p class="muted mono">{plain(repo?.root ?? "")}</p>
       {#if screen === "code"}
-        {#key view.repo}<Code {view} {call} {copy} {follow} openNote={openLinked} />{/key}
+        {#key view.repo}<Code {view} {call} {copy} follow={view.history_inspector} openNote={openLinked} />{/key}
       {:else if screen === "changes"}
         {#key view.repo}<Changes {view} {call} {copy} open={openTouched} />{/key}
       {:else if screen === "knowledge"}
-        {#key view.repo}<Knowledge {view} {call} {copy} {filters} {filter} {follow} {toDefinition} />{/key}
+        {#key view.repo}<Knowledge {view} {call} {copy} {filters} {filter} follow={view.history_inspector} {toDefinition} />{/key}
       {:else if view.map.state === "done"}
         {#if view.map.data && (view.map.index.kind === "fresh" || view.map.index.kind === "stale" || view.map.index.kind === "unknown")}
-          {#key view.repo}<Overview map={view.map.data} />{/key}
+          {#key view.repo}<Overview map={view.map.data} list={view.map.list} chosen={view.selected_area} {call} />{/key}
         {:else}
           <p id="map-state">Map unavailable. {indexWords(view.map.index)}</p>
         {/if}

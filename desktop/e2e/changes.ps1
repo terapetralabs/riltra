@@ -5,23 +5,45 @@
 # --- network: every TCP endpoint the app's processes ever hold, sampled ------------------
 function Start-Watch {
     $script:watchOut = Join-Path $Work 'sockets.txt'
+    $script:watchErrors = Join-Path $Work 'socket-errors.txt'
     $script:watchStop = Join-Path $Work 'sockets.stop'
     Set-Content $script:watchOut ''
-    $script:watch = Start-ThreadJob -ArgumentList $install, $script:watchOut, $script:watchStop -ScriptBlock {
-        param($install, $out, $stop)
+    Set-Content $script:watchErrors ''
+    $script:watch = Start-ThreadJob -ArgumentList $install, $script:watchOut, $script:watchErrors, $script:watchStop -ScriptBlock {
+        param($install, $out, $errors, $stop)
         while (-not (Test-Path $stop)) {
-            $all = Get-CimInstance Win32_Process
-            $ids = [Collections.Generic.HashSet[int]]::new()
-            $queue = [Collections.Generic.Queue[int]]::new()
-            foreach ($p in $all | Where-Object { $_.ExecutablePath -like "$install\*" }) { $queue.Enqueue($p.ProcessId) }
-            while ($queue.Count) {
-                $id = $queue.Dequeue()
-                if ($ids.Add($id)) { foreach ($c in $all | Where-Object ParentProcessId -eq $id) { $queue.Enqueue($c.ProcessId) } }
-            }
-            if ($ids.Count) {
-                $names = @{}; foreach ($p in $all) { $names[[int]$p.ProcessId] = $p.Name }
-                Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $ids.Contains([int]$_.OwningProcess) } |
-                    ForEach-Object { "$($names[[int]$_.OwningProcess])|$($_.State)|$($_.RemoteAddress)|$($_.RemotePort)" } | Add-Content $out
+            try {
+                $all = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+                $ids = [Collections.Generic.HashSet[int]]::new()
+                $queue = [Collections.Generic.Queue[object]]::new()
+                foreach ($p in $all | Where-Object { $_.ExecutablePath -like "$install\*" }) { $queue.Enqueue($p) }
+                while ($queue.Count) {
+                    $parent = $queue.Dequeue()
+                    if ($ids.Add([int]$parent.ProcessId)) {
+                        foreach ($child in $all | Where-Object { $_.ParentProcessId -eq $parent.ProcessId -and $_.CreationDate -ge $parent.CreationDate }) {
+                            $queue.Enqueue($child)
+                        }
+                    }
+                }
+                if ($ids.Count) {
+                    $owners = @{}; foreach ($p in $all) { $owners[[int]$p.ProcessId] = $p }
+                    $connections = @(Get-NetTCPConnection -ErrorAction Stop | Where-Object { $ids.Contains([int]$_.OwningProcess) })
+                    $after = @{}; foreach ($p in (Get-CimInstance Win32_Process -ErrorAction Stop)) { $after[[int]$p.ProcessId] = $p }
+                    foreach ($c in $connections) {
+                        $id = [int]$c.OwningProcess; $before = $owners[$id]; $current = $after[$id]
+                        if (-not $current -or $current.CreationDate -ne $before.CreationDate) {
+                            if ($c.RemoteAddress -notin '127.0.0.1', '::1', '0.0.0.0', '::') {
+                                Add-Content $errors "Unresolved socket owner $id $($c.RemoteAddress):$($c.RemotePort)" -ErrorAction Stop
+                            }
+                            continue
+                        }
+                        $time = [DateTime]::UtcNow.ToString('o')
+                        "$($before.Name)|$($c.State)|$($c.RemoteAddress)|$($c.RemotePort)|$id|$($before.CreationDate.ToString('o'))|$($before.ParentProcessId)|$($c.LocalAddress)|$($c.LocalPort)|$time|$($before.ExecutablePath)" | Add-Content $out -ErrorAction Stop
+                    }
+                }
+            } catch {
+                Add-Content $errors "Socket sampling failed: $_" -ErrorAction Stop
+                break
             }
             Start-Sleep -Milliseconds 200
         }
@@ -29,13 +51,18 @@ function Start-Watch {
 }
 function Stop-Watch {
     Set-Content $script:watchStop 'stop'
-    $null = Wait-Job $script:watch -Timeout 30
+    $finished = Wait-Job $script:watch -Timeout 30
+    $jobOk = $finished -and $script:watch.State -eq 'Completed'
+    $jobErrors = @($script:watch.Error) + @($script:watch.ChildJobs | ForEach-Object { $_.Error })
+    if (-not $jobOk) { Stop-Job $script:watch -ErrorAction SilentlyContinue }
     Remove-Job $script:watch -Force
+    $errors = @(Get-Content $script:watchErrors | Where-Object { $_ }) + $jobErrors
     $seen = @(Get-Content $script:watchOut | Where-Object { $_ } | Sort-Object -Unique)
     $away = @($seen | Where-Object { $_.Split('|')[2] -notin '127.0.0.1', '::1', '0.0.0.0', '::' })
-    # Control: the debugging port of the webview is a socket of these processes.
-    Check 'control : the socket watch sees the app''s own sockets' (@($seen | Where-Object { $_ -match 'msedgewebview2' }).Count -gt 0) "$($seen.Count) distinct endpoints"
-    Check 'offline : no TCP connection of the app left this machine' ($away.Count -eq 0) ($away -join '; ')
+    Check 'socket watch : completed without sampling errors' ($jobOk -and $errors.Count -eq 0) ($errors -join '; ')
+    $debug = @($seen | Where-Object { $v = $_.Split('|'); $v[0] -eq 'msedgewebview2.exe' -and $v[1] -eq 'Listen' -and $v[8] -eq "$port" })
+    Check 'control : the socket watch sees the app''s debug listener' ($debug.Count -gt 0) "$($seen.Count) sampled endpoints"
+    Check 'network : no remote TCP observed in samples' ($jobOk -and $errors.Count -eq 0 -and $debug.Count -gt 0 -and $away.Count -eq 0) ($away -join '; ')
 }
 
 # --- fixtures ----------------------------------------------------------------------------
@@ -138,7 +165,7 @@ c.close()
     $null = Wait-Until { if (Page-Eval "!!document.querySelector('.areas .row')") { $true } } 20
     Check 'control, proof : a healthy index shows no proof notice' (-not (Page-Eval "!!document.getElementById('proof-strip')"))
     Select-Repo 'proof'
-    Check 'proof : the window says why relations are withheld' (Wait-Text 'proof-strip' 'graph proof check, so none are shown') (Text 'proof-strip')
+    Check 'proof : the window says why relations are withheld' (Wait-Text 'proof-strip' 'do not pass the current graph-proof check') (Text 'proof-strip')
     $rows = Page-Eval "[...document.querySelectorAll('.areas .row')].map(r => r.innerText).join(' / ')"
     Check 'proof : areas stay listed, without relation counts' ($rows -match 'src' -and $rows -match 'definitions' -and $rows -notmatch 'proven in') ($rows -replace '\s+', ' ')
     Page-Eval "document.querySelector('.areas .row').click(); true" | Out-Null
@@ -161,10 +188,9 @@ c.close()
     Page-Eval "(() => { document.getElementById('query').value = ''; const s = document.getElementById('query-mode'); s.value = 'words'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null
     $null = Page-Send 'Input.insertText' @{ text = 'load' }
     Key 'Enter'
-    Check 'concept : the window says word search is not built' (Wait-Text 'results' 'Word search is not built for this index') (Text 'results')
-    Check 'concept : the core message is not shown' ((Text 'results') -notmatch 'concept_not_built|migrated')
+    Check 'concept : the window shows the core message' (Wait-Text 'results' 'concept search table .* was never built') (Text 'results')
     $null = Page-Eval "document.querySelector('#results .command button').focus(); true"
-    $copied = Check-Copy 'concept : our rebuild command is copied' 'riltra index --repo concept'
+    $copied = Check-Copy 'concept : the core rebuild command is copied' 'riltra index --repo concept'
     Set-Content (Join-Path $extra 'line.ps1') "Set-Alias riltra '$($core.Replace("'", "''"))'`n$copied`nexit `$LASTEXITCODE"
     $env:RILTRA_HOME = $home9
     $p = Start-Process pwsh -ArgumentList '-NoProfile', '-File', 'line.ps1' -WorkingDirectory $extra -Wait -PassThru -WindowStyle Hidden

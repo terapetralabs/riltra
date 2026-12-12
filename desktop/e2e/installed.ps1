@@ -42,12 +42,16 @@ function Wait-Until([scriptblock]$test, [int]$seconds = 20) {
     while ((Get-Date) -lt $end) { $v = & $test; if ($v) { return $v }; Start-Sleep -Milliseconds 150 }
     return $null
 }
-function Tree([int]$rootPid) {
-    $all = Get-CimInstance Win32_Process
-    $out = @(); $queue = [Collections.Generic.Queue[int]]::new(); $queue.Enqueue($rootPid)
+function Tree([int]$rootPid, $rootCreation = $null) {
+    $all = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+    $root = @($all | Where-Object ProcessId -eq $rootPid)[0]
+    if (-not $root -or ($null -ne $rootCreation -and $root.CreationDate.Ticks -ne ($rootCreation.Ticks - ($rootCreation.Ticks % 10)))) { return }
+    $out = @(); $queue = [Collections.Generic.Queue[object]]::new(); $queue.Enqueue($root)
     while ($queue.Count) {
-        $p = $queue.Dequeue()
-        foreach ($c in $all | Where-Object { $_.ParentProcessId -eq $p -and $_.ProcessId -ne $p }) { $out += $c; $queue.Enqueue($c.ProcessId) }
+        $parent = $queue.Dequeue()
+        foreach ($child in $all | Where-Object { $_.ParentProcessId -eq $parent.ProcessId -and $_.ProcessId -ne $parent.ProcessId -and $_.CreationDate -ge $parent.CreationDate }) {
+            $out += $child; $queue.Enqueue($child)
+        }
     }
     $out
 }
@@ -150,9 +154,10 @@ function Choose-Folder($app, $path) {
 
 # Launched through WMI: no process tree inherited from this terminal. The slow git is first
 # on PATH, which the sidecar inherits from the app; the app itself has no test hooks.
-function Start-App([string]$riltraHome, [string]$appData = $env:APPDATA, [string]$temp = $env:TEMP) {
+function Start-App([string]$riltraHome, [string]$appData = $env:APPDATA, [string]$temp = $env:TEMP, [bool]$noGit = $false) {
     $vars = @(Get-ChildItem env: | Where-Object { $_.Name -notin 'RILTRA_HOME', 'PATH', 'APPDATA', 'TMP', 'TEMP' } | ForEach-Object { "$($_.Name)=$($_.Value)" })
-    $vars += "PATH=$shimDir;$env:PATH", "TMP=$temp", "TEMP=$temp", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=$port"
+    $appPath = if ($noGit) { Join-Path $Work 'no-git' } else { "$shimDir;$env:PATH" }
+    $vars += "PATH=$appPath", "TMP=$temp", "TEMP=$temp", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=$port"
     if ($appData) { $vars += "APPDATA=$appData" }
     if ($riltraHome) { $vars += "RILTRA_HOME=$riltraHome" }
     $startup = New-CimInstance -CimClass (Get-CimClass Win32_ProcessStartup) -Property @{ EnvironmentVariables = [string[]]$vars } -ClientOnly
@@ -163,7 +168,7 @@ function Start-App([string]$riltraHome, [string]$appData = $env:APPDATA, [string
     $p
 }
 function Close-App($app) {
-    $below = @(Tree $app.Id)
+    $below = @(Tree $app.Id $app.StartTime)
     $null = $app.CloseMainWindow()
     $gone = Wait-Until { if (-not (Get-Process -Id $app.Id -ErrorAction SilentlyContinue) -and -not (Alive @($below | Where-Object Name -in 'riltra-core.exe', 'git.exe'))) { $true } } 25
     Check 'close : app, sidecar and git gone' ([bool]$gone) $app.Id
@@ -172,9 +177,9 @@ function Hold($ms) { Set-Content (Join-Path $shimDir 'hold_ms.txt') "$ms" }
 # Wait until a real git runs under the app's sidecar; returns the sidecar and its children.
 function Wait-Git($app) {
     $procs = Wait-Until {
-        $side = @(Tree $app.Id | Where-Object Name -eq 'riltra-core.exe')[0]
+        $side = @(Tree $app.Id $app.StartTime | Where-Object Name -eq 'riltra-core.exe')[0]
         if ($side) {
-            $t = @(Tree $side.ProcessId)
+            $t = @(Tree $side.ProcessId $side.CreationDate)
             if ($t | Where-Object { $_.CommandLine -match 'hash-object --stdin' }) { , (@($side) + $t) }
         }
     } 20
@@ -184,8 +189,8 @@ function Wait-Git($app) {
 
 # The sidecar of the app and everything below it, or nothing.
 function Sidecar-Tree($app) {
-    $side = @(Tree $app.Id | Where-Object Name -eq 'riltra-core.exe')
-    if ($side) { @($side) + @(Tree $side[0].ProcessId) }
+    $side = @(Tree $app.Id $app.StartTime | Where-Object Name -eq 'riltra-core.exe')
+    if ($side) { @($side) + @(Tree $side[0].ProcessId $side[0].CreationDate) }
 }
 # Retry and return the new sidecar's tree. The one being replaced can still be listed for a
 # moment, so wait until the only sidecar is one that was not there before the click.
@@ -204,7 +209,7 @@ function End-While-Busy($label, $app, [scriptblock]$end) {
     Select-Repo 'one'
     $procs = Wait-Git $app
     Check-Running "$label" $procs
-    $below = @(Tree $app.Id)
+    $below = @(Tree $app.Id $app.StartTime)
     & $end $app
     $null = Wait-Until { if (-not (Get-Process -Id $app.Id -ErrorAction SilentlyContinue) -and -not (Alive $procs)) { $true } } 25
     Check "job object, $label : the app is gone" (-not (Get-Process -Id $app.Id -ErrorAction SilentlyContinue)) $app.Id
@@ -373,7 +378,7 @@ try {
     Check 'missing folder : reported as unavailable' (Wait-Text 'folder-state' 'Data folder unavailable: folder does not exist') (Text 'folder-state')
     Check 'missing folder : source is the saved choice, no silent fallback' ((Text 'folder-origin') -eq 'Saved choice' -and (Repo-Options) -eq '') (Text 'folder-path')
     Check 'missing folder : not created' (-not (Test-Path $missing))
-    $side = @(Tree $app.Id | Where-Object Name -eq 'riltra-core.exe')
+    $side = @(Tree $app.Id $app.StartTime | Where-Object Name -eq 'riltra-core.exe')
     Check 'missing folder : no sidecar started' ($side.Count -eq 0)
     Shot '1-missing-folder'
 
@@ -381,7 +386,7 @@ try {
     Click 'use-default'
     Check 'use default : the inherited RILTRA_HOME applies' ([bool](Wait-Until { if ((Text 'folder-origin') -eq 'Inherited RILTRA_HOME' -and (Repo-Options) -eq 'three') { $true } })) (Text 'folder-path')
     Check 'use default : the saved choice is removed' ($null -eq (Get-Content (Join-Path $data 'preference.json') -Raw | ConvertFrom-Json).data_folder)
-    $side = @(Tree $app.Id | Where-Object Name -eq 'riltra-core.exe')[0]
+    $side = @(Tree $app.Id $app.StartTime | Where-Object Name -eq 'riltra-core.exe')[0]
     Check 'running sidecar is the installed core' ($side.ExecutablePath -eq $core -and (Sha $side.ExecutablePath) -eq $CoreSha) "pid=$($side.ProcessId)"
 
     Choose-Folder $app $empty
@@ -396,16 +401,16 @@ try {
 
     # --- 2. index states ------------------------------------------------------------------
     Select-Repo 'bare'
-    Check 'no index : top bar' (Wait-Text 'index-status' 'No index for this repository') (Text 'index-status')
-    Check 'no index : map is unavailable, not an empty list' (Wait-Text 'map-state' 'Map unavailable\. No index') (Text 'map-state')
+    Check 'no index : top bar' (Wait-Text 'index-status' 'Index: no-index') (Text 'index-status')
+    Check 'no index : map is unavailable, not an empty list' (Wait-Text 'map-state' 'Map unavailable\. no-index') (Text 'map-state')
     Check 'no index : remediation command' ((Text 'strip') -match 'riltra index --repo bare')
     Shot '2-no-index'
     Select-Repo 'two'
     Check 'stale : reasons shown' (Wait-Text 'index-status' 'stale:.*head-changed') (Text 'index-status')
     Select-Repo 'old'
-    Check 'older schema' (Wait-Text 'map-state' 'older than this viewer') (Text 'map-state')
+    Check 'older schema' (Wait-Text 'map-state' 'schema_outdated') (Text 'map-state')
     Select-Repo 'new'
-    Check 'newer schema' (Wait-Text 'map-state' 'newer than this viewer') (Text 'map-state')
+    Check 'newer schema' (Wait-Text 'map-state' 'schema_ahead') (Text 'map-state')
     Check 'newer schema : no reindex suggested' ((Text 'strip') -notmatch 'riltra index')
 
     Select-Repo 'one'
@@ -487,6 +492,18 @@ try {
     Test-Ui $app
     Close-App $app
 
+    # The child core gets an empty PATH, and no Git executable is beside the core or in
+    # Windows' executable search directories. The healthy fixture was indexed above.
+    New-Item -ItemType Directory (Join-Path $Work 'no-git') | Out-Null
+    foreach ($dir in @($install, (Join-Path $env:SystemRoot 'System32'), $env:SystemRoot)) {
+        if (Test-Path -LiteralPath (Join-Path $dir 'git.exe')) { throw "Git is discoverable in $dir" }
+    }
+    $app = Start-App $uiHome $appData $env:TEMP $true
+    Select-Repo 'code'
+    Check 'git unavailable : non-fresh index state is shown' (Wait-Text 'index-status' 'Index: (stale|unknown)') (Text 'index-status')
+    Check 'git unavailable : index warning is shown' (Has "document.getElementById('strip')")
+    Close-App $app
+
     # --- 7. default folder without APPDATA and RILTRA_HOME ----------------------------------------
     # The core's last fallback is the temp folder; the sidecar has a temp folder of its own.
     # These fixtures are outside the folders of the read-only comparison.
@@ -524,7 +541,9 @@ try {
         $cancelled = Wait-Text 'folder-state' 'Folder check cancelled' 5
         Check 'startup : Cancel applies during the handshake' $cancelled ("{0:N1}s : {1}" -f ((Get-Date) - $t).TotalSeconds, (Text 'folder-state'))
         $null = Wait-Until { if (-not (Alive $held)) { $true } } 5
-        Check 'startup : the cancelled sidecar stopped' ($held -and -not (Alive $held))
+        $survivors = @(Alive $held)
+        $detail = ($survivors | ForEach-Object { "$($_.Name) pid=$($_.ProcessId) started=$($_.CreationDate) parent=$($_.ParentProcessId) path=$($_.ExecutablePath)" }) -join '; '
+        Check 'startup : the cancelled sidecar stopped' ($held -and $survivors.Count -eq 0) $detail
 
         $null = Wait-Until { if ((Text 'folder-state') -notmatch 'Checking') { $true } } 15
         $held = Retry-Held $app
@@ -564,7 +583,7 @@ try {
     $app = Start-App $null
     foreach ($i in 0..2) {
         Select-Repo $names[$i]
-        $null = Wait-Until { if ((Text 'strip') -match 'No index') { $true } } 15
+        $null = Wait-Until { if ((Text 'strip') -match 'no-index') { $true } } 15
         $label = Page-Eval "(() => { const b = document.querySelector('#strip .command button'); b?.focus(); return b?.innerText ?? '' })()"
         Check "copy $i : the button names PowerShell" ($label -eq 'Copy PowerShell command') $label
         $copied = Check-Copy "copy $i : clipboard holds the quoted command" "riltra index --repo $($quoted[$i])"
@@ -674,3 +693,5 @@ finally {
     Write-Host "E2E-DONE pass=$script:pass fail=$script:fail"
     Stop-Transcript | Out-Null
 }
+
+if ($script:fail -gt 0) { exit 1 }

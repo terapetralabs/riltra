@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import Waiting from "./Waiting.svelte";
   import { bindingOf, definitionPending, noteError, notesEmpty } from "./notes";
   import type { NoteFilters, View } from "./types";
@@ -42,6 +42,35 @@
   // Below 1200 px the note replaces the results; "Back to results" brings them back.
   let away = $state(untrack(() => follow));
   let chosen = $state<{ list: number; index: number } | null>(null);
+  let lastMove = untrack(() => view.history_move);
+  let lastLocation = untrack(() => view.location_generation);
+  let pendingBack = $state<{ generation: number; selector: string; list: number | null } | null>(null);
+  $effect(() => {
+    const pending = pendingBack;
+    if (!pending) return;
+    if (view.location_generation !== pending.generation || view.screen !== "knowledge") {
+      pendingBack = null;
+    } else if (!view.history_inspector) {
+      pendingBack = null;
+      tick().then(() => {
+        if (view.location_generation === pending.generation && view.screen === "knowledge" && !view.history_inspector) {
+          const current = pending.list === null || (view.notes.state === "done" && view.notes.list === pending.list);
+          const target = current ? document.querySelector<HTMLElement>(pending.selector) : null;
+          (target ?? document.querySelector<HTMLElement>("#notes-title"))?.focus();
+        }
+      });
+    }
+  });
+  $effect(() => {
+    if (view.history_move !== lastMove) {
+      lastMove = view.history_move;
+      chosen = null;
+    }
+    if (view.location_generation !== lastLocation) {
+      lastLocation = view.location_generation;
+      away = view.history_inspector;
+    }
+  });
   const picked = (i: number) => view.notes.state === "done" && chosen?.list === view.notes.list && chosen.index === i;
 
   function open(from: "hits" | "outbound" | "inbound" | "superseded" | "current", list: number, index: number) {
@@ -64,7 +93,8 @@
     away = false;
     // The note may not come from the list shown.
     const row = view.notes.state === "done" && chosen?.list === view.notes.list ? chosen.index : null;
-    focusLater(row == null ? "#notes-title" : `#note-hit-${row}`);
+    pendingBack = { generation: view.location_generation, selector: row == null ? "#notes-title" : `#note-hit-${row}`, list: row == null ? null : chosen?.list ?? null };
+    call("show_results", { screen: "knowledge", generation: view.location_generation });
   }
 </script>
 

@@ -11,7 +11,7 @@ use std::path::Path;
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, Transaction};
 
-use crate::{concept, expand, index, response, store};
+use crate::{concept, expand, index, repair, response, store};
 
 pub const DEFAULT_LIMIT: usize = 20;
 pub const MAX_TEXT_BYTES: usize = 16384;
@@ -66,6 +66,8 @@ pub fn validate(text: &str, limit: usize) -> Result<(), String> {
 pub struct Refusal {
     pub kind: &'static str,
     pub message: String,
+    /// The verified condition and the exact command that repairs it.
+    pub repair: Option<(&'static str, Option<String>)>,
 }
 
 impl Refusal {
@@ -73,6 +75,7 @@ impl Refusal {
         Refusal {
             kind: "store_error",
             message: message.to_string(),
+            repair: None,
         }
     }
 }
@@ -89,17 +92,17 @@ pub fn ahead_message(version: u32) -> String {
 /// rebuilt index: a migration alone leaves `concept_fts` empty, so every query
 /// would answer `no-match`.
 pub fn outdated_message(repo: &str, version: u32) -> String {
-    let quoted = crate::provider_setup::quote(crate::provider_setup::Shell::current(), repo);
     format!(
-        "index schema v{version} is outdated; run `riltra index --repo {quoted}` to rebuild it (concept search reads tables only a rebuild fills), then retry"
+        "index schema v{version} is outdated; run `{}` to rebuild it (concept search reads tables only a rebuild fills), then retry",
+        repair::index_command(repo)
     )
 }
 
 /// The refusal for a snapshot whose concept table was never filled.
 fn not_built_message(repo: &str) -> String {
-    let quoted = crate::provider_setup::quote(crate::provider_setup::Shell::current(), repo);
     format!(
-        "the concept search table of '{repo}' was never built for this snapshot (migrated, not rebuilt); run `riltra index --repo {quoted}` to build it, then retry"
+        "the concept search table of '{repo}' was never built for this snapshot (migrated, not rebuilt); run `{}` to build it, then retry",
+        repair::index_command(repo)
     )
 }
 
@@ -317,6 +320,7 @@ pub fn ready_document(
         return Err(Refusal {
             kind: "concept_not_built",
             message: not_built_message(repo),
+            repair: Some((repair::CONCEPT_NOT_BUILT, Some(repair::index_command(repo)))),
         });
     }
     let canonical = Path::new(recorded).canonicalize();

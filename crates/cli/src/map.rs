@@ -14,7 +14,7 @@ use crate::edges;
 use crate::overview::{self, ActionKind, NextAction, SnapshotState};
 use crate::provider_setup::Shell;
 use crate::store::{self, EdgeEndpoint, EdgeRow, SymbolRow};
-use crate::{index, paths, provider_setup};
+use crate::{index, paths, provider_setup, repair};
 
 const MAX_AREAS: usize = 50;
 const ENTRY_POINTS_PER_AREA: usize = 3;
@@ -656,8 +656,10 @@ fn shell(
     }
 }
 
-fn build_index_action() -> NextAction {
+fn build_index_action(repo: &str) -> NextAction {
     NextAction {
+        condition: Some(repair::NO_INDEX),
+        command: Some(repair::index_command(repo)),
         kind: ActionKind::BuildIndex,
         reason: "create an index to see the area map".to_string(),
     }
@@ -675,7 +677,7 @@ fn no_index(repo: &str, depth: usize, limits: Limits) -> AreaMap {
             nonce: None,
             generation: None,
         },
-        vec![build_index_action()],
+        vec![build_index_action(repo)],
     )
 }
 
@@ -719,7 +721,7 @@ fn without_snapshot(
             nonce: optional_text(&base.nonce),
             generation: Some(base.generation),
         },
-        vec![build_index_action()],
+        vec![build_index_action(repo)],
     );
     report.import_verification = import_verification(&state.rows);
     report
@@ -1193,27 +1195,37 @@ fn with_snapshot(
     let mut next_actions = Vec::new();
     if !current {
         next_actions.push(NextAction {
+            condition: Some(repair::GRAPH_PROOF_INCOMPATIBLE),
+            command: Some(repair::index_full_command(repo)),
             kind: ActionKind::RefreshIndex,
             reason: format!(
-                "stored relationships do not pass the current graph-proof check; validate them with riltra semantic import or riltra index --full --repo {} before relying on links or flows",
-                quoted_repo(repo)
+                "stored relationships do not pass the current graph-proof check; validate them with riltra semantic import or {} before relying on links or flows",
+                repair::index_full_command(repo)
             ),
         });
     }
     if status != SnapshotState::Fresh {
+        // Only a verified `stale` verdict names a repair; `unknown` does not.
+        let stale = status == SnapshotState::Stale && repair::rebuild_can_clear(&reasons);
         next_actions.push(NextAction {
+            condition: stale.then_some(repair::STALE),
+            command: stale.then(|| repair::index_command(repo)),
             kind: ActionKind::ReviewFreshness,
             reason: "the indexed snapshot is not confirmed fresh; areas and links may not match the source".to_string(),
         });
     }
     if stale_imports > 0 {
         next_actions.push(NextAction {
+            condition: None,
+            command: None,
             kind: ActionKind::ReviewFreshness,
             reason: "one or more semantic imports are Stale; relations from them may not match the source".to_string(),
         });
     }
     if flows.iter().any(|flow| flow.body.status == "time-budget") {
         next_actions.push(NextAction {
+            condition: None,
+            command: None,
             kind: ActionKind::ReviewFreshness,
             reason: "a flow stopped at its time limit; run its trace_command for a separate, bounded trace".to_string(),
         });
@@ -1222,6 +1234,8 @@ fn with_snapshot(
         let has_language = files.iter().any(|file| !file.language.is_empty());
         if has_language && g.proven_total == 0 {
             next_actions.push(NextAction {
+                condition: None,
+                command: None,
                 kind: ActionKind::SetupSemanticProvider,
                 reason: format!(
                     "no proven relations in this snapshot; riltra semantic setup --repo {} shows provider options",
@@ -1231,6 +1245,8 @@ fn with_snapshot(
         }
         if g.proven_read < g.proven_total {
             next_actions.push(NextAction {
+                condition: None,
+                command: None,
                 kind: ActionKind::ReviewFreshness,
                 reason: format!(
                     "the snapshot holds more proven relations than one report reads ({} of {}); links and hubs are partial",
@@ -1240,6 +1256,8 @@ fn with_snapshot(
         }
         if flows.iter().any(|flow| flow.body.status == "ok") {
             next_actions.push(NextAction {
+                condition: None,
+                command: None,
                 kind: ActionKind::ChooseDefinition,
                 reason: "run a flow's trace_command for per-hop evidence".to_string(),
             });
@@ -2745,7 +2763,7 @@ mod tests {
         assert_eq!(v["areas"], json!([]));
         assert_eq!(
             v["next_actions"],
-            json!([{"kind":"build_index","reason":"create an index to see the area map"}])
+            json!([{"kind":"build_index","reason":"create an index to see the area map","condition":"no_index","command":"riltra index --repo r"}])
         );
         assert!(!store::db_path(&home, "r").exists());
     }
@@ -3727,6 +3745,8 @@ mod tests {
                     .to_string(),
         }];
         map.next_actions = vec![crate::overview::NextAction {
+            condition: None,
+            command: None,
             kind: crate::overview::ActionKind::ReviewFreshness,
             reason: "the indexed snapshot is not confirmed fresh; areas and links may not match the source"
                 .to_string(),

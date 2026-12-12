@@ -548,7 +548,7 @@ pub(crate) fn index_status_json(
         .map(|r| format!("\"{r}\""))
         .collect();
     format!(
-        "{{\"repo\":\"{}\",\"root\":\"{}\",\"freshness\":\"{}\",\"reasons\":[{}],\"fts\":{},\"snapshot\":{}}}",
+        "{{\"repo\":\"{}\",\"root\":\"{}\",\"freshness\":\"{}\",\"reasons\":[{}],\"fts\":{},\"snapshot\":{},\"repair\":{}}}",
         json::escape(repo),
         json::escape(root),
         freshness.status,
@@ -557,7 +557,10 @@ pub(crate) fn index_status_json(
         match &freshness.snapshot {
             Some(snapshot) => snapshot_json(snapshot),
             None => "null".to_string(),
-        }
+        },
+        crate::repair::json(
+            crate::repair::for_freshness(repo, &freshness.status, &freshness.reasons).as_ref()
+        )
     )
 }
 
@@ -3651,9 +3654,27 @@ mod tests {
             snapshot: None,
         };
         assert_eq!(
-            index_status_json("demo", "C:\\repo", &freshness, false),
-            r#"{"repo":"demo","root":"C:\\repo","freshness":"unknown","reasons":["no-index"],"fts":false,"snapshot":null}"#
+            index_status_json("demo", "demo-root", &freshness, false),
+            r#"{"repo":"demo","root":"demo-root","freshness":"unknown","reasons":["no-index"],"fts":false,"snapshot":null,"repair":{"condition":"no_index","message":"no index snapshot exists for this repository; build one with the command","command":"riltra index --repo demo"}}"#
         );
+    }
+
+    #[test]
+    fn index_status_fresh_and_unverifiable_report_a_null_repair() {
+        let fresh = index::Freshness {
+            status: "fresh".to_string(),
+            reasons: vec![],
+            snapshot: Some(snapshot()),
+        };
+        let unreadable = index::Freshness {
+            status: "unknown".to_string(),
+            reasons: vec!["root-unreadable".to_string()],
+            snapshot: Some(snapshot()),
+        };
+        for freshness in [&fresh, &unreadable] {
+            let text = index_status_json("demo", "demo-root", freshness, true);
+            assert!(text.ends_with(r#","repair":null}"#), "{text}");
+        }
     }
 
     #[test]
@@ -3664,8 +3685,8 @@ mod tests {
             snapshot: Some(snapshot()),
         };
         assert_eq!(
-            index_status_json("demo", "C:\\repo", &freshness, true),
-            r#"{"repo":"demo","root":"C:\\repo","freshness":"stale","reasons":["root-moved","content-changed"],"fts":true,"snapshot":{"id":7,"created_unix":100,"head":"abc","branch":null,"dirty":false,"status_at_write":"fresh","nonce":"n"}}"#
+            index_status_json("demo", "demo-root", &freshness, true),
+            r#"{"repo":"demo","root":"demo-root","freshness":"stale","reasons":["root-moved","content-changed"],"fts":true,"snapshot":{"id":7,"created_unix":100,"head":"abc","branch":null,"dirty":false,"status_at_write":"fresh","nonce":"n"},"repair":{"condition":"stale","message":"the indexed snapshot no longer matches the source; rebuild it with the command","command":"riltra index --repo demo"}}"#
         );
     }
 

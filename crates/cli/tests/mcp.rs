@@ -2391,6 +2391,11 @@ fn t2_repo_status_unknown_missing_retargeted_and_no_index() {
     assert_eq!(d["index_status"]["reasons"], json!(["no-index"]));
     assert_eq!(d["index_status"]["fts"], false);
     assert!(d["index_status"]["snapshot"].is_null());
+    assert_eq!(d["index_status"]["repair"]["condition"], "no_index");
+    assert_eq!(
+        d["index_status"]["repair"]["command"],
+        "riltra index --repo r3"
+    );
     let (code, _) = s.finish();
     assert_eq!(code, 0);
     assert_eq!(listing(&h), before, "repo_status must not create files");
@@ -2420,6 +2425,7 @@ fn t2_repo_status_composes_repo_and_index_documents_like_cli() {
     assert_eq!(d["index_status"], cli_status);
     assert_eq!(d["index_status"]["freshness"], "fresh");
     assert_eq!(d["index_status"]["fts"], true);
+    assert!(d["index_status"]["repair"].is_null(), "{d}");
     let (code, _) = s.finish();
     assert_eq!(code, 0);
 }
@@ -2815,6 +2821,9 @@ fn f1_legacy_v1_refused_without_migration_and_still_cli_migratable() {
             d["message"].as_str().unwrap().contains(command),
             "{tool}: refusal must name the exact CLI command `{command}`: {d}"
         );
+        // The structured repair carries the same command and a condition.
+        assert_eq!(d["condition"], "schema_older", "{tool}: {d}");
+        assert_eq!(d["command"], command, "{tool}: {d}");
     }
     assert_eq!(user_version(&db), 1, "MCP must not migrate");
     // Executing exactly that command migrates the file through the CLI.
@@ -2905,6 +2914,9 @@ fn f1_future_schema_is_refused_as_schema_ahead() {
                 .contains(&format!("newer than supported v{CODE_INDEX_SCHEMA}")),
             "{tool}: {d}"
         );
+        // A newer schema names its condition and offers no command.
+        assert_eq!(d["condition"], "schema_newer", "{tool}: {d}");
+        assert!(d["command"].is_null(), "{tool}: {d}");
     }
     assert_eq!(user_version(&db), 99, "refused, never guessed");
     let (code, _) = s.finish();
@@ -7991,6 +8003,8 @@ fn code_query_refuses_an_index_whose_concept_rows_were_never_built() {
             .contains("riltra index --repo r"),
         "{d}"
     );
+    assert_eq!(d["condition"], "concept_not_built", "{d}");
+    assert_eq!(d["command"], "riltra index --repo r", "{d}");
     let (code, _) = s.finish();
     assert_eq!(code, 0);
 }

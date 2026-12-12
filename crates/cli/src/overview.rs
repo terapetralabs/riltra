@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::{context, index, packet_source, semantic, store};
+use crate::{context, index, packet_source, repair, semantic, store};
 
 const MAX_ITEMS: usize = 20;
 const MAX_DOCUMENT_BYTES: u64 = 65_536;
@@ -96,6 +96,14 @@ pub enum EvidenceStatus {
 pub struct NextAction {
     pub kind: ActionKind,
     pub reason: String,
+    /// The verified index condition this action repairs (`repair::*`); absent
+    /// for actions that do not repair an index.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub condition: Option<&'static str>,
+    /// The exact CLI command to run. Absent with `condition` present means no
+    /// command applies (a newer schema: do not reindex).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -166,7 +174,7 @@ pub fn collect(home: &Path, repo: &str, root: &Path) -> Result<ProjectOverview, 
                 SnapshotState::NoIndex,
                 vec!["no-index".into()],
                 None,
-                build_index_action(),
+                build_index_action(repo),
             ),
             root,
         ),
@@ -206,7 +214,7 @@ pub fn collect(home: &Path, repo: &str, root: &Path) -> Result<ProjectOverview, 
                         SnapshotState::Unknown,
                         vec!["no-snapshot".into()],
                         None,
-                        build_index_action(),
+                        build_index_action(repo),
                     ),
                     root,
                 ));
@@ -345,19 +353,28 @@ pub fn collect(home: &Path, repo: &str, root: &Path) -> Result<ProjectOverview, 
                 );
             }
             if value.snapshot.status != SnapshotState::Fresh {
+                // Only a verified `stale` verdict names a repair; `unknown` does not.
+                let stale = value.snapshot.status == SnapshotState::Stale
+                    && repair::rebuild_can_clear(&value.snapshot.reasons);
                 value.next_actions.push(NextAction {
+                    condition: stale.then_some(repair::STALE),
+                    command: stale.then(|| repair::index_command(repo)),
                     kind: ActionKind::ReviewFreshness,
                     reason: "the indexed snapshot is not confirmed fresh".into(),
                 });
             }
             if !value.build_test_sources.is_empty() {
                 value.next_actions.push(NextAction {
+                    condition: None,
+                    command: None,
                     kind: ActionKind::ReadInstructions,
                     reason: "review the project build and test guidance".into(),
                 });
             }
             if !value.definitions.is_empty() {
                 value.next_actions.push(NextAction {
+                    condition: None,
+                    command: None,
                     kind: ActionKind::ChooseDefinition,
                     reason: "choose a definition to inspect".into(),
                 });
@@ -373,8 +390,10 @@ pub fn render(overview: &ProjectOverview) -> Result<String, String> {
     serde_json::to_string(overview).map_err(|e| format!("cannot encode overview: {e}"))
 }
 
-fn build_index_action() -> NextAction {
+fn build_index_action(repo: &str) -> NextAction {
     NextAction {
+        condition: Some(repair::NO_INDEX),
+        command: Some(repair::index_command(repo)),
         kind: ActionKind::BuildIndex,
         reason: "create an index to see project structure".into(),
     }
@@ -382,11 +401,13 @@ fn build_index_action() -> NextAction {
 
 /// Shared with the area map: the action for an index older than this build.
 pub(crate) fn outdated_schema_action(repo: &str, v: u32) -> NextAction {
-    let quoted = crate::provider_setup::quote(crate::provider_setup::Shell::current(), repo);
+    let command = repair::index_status_command(repo);
     NextAction {
+        condition: Some(repair::SCHEMA_OLDER),
+        command: Some(command.clone()),
         kind: ActionKind::RefreshIndex,
         reason: format!(
-            "index schema v{v} is older than supported; migrate with `riltra index status --repo {quoted}` after the user approves"
+            "index schema v{v} is older than supported; migrate with `{command}` after the user approves"
         ),
     }
 }
@@ -394,6 +415,8 @@ pub(crate) fn outdated_schema_action(repo: &str, v: u32) -> NextAction {
 /// Shared with the area map: the action for an index newer than this build.
 pub(crate) fn ahead_schema_action(v: u32) -> NextAction {
     NextAction {
+        condition: Some(repair::SCHEMA_NEWER),
+        command: None,
         kind: ActionKind::UseCompatibleBuild,
         reason: format!(
             "index schema v{v} is newer than supported; keep the store untouched and use a Riltra build that supports it; do not reindex"
@@ -701,6 +724,8 @@ fn with_live_documents(mut value: ProjectOverview, root: &Path) -> ProjectOvervi
     record_document_evidence(&mut value, documents, omitted);
     if !value.build_test_sources.is_empty() {
         value.next_actions.push(NextAction {
+            condition: None,
+            command: None,
             kind: ActionKind::ReadInstructions,
             reason: "review the project build and test guidance".into(),
         });
@@ -893,7 +918,7 @@ mod tests {
             SnapshotState::Fresh,
             vec![],
             Some("nonce".into()),
-            build_index_action(),
+            build_index_action("demo"),
         );
         for n in 0..12 {
             value.definitions.push(SourceEvidence {
@@ -950,7 +975,7 @@ mod tests {
             SnapshotState::Fresh,
             vec![],
             Some("nonce".into()),
-            build_index_action(),
+            build_index_action("demo"),
         );
         many.definitions = (0..20)
             .map(|n| definition(format!("f{n}-{}", "x".repeat(2500))))
@@ -971,7 +996,7 @@ mod tests {
             SnapshotState::Fresh,
             vec![],
             Some("nonce".into()),
-            build_index_action(),
+            build_index_action("demo"),
         );
         last.definitions
             .push(definition("x".repeat(context::DEFAULT_MAX_BYTES + 1)));
@@ -1205,7 +1230,7 @@ mod tests {
             SnapshotState::NoIndex,
             vec![],
             None,
-            build_index_action(),
+            build_index_action("demo"),
         );
         record_document_evidence(&mut value, docs, omitted);
         let omission = value
@@ -1331,7 +1356,7 @@ mod tests {
             SnapshotState::NoIndex,
             vec![],
             None,
-            build_index_action(),
+            build_index_action("demo"),
         );
         record_document_evidence(&mut value, docs, omitted);
         let json = serde_json::to_value(value).unwrap();
@@ -1363,7 +1388,7 @@ mod tests {
             SnapshotState::Fresh,
             vec![],
             Some("nonce".into()),
-            build_index_action(),
+            build_index_action("demo"),
         );
         value.languages = (0..21).map(|n| format!("lang{n:02}")).collect();
         let got = fit(value).unwrap();
@@ -1514,5 +1539,31 @@ mod tests {
             text.contains("`riltra index status --repo 'x; y'`"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn repair_actions_carry_a_condition_and_the_exact_command() {
+        let build = super::build_index_action("demo");
+        assert_eq!(build.condition, Some("no_index"));
+        assert_eq!(build.command.as_deref(), Some("riltra index --repo demo"));
+        let older = super::outdated_schema_action("demo", 1);
+        assert_eq!(older.condition, Some("schema_older"));
+        assert_eq!(
+            older.command.as_deref(),
+            Some("riltra index status --repo demo")
+        );
+        assert!(older.reason.contains("`riltra index status --repo demo`"));
+        let newer = super::ahead_schema_action(99);
+        assert_eq!(newer.condition, Some("schema_newer"));
+        assert_eq!(newer.command, None, "a newer schema offers no command");
+        // The new members serialise after `reason`, and only when present.
+        let json = serde_json::to_string(&build).unwrap();
+        assert_eq!(
+            json,
+            r#"{"kind":"build_index","reason":"create an index to see project structure","condition":"no_index","command":"riltra index --repo demo"}"#
+        );
+        let json = serde_json::to_string(&newer).unwrap();
+        assert!(!json.contains("command"), "{json}");
+        assert!(json.contains(r#""condition":"schema_newer""#), "{json}");
     }
 }

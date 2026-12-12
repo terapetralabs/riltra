@@ -1,9 +1,8 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import Detail from "./Detail.svelte";
   import Waiting from "./Waiting.svelte";
-  import { repairCommand } from "./command";
   import type { View } from "./types";
   import { focusLater, indexWords } from "./words";
 
@@ -17,18 +16,47 @@
     copy: (text: string) => void;
   } = $props();
 
-  let chosen = $state(0);
-  let tab = $state<"relations" | "impact" | "source">("relations");
+  let chosen = $state<{ list: number; index: number } | null>(null);
   // Below 1200 px the detail replaces the results; "Back to results" brings them back.
   let away = $state(untrack(() => follow));
   // A definition chosen elsewhere may still be on its way when this view opens.
   let expected = untrack(() => follow);
+  let lastMove = untrack(() => view.history_move);
+  let lastLocation = untrack(() => view.location_generation);
+  let pendingBack = $state<{ generation: number; selector: string; list: number | null } | null>(null);
+  $effect(() => {
+    const pending = pendingBack;
+    if (!pending) return;
+    if (view.location_generation !== pending.generation || view.screen !== "code") {
+      pendingBack = null;
+    } else if (!view.history_inspector) {
+      pendingBack = null;
+      tick().then(() => {
+        if (view.location_generation === pending.generation && view.screen === "code" && !view.history_inspector) {
+          const current = pending.list === null || (view.search.state === "done" && view.search.list === pending.list);
+          const target = current ? document.querySelector<HTMLElement>(pending.selector) : null;
+          (target ?? document.querySelector<HTMLElement>("#results-title"))?.focus();
+        }
+      });
+    }
+  });
+  $effect(() => {
+    if (view.history_move !== lastMove) {
+      lastMove = view.history_move;
+      chosen = null;
+    }
+    if (view.location_generation !== lastLocation) {
+      lastLocation = view.location_generation;
+      away = view.history_inspector;
+    }
+  });
   $effect(() => {
     if (view.detail.state !== "idle") expected = false;
     else if (!expected) away = false;
   });
 
-  const repair = $derived(view.search.state === "failed" ? repairCommand(view.search.error, view.repo ?? "") : null);
+  // The core's own message and command for a refused search, shown as they came.
+  const repair = $derived(view.search.state === "failed" && view.search.command ? view.search : null);
   const results = $derived(view.search.state === "done" ? view.search.data : null);
   const rows = $derived((results?.results ?? []) as any[]);
   const line = (row: any) => row.span?.start_line ?? row.line;
@@ -37,25 +65,27 @@
 
   function pick(index: number) {
     if (view.search.state !== "done") return;
-    chosen = index;
+    chosen = { list: view.search.list, index };
     away = true;
     call("open", { from: "results", list: view.search.list, index });
     focusLater("#detail-title");
   }
   function back() {
     away = false;
-    focusLater(`#result-${chosen}`);
+    const row = view.search.state === "done" && chosen?.list === view.search.list ? chosen : null;
+    pendingBack = { generation: view.location_generation, selector: row ? `#result-${row.index}` : "#results-title", list: row?.list ?? null };
+    call("show_results", { screen: "code", generation: view.location_generation });
   }
 </script>
 
 <div class="code" class:away>
   <section id="results" class="results" aria-labelledby="results-title">
-    <h2 id="results-title">Results</h2>
+    <h2 id="results-title" tabindex="-1">Results</h2>
     {#if !view.query}
       <p class="muted">Search a definition with the box above (Ctrl+K), then press Enter.</p>
     {:else if repair}
-      <p id="search-state" class="warn">Word search is not built for this index. Name search still works.</p>
-      <p class="command"><code>{repair}</code> <button onclick={() => copy(repair)}>Copy PowerShell command</button></p>
+      <p id="search-state" class="warn">{repair.message}</p>
+      <p class="command"><code>{repair.command}</code> <button onclick={() => copy(repair.command!)}>Copy command</button></p>
       {#if view.folder_origin !== "Default"}
         <p class="muted">Run it with the same RILTRA_HOME: <span class="mono">{view.folder_path}</span></p>
       {/if}
@@ -80,7 +110,7 @@
       <ul>
         {#each rows as row, i}
           <li class="hit">
-            <button id={`result-${i}`} class="row" aria-pressed={view.detail.state !== "idle" && i === chosen} onclick={() => pick(i)}>
+            <button id={`result-${i}`} class="row" aria-pressed={view.detail.state !== "idle" && view.search.state === "done" && chosen?.list === view.search.list && i === chosen.index} onclick={() => pick(i)}>
               <span class="mono">{row.name}</span>
               <span class="muted">{row.kind} · <span class="mono">{row.path}:{line(row)}</span></span>
               {#if row.why}<span class="muted">matched: {row.why.join(", ")}</span>{/if}
@@ -95,7 +125,7 @@
   {#if view.detail.state !== "idle"}
     <section class="detail" aria-labelledby="detail-title">
       <button id="back" class="back" onclick={back}>Back to results</button>
-      <Detail {view} {call} {copy} {openNote} bind:tab />
+      <Detail {view} {call} {copy} {openNote} />
     </section>
   {/if}
 </div>

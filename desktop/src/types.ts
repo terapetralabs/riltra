@@ -7,10 +7,17 @@ export type IndexState =
   | { kind: "unavailable"; reasons: string[] }
   | { kind: "unknown"; status: string; reasons: string[] };
 
+/** The core's own repair guidance for an index, copied as it came; the viewer words none. */
+export interface Repair {
+  condition: string;
+  message: string | null;
+  command: string | null;
+}
+
 export type Panel =
   | { state: "idle" | "queued" | "loading" | "cancelled" | "timed-out" }
-  | { state: "done"; list: number; at: number; index: IndexState; data: any }
-  | { state: "failed"; error: string; message: string };
+  | { state: "done"; list: number; at: number; index: IndexState; data: any; repair: Repair | null }
+  | { state: "failed"; error: string; message: string; command: string | null };
 
 export type FolderState =
   | { state: "queued" | "checking" | "ready" | "empty" | "cancelled" | "timed-out" }
@@ -41,6 +48,15 @@ export interface View {
   query: { text: string; mode: "name" | "words" } | null;
   search: Panel;
   detail: Panel;
+  can_go_back: boolean;
+  can_go_forward: boolean;
+  history_move: number;
+  navigation_generation: number;
+  location_generation: number;
+  code_tab: "relations" | "impact" | "source";
+  screen: "overview" | "changes" | "code" | "knowledge";
+  history_inspector: boolean;
+  selected_area: string | null;
   callers: Panel;
   callees: Panel;
   impact: Panel;

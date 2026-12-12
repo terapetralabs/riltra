@@ -4,9 +4,12 @@
   import { focusLater } from "./words";
 
   // One `riltra_project_map` payload: shown as it came, in backend order.
-  let { map }: { map: any } = $props();
-
-  let chosen = $state<string | null>(null);
+  let { map, list, chosen, call }: {
+    map: any;
+    list: number;
+    chosen: string | null;
+    call: (command: string, args?: Record<string, unknown>) => void;
+  } = $props();
   let candidates = $state(false);
   const areas = $derived(map.areas as Area[]);
   const area = $derived(areas.find((a) => a.area === chosen) ?? null);
@@ -17,8 +20,8 @@
     (map.candidate_links as any[]).filter((l) => area && (l.from === area.area || l.to === area.area)),
   );
   const incompatible = $derived(map.graph_proof === "incompatible");
-  function choose(name: string) {
-    chosen = name;
+  function choose(index: number) {
+    call("select_area", { list, index });
     focusLater("#area-title");
   }
   const back = () => focusLater(`[data-area="${CSS.escape(chosen ?? "")}"]`);
@@ -27,7 +30,7 @@
 
 <div class="overview">
   <section aria-labelledby="areas-title" class="areas">
-    <h2 id="areas-title">Overview</h2>
+    <h2 id="areas-title" tabindex="-1">Overview</h2>
     <p class="muted">{map.grouping.note}</p>
     {#if incompatible}
       <p class="warn">graph_proof: incompatible. Relations are withheld.</p>
@@ -36,9 +39,9 @@
       <p>No areas in this report.</p>
     {/if}
     <ul>
-      {#each areas as a (a.area)}
+      {#each areas as a, i (a.area)}
         <li>
-          <button class="row" data-area={a.area} aria-pressed={a.area === chosen} onclick={() => choose(a.area)}>
+          <button class="row" data-area={a.area} aria-pressed={a.area === chosen} onclick={() => choose(i)}>
             <span class="mono">{a.area}</span>
             <span class="muted">
               {a.files} files · {a.definitions} definitions

@@ -2,7 +2,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import Waiting from "./Waiting.svelte";
-  import { coreCommand } from "./command";
   import type { Panel, View } from "./types";
   import { indexWords } from "./words";
 
@@ -18,12 +17,12 @@
   let scope = $state<"all" | "unstaged" | "staged" | "compare">(untrack(() => view.changeset?.scope ?? "all"));
   let base = $state(untrack(() => view.changeset?.base ?? ""));
 
-  // Opening this view the first time asks for the default scope, once.
-  let asked = false;
+  let lastMove = untrack(() => view.history_move);
   $effect(() => {
-    if (!view.changeset && !asked) {
-      asked = true;
-      call("changes", { scope: "all", base: null });
+    if (view.history_move !== lastMove) {
+      lastMove = view.history_move;
+      scope = view.changeset?.scope ?? "all";
+      base = view.changeset?.base ?? "";
     }
   });
   function load(event: Event) {
@@ -56,7 +55,7 @@
 
 <div class="overview">
   <section aria-labelledby="changes-title">
-    <h2 id="changes-title">Changes</h2>
+    <h2 id="changes-title" tabindex="-1">Changes</h2>
     <form id="scope-form" onsubmit={load}>
       <label>
         Scope
@@ -161,7 +160,7 @@
       {:else}<p class="muted">None quoted.</p>{/each}
       <h4>Commands</h4>
       {#each checks.next_actions as action}
-        {@const command = coreCommand(action.command, view.repo ?? "")}
+        {@const command = typeof action.command === "string" ? action.command : null}
         {#if command}
           <p class="command"><code>{command}</code> <button onclick={() => copy(command)}>Copy PowerShell command</button></p>
         {/if}

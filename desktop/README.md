@@ -34,7 +34,7 @@ node prepare-core.mjs <path to riltra.exe>
 npm run check
 npm run build
 node notices.mjs
-node --test notices.test.mjs command.test.mjs notes.test.mjs
+node --test notices.test.mjs notes.test.mjs
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 python -B e2e/test_scan_paths.py
@@ -77,7 +77,11 @@ cover a connection to a numeric address, and says nothing about UDP.
 
 ## Known limits
 
-- Back/Forward is not built.
+- Back/Forward keeps in-memory view, selection and Code tab history for the selected repository.
+- The words and commands that repair an index come from the core (`repair` of the status,
+  `condition` and `command` of `next_actions` and of the index errors) and are shown as sent.
+  The viewer writes none. A core older than that contract sends none, so with core 0.4.3 the
+  strip shows the index state and no command.
 - Knowledge only reads. Core 0.4.3 cannot list the code bindings of a note: they show only
   for a note opened from a definition.
 - An answer over 8 MiB is refused (`payload_too_large`): a change with many thousands of

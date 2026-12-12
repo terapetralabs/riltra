@@ -28,6 +28,44 @@ pub enum IndexState {
     },
 }
 
+/// The core's own guidance for repairing an index, copied as it came: nothing here is worded
+/// or composed by the viewer. `message` and `command` are absent when the core sent none
+/// (a core older than the repair contract sends no `repair` at all, which is not an
+/// answer of "nothing to repair").
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Repair {
+    pub condition: String,
+    pub message: Option<String>,
+    pub command: Option<String>,
+}
+
+fn copy_repair(object: &Value, message_key: &str) -> Option<Repair> {
+    Some(Repair {
+        condition: object["condition"].as_str()?.to_string(),
+        message: object[message_key].as_str().map(String::from),
+        command: object["command"].as_str().map(String::from),
+    })
+}
+
+/// `riltra_repo_status`: `index_status.repair`, an object or null.
+pub fn repair_of_status(payload: &Value) -> Option<Repair> {
+    copy_repair(&payload["index_status"]["repair"], "message")
+}
+
+/// `riltra_project_map`: the first next action that carries a `condition`.
+pub fn repair_of_map(payload: &Value) -> Option<Repair> {
+    payload["next_actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|action| copy_repair(action, "reason"))
+}
+
+/// A tool error that carries `condition` (and `command`) beside `kind` and `message`.
+pub fn repair_of_error(payload: &Value) -> Option<Repair> {
+    copy_repair(payload, "message")
+}
+
 /// A tool error of one of the index kinds, if it is one.
 pub fn from_error(kind: &str) -> Option<IndexState> {
     match kind {
@@ -236,6 +274,46 @@ mod tests {
             IndexState::Stale {
                 reasons: vec!["branch-changed".into()]
             }
+        );
+    }
+
+    #[test]
+    fn repair_is_copied_from_the_core_and_never_made_up() {
+        let status = json!({"index_status": {"freshness": "stale", "reasons": [],
+            "repair": {"condition": "stale", "message": "m", "command": "c"}}});
+        assert_eq!(
+            repair_of_status(&status),
+            Some(Repair {
+                condition: "stale".into(),
+                message: Some("m".into()),
+                command: Some("c".into())
+            })
+        );
+        // A core older than the contract sends no `repair`; a null one has nothing to repair.
+        assert_eq!(repair_of_status(&json!({"index_status": {}})), None);
+        assert_eq!(
+            repair_of_status(&json!({"index_status": {"repair": null}})),
+            None
+        );
+        let map = json!({"next_actions": [
+            {"kind": "read_instructions", "reason": "r0"},
+            {"kind": "use_compatible_build", "reason": "r1", "condition": "schema_newer"}]});
+        assert_eq!(
+            repair_of_map(&map),
+            Some(Repair {
+                condition: "schema_newer".into(),
+                message: Some("r1".into()),
+                command: None
+            })
+        );
+        let error = json!({"kind": "concept_not_built", "message": "m", "condition": "concept_not_built", "command": "c"});
+        assert_eq!(
+            repair_of_error(&error).unwrap().command.as_deref(),
+            Some("c")
+        );
+        assert_eq!(
+            repair_of_error(&json!({"kind": "other", "message": "m"})),
+            None
         );
     }
 }

@@ -78,7 +78,7 @@ public struct RECT { public int Left, Top, Right, Bottom; }
 '@
 $null = [W.V]::SetProcessDPIAware()
 
-$keys = @{ Enter = 13; Tab = 9; Space = 32; ArrowDown = 40; k = 75 }
+$keys = @{ Enter = 13; Tab = 9; Space = 32; ArrowDown = 40; ArrowLeft = 37; ArrowRight = 39; k = 75 }
 function Key($name, [int]$modifiers = 0) {
     $e = @{ key = $(if ($name -eq 'Space') { ' ' } else { $name }); code = $(if ($name -eq 'k') { 'KeyK' } else { $name }); windowsVirtualKeyCode = $keys[$name]; modifiers = $modifiers }
     $down = $e.Clone(); $down.type = 'keyDown'
@@ -223,6 +223,18 @@ function Test-Flow($label, [bool]$narrow) {
     $null = Tab-To "e.closest('#candidates')"
     Key 'Enter'
     Check "$label : a candidate opens its definition" (Has "/src\/lib\.rs:8:/.test(document.getElementById('detail-title').innerText)") (Page-Eval "document.getElementById('detail-title').innerText")
+    $null = Tab-To "e.id === 'tab-source'"
+    Key 'Enter'
+    Check "$label history : Source is active" (Has "document.getElementById('tab-source')?.getAttribute('aria-pressed') === 'true'")
+    $null = Tab-To "e.id === 'nav-overview'"
+    Key 'Enter'
+    Check "$label history : overview is open" (Has "document.getElementById('nav-overview')?.getAttribute('aria-current') === 'page'")
+    Key 'ArrowLeft' 1
+    Check "$label history : Alt+Left restores the definition and tab" (Has "document.getElementById('nav-code')?.getAttribute('aria-current') === 'page' && document.getElementById('tab-source')?.getAttribute('aria-pressed') === 'true' && document.getElementById('detail-title')?.getClientRects().length > 0")
+    Key 'ArrowRight' 1
+    Check "$label history : Alt+Right restores Overview" (Has "document.getElementById('nav-overview')?.getAttribute('aria-current') === 'page'")
+    Key 'ArrowLeft' 1
+    Check "$label history : focus returns to the visible definition" (Has "document.activeElement.id === 'detail-title' && document.activeElement.getClientRects().length > 0") (Focused)
 }
 
 function Test-Overview($label, [bool]$narrow) {

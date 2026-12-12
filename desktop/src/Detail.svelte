@@ -8,15 +8,15 @@
 
   // One `riltra_code_packet` answer: candidates to choose from, or a definition with the
   // source the backend checked against its index. All text is rendered as text.
-  let { view, call, copy, openNote, tab = $bindable() }: {
+  let { view, call, copy, openNote }: {
     /** A row of "Linked notes" is read in the Knowledge view. */
     openNote: (index: number) => void;
-    tab: "relations" | "impact" | "source";
     view: View;
     call: (command: string, args?: Record<string, unknown>) => void;
     copy: (text: string) => void;
   } = $props();
 
+  const tab = $derived(view.code_tab);
   const packet = $derived(view.detail.state === "done" ? view.detail.data : null);
   const anchor = $derived(packet?.anchors?.[0] ?? null);
   const context = $derived(anchor?.context?.data ?? null);
@@ -28,9 +28,13 @@
 
   // A tab that has nothing yet asks for it; the adapter ignores a repeated request.
   $effect(() => {
-    if (!anchor?.resolved) return;
-    if (tab === "relations" && (view.callers.state === "idle" || view.callees.state === "idle")) call("relations");
-    if (tab === "impact" && view.impact.state === "idle") call("impact");
+    if (!anchor?.resolved || view.detail.state !== "done") return;
+    if (tab === "relations" && (view.callers.state === "idle" || view.callees.state === "idle")) {
+      call("ensure_code_tab", { tab, list: view.detail.list });
+    }
+    if (tab === "impact" && view.impact.state === "idle") {
+      call("ensure_code_tab", { tab, list: view.detail.list });
+    }
   });
   const tabs = [["relations", "Relationships"], ["impact", "Impact"], ["source", "Source"]] as const;
 
@@ -68,7 +72,7 @@
     <div class="content">
       <div class="tabs" role="group" aria-label="Definition views">
         {#each tabs as [id, label]}
-          <button id={`tab-${id}`} aria-pressed={tab === id} onclick={() => (tab = id)}>{label}</button>
+          <button id={`tab-${id}`} aria-pressed={tab === id} onclick={() => view.detail.state === "done" && call("set_code_tab", { tab: id, list: view.detail.list })}>{label}</button>
         {/each}
       </div>
       {#if tab === "relations"}

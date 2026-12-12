@@ -18,7 +18,7 @@ use tokio::time::Instant;
 
 use crate::folder::{self, Origin};
 use crate::sidecar::{Launch, Sidecar, Startup};
-use crate::verdict::{self, IndexState};
+use crate::verdict::{self, IndexState, Repair};
 use crate::CORE_VERSION;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
@@ -55,6 +55,37 @@ pub struct Changeset {
     pub scope: Scope,
     /// Set for `compare` only.
     pub base: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CodeTab {
+    Relations,
+    Impact,
+    Source,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Screen {
+    Overview,
+    Changes,
+    Code,
+    Knowledge,
+}
+
+#[derive(Clone)]
+struct Location {
+    screen: Screen,
+    query: Option<Query>,
+    selector: Option<Value>,
+    tab: CodeTab,
+    changeset: Option<Changeset>,
+    note_query: Option<NoteQuery>,
+    note_selector: Option<Value>,
+    binding: Option<u64>,
+    inspector: bool,
+    area: Option<String>,
 }
 
 /// Search by definition name, or by words (`riltra_code_query`).
@@ -198,10 +229,14 @@ pub enum Panel {
         at: u64,
         index: IndexState,
         data: Option<Value>,
+        /// The core's own repair guidance for the index state, copied as it came.
+        repair: Option<Repair>,
     },
     Failed {
         error: String,
         message: String,
+        /// The command the core named for this error, if it named one.
+        command: Option<String>,
     },
     Cancelled,
     TimedOut,
@@ -228,6 +263,15 @@ pub struct View {
     pub query: Option<Query>,
     pub search: Panel,
     pub detail: Panel,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub history_move: u64,
+    pub navigation_generation: u64,
+    pub location_generation: u64,
+    pub code_tab: CodeTab,
+    pub screen: Screen,
+    pub history_inspector: bool,
+    pub selected_area: Option<String>,
     pub callers: Panel,
     pub callees: Panel,
     pub impact: Panel,
@@ -266,6 +310,62 @@ pub enum Cmd {
         from: Pick,
         list: u64,
         index: usize,
+    },
+    UiSearch {
+        text: String,
+        mode: Mode,
+        screen: Screen,
+        repo: String,
+        folder: String,
+        generation: u64,
+    },
+    UiSearchNotes {
+        query: NoteQuery,
+        screen: Screen,
+        repo: String,
+        folder: String,
+        generation: u64,
+    },
+    UiChanges {
+        scope: Scope,
+        base: Option<String>,
+        screen: Screen,
+        repo: String,
+        folder: String,
+        generation: u64,
+    },
+    UiOpen {
+        from: Pick,
+        list: u64,
+        index: usize,
+    },
+    UiOpenNote {
+        from: NoteRef,
+        list: u64,
+        index: usize,
+    },
+    Back,
+    Forward,
+    Navigate(Screen),
+    ShowResults {
+        screen: Screen,
+        generation: u64,
+    },
+    LinkedDefinition {
+        note_list: u64,
+        detail_list: u64,
+    },
+    SelectArea {
+        list: u64,
+        index: usize,
+    },
+    SetCodeTab {
+        tab: CodeTab,
+        list: u64,
+    },
+    EnsureCodeTab {
+        tab: CodeTab,
+        list: u64,
     },
     /// The definitions a git change touches, then the test candidates for it.
     Changes {
@@ -372,6 +472,8 @@ struct Session<E: Fn(View)> {
     queue: VecDeque<Target>,
     /// What the detail panel was asked about.
     selector: Option<Value>,
+    definition_history: Vec<Location>,
+    definition_position: Option<usize>,
     notes_page: Page,
     /// What the note panel was asked about: `id`, and `revision` unless it is the head.
     note_selector: Option<Value>,
@@ -383,6 +485,105 @@ impl<E: Fn(View)> Session<E> {
     fn publish(&mut self) {
         self.view.seq += 1;
         (self.emit)(self.view.clone());
+    }
+
+    fn remember(&mut self, screen: Screen, inspector: bool) {
+        let location = Location {
+            screen,
+            query: self.view.query.clone(),
+            selector: self.selector.clone(),
+            tab: self.view.code_tab,
+            changeset: self.view.changeset.clone(),
+            note_query: self.view.note_query.clone(),
+            note_selector: self.note_selector.clone(),
+            binding: self.view.note_binding,
+            inspector,
+            area: self.view.selected_area.clone(),
+        };
+        let keep = self.definition_position.map_or(0, |n| n + 1);
+        self.definition_history.truncate(keep);
+        self.definition_history.push(location);
+        if self.definition_history.len() > 100 {
+            self.definition_history.remove(0);
+        }
+        self.definition_position = Some(self.definition_history.len() - 1);
+        if self.view.screen != screen {
+            self.view.navigation_generation += 1;
+        }
+        self.view.location_generation += 1;
+        self.view.screen = screen;
+        self.view.history_inspector = inspector;
+        self.view.can_go_back = self.definition_history.len() > 1;
+        self.view.can_go_forward = false;
+    }
+
+    async fn restore(&mut self, position: usize) {
+        let location = self.definition_history[position].clone();
+        self.drop_panels(&[
+            Target::Status,
+            Target::Map,
+            Target::Search,
+            Target::Detail,
+            Target::Callers,
+            Target::Callees,
+            Target::Impact,
+            Target::Changes,
+            Target::Checks,
+            Target::Notes,
+            Target::Note,
+            Target::Outbound,
+            Target::Inbound,
+        ])
+        .await;
+        self.definition_position = Some(position);
+        self.view.history_move += 1;
+        self.view.navigation_generation += 1;
+        self.view.location_generation += 1;
+        self.view.screen = location.screen;
+        self.view.history_inspector = location.inspector;
+        self.view.selected_area = location.area;
+        self.view.query = location.query;
+        self.selector = location.selector;
+        self.view.code_tab = location.tab;
+        self.view.changeset = location.changeset;
+        self.view.note_query = location.note_query;
+        self.note_selector = location.note_selector;
+        self.view.note_binding = location.binding;
+        self.notes_page = Page::default();
+        self.outbound_page = Page::default();
+        self.inbound_page = Page::default();
+        self.enqueue(Target::Status);
+        match location.screen {
+            Screen::Overview => self.enqueue(Target::Map),
+            Screen::Changes => {
+                if self.view.changeset.is_some() {
+                    self.enqueue(Target::Changes);
+                    self.enqueue(Target::Checks);
+                }
+            }
+            Screen::Code => {
+                if self.view.query.is_some() {
+                    self.enqueue(Target::Search);
+                }
+                if self.selector.is_some() {
+                    self.enqueue(Target::Detail);
+                }
+            }
+            Screen::Knowledge => {
+                if self.view.note_query.is_some() {
+                    self.enqueue(Target::Notes);
+                }
+                if self.view.note_binding.is_some() && self.selector.is_some() {
+                    self.enqueue(Target::Detail);
+                }
+                if self.note_selector.is_some() {
+                    self.enqueue(Target::Note);
+                }
+            }
+        }
+        self.view.can_go_back = position > 0;
+        self.view.can_go_forward = position + 1 < self.definition_history.len();
+        self.publish();
     }
 
     fn panel(&mut self, target: Target) -> Option<&mut Panel> {
@@ -655,6 +856,8 @@ impl<E: Fn(View)> Session<E> {
     }
 
     fn forget(&mut self) {
+        self.view.navigation_generation += 1;
+        self.view.location_generation += 1;
         self.view.status = Panel::Idle;
         self.view.map = Panel::Idle;
         self.view.query = None;
@@ -673,6 +876,13 @@ impl<E: Fn(View)> Session<E> {
         self.view.inbound = Panel::Idle;
         self.view.note_binding = None;
         self.selector = None;
+        self.definition_history.clear();
+        self.definition_position = None;
+        self.view.can_go_back = false;
+        self.view.can_go_forward = false;
+        self.view.code_tab = CodeTab::Relations;
+        self.view.history_inspector = false;
+        self.view.selected_area = None;
         self.notes_page = Page::default();
         self.note_selector = None;
         self.outbound_page = Page::default();
@@ -706,6 +916,85 @@ impl<E: Fn(View)> Session<E> {
     }
 
     async fn command(&mut self, cmd: Cmd) {
+        // UI requests carry the state they were made on. Normalize accepted requests
+        // before running the same operation used by the adapter's other callers.
+        let cmd = match cmd {
+            Cmd::UiSearch {
+                text,
+                mode,
+                screen,
+                repo,
+                folder,
+                generation,
+            } => {
+                if self.view.navigation_generation != generation
+                    || self.view.screen != screen
+                    || self.view.repo.as_deref() != Some(&repo)
+                    || self.view.folder_path != folder
+                {
+                    return;
+                }
+                Cmd::Search { text, mode }
+            }
+            Cmd::UiSearchNotes {
+                query,
+                screen,
+                repo,
+                folder,
+                generation,
+            } => {
+                if screen != Screen::Knowledge
+                    || self.view.navigation_generation != generation
+                    || self.view.screen != screen
+                    || self.view.repo.as_deref() != Some(&repo)
+                    || self.view.folder_path != folder
+                {
+                    return;
+                }
+                Cmd::SearchNotes(query)
+            }
+            Cmd::UiChanges {
+                scope,
+                base,
+                screen,
+                repo,
+                folder,
+                generation,
+            } => {
+                if screen != Screen::Changes
+                    || self.view.navigation_generation != generation
+                    || self.view.screen != screen
+                    || self.view.repo.as_deref() != Some(&repo)
+                    || self.view.folder_path != folder
+                {
+                    return;
+                }
+                Cmd::Changes { scope, base }
+            }
+            Cmd::UiOpen { from, list, index } => {
+                let source = if matches!(from, Pick::Changes) {
+                    Screen::Changes
+                } else {
+                    Screen::Code
+                };
+                if self.view.screen != source {
+                    return;
+                }
+                Cmd::Open { from, list, index }
+            }
+            Cmd::UiOpenNote { from, list, index } => {
+                let source = if from == NoteRef::Linked {
+                    Screen::Code
+                } else {
+                    Screen::Knowledge
+                };
+                if self.view.screen != source {
+                    return;
+                }
+                Cmd::OpenNote { from, list, index }
+            }
+            other => other,
+        };
         match cmd {
             Cmd::Folder(saved) => {
                 self.saved = saved;
@@ -720,6 +1009,15 @@ impl<E: Fn(View)> Session<E> {
                 self.view.repo = Some(name);
                 self.enqueue(Target::Status);
                 self.enqueue(Target::Map);
+                if self.view.screen == Screen::Changes {
+                    self.view.changeset = Some(Changeset {
+                        scope: Scope::All,
+                        base: None,
+                    });
+                    self.enqueue(Target::Changes);
+                    self.enqueue(Target::Checks);
+                }
+                self.remember(self.view.screen, false);
                 self.publish();
             }
             Cmd::Reload => {
@@ -759,6 +1057,7 @@ impl<E: Fn(View)> Session<E> {
                     self.note_selector = None;
                     self.notes_page = Page::default();
                     self.view.note_query = Some(query);
+                    self.remember(Screen::Knowledge, false);
                     self.enqueue(Target::Notes);
                     self.publish();
                 }
@@ -770,6 +1069,7 @@ impl<E: Fn(View)> Session<E> {
                     self.drop_panels(&OF_NOTE).await;
                     self.note_selector = Some(selector);
                     self.view.note_binding = binding;
+                    self.remember(Screen::Knowledge, true);
                     self.enqueue(Target::Note);
                     self.publish();
                 }
@@ -784,7 +1084,11 @@ impl<E: Fn(View)> Session<E> {
                     self.drop_panels(&OF_DEFINITION).await;
                     self.drop_panels(&[Target::Search]).await;
                     self.selector = None;
+                    if self.view.screen != Screen::Code {
+                        self.view.code_tab = CodeTab::Relations;
+                    }
                     self.view.query = Some(Query { text, mode });
+                    self.remember(Screen::Code, false);
                     self.enqueue(Target::Search);
                     self.publish();
                 }
@@ -804,18 +1108,184 @@ impl<E: Fn(View)> Session<E> {
                 if valid && self.view.repo.is_some() {
                     self.drop_panels(&[Target::Changes, Target::Checks]).await;
                     self.view.changeset = Some(Changeset { scope, base });
+                    self.remember(Screen::Changes, false);
                     // `changes` first: `checks` takes longer.
                     self.enqueue(Target::Changes);
                     self.enqueue(Target::Checks);
                     self.publish();
                 }
             }
+            Cmd::UiSearch { .. }
+            | Cmd::UiSearchNotes { .. }
+            | Cmd::UiChanges { .. }
+            | Cmd::UiOpen { .. }
+            | Cmd::UiOpenNote { .. } => unreachable!("UI commands are normalized"),
             Cmd::Open { from, list, index } => {
                 if let Some(selector) = self.picked(from, list, index) {
                     self.drop_panels(&OF_DEFINITION).await;
+                    if self.view.screen != Screen::Code {
+                        self.view.code_tab = CodeTab::Relations;
+                    }
                     self.selector = Some(selector);
+                    self.remember(Screen::Code, true);
                     self.enqueue(Target::Detail);
                     self.publish();
+                }
+            }
+            Cmd::Back | Cmd::Forward => {
+                let position = match (cmd, self.definition_position) {
+                    (Cmd::Back, Some(n)) if n > 0 => Some(n - 1),
+                    (Cmd::Forward, Some(n)) if n + 1 < self.definition_history.len() => Some(n + 1),
+                    _ => None,
+                };
+                if let Some(position) = position {
+                    self.restore(position).await;
+                }
+            }
+            Cmd::SelectArea { list, index } => {
+                let area = match &self.view.map {
+                    Panel::Done {
+                        list: shown,
+                        data: Some(data),
+                        ..
+                    } if *shown == list => data["areas"]
+                        .get(index)
+                        .and_then(|a| a["area"].as_str())
+                        .map(str::to_owned),
+                    _ => None,
+                };
+                if self.view.screen == Screen::Overview {
+                    if let Some(area) =
+                        area.filter(|area| self.view.selected_area.as_ref() != Some(area))
+                    {
+                        self.view.selected_area = Some(area);
+                        self.remember(Screen::Overview, true);
+                        self.publish();
+                    }
+                }
+            }
+            Cmd::ShowResults { screen, generation } => {
+                if self.view.screen == screen
+                    && self.view.location_generation == generation
+                    && matches!(screen, Screen::Code | Screen::Knowledge)
+                {
+                    self.view.history_inspector = false;
+                    if let Some(position) = self.definition_position {
+                        self.definition_history[position].inspector = false;
+                    }
+                    self.publish();
+                }
+            }
+            Cmd::LinkedDefinition {
+                note_list,
+                detail_list,
+            } => {
+                let note_is_current =
+                    matches!(&self.view.note, Panel::Done { list, .. } if *list == note_list);
+                let binding_is_current = match (&self.view.detail, self.view.note_binding) {
+                    (
+                        Panel::Done {
+                            list,
+                            data: Some(data),
+                            ..
+                        },
+                        Some(binding),
+                    ) if *list == detail_list => data["anchors"][0]["context"]["data"]["knowledge"]
+                        ["bindings"]["bindings"]
+                        .as_array()
+                        .is_some_and(|rows| {
+                            rows.iter()
+                                .any(|row| row["binding_id"].as_u64() == Some(binding))
+                        }),
+                    _ => false,
+                };
+                if self.view.screen == Screen::Knowledge
+                    && note_is_current
+                    && binding_is_current
+                    && self.selector.is_some()
+                {
+                    self.view.code_tab = CodeTab::Relations;
+                    self.remember(Screen::Code, true);
+                    self.publish();
+                }
+            }
+            Cmd::Navigate(screen) => {
+                if self.view.repo.is_none() || self.view.screen == screen {
+                    return;
+                }
+                match screen {
+                    Screen::Overview => {
+                        if self.view.map == Panel::Idle {
+                            self.enqueue(Target::Map);
+                        }
+                    }
+                    Screen::Changes => {
+                        if self.view.changeset.is_none() {
+                            self.view.changeset = Some(Changeset {
+                                scope: Scope::All,
+                                base: None,
+                            });
+                        }
+                        if self.view.changes == Panel::Idle {
+                            self.enqueue(Target::Changes);
+                        }
+                        if self.view.checks == Panel::Idle {
+                            self.enqueue(Target::Checks);
+                        }
+                    }
+                    Screen::Code => {
+                        if matches!(self.view.impact, Panel::Queued | Panel::Loading) {
+                            self.drop_panels(&[Target::Impact]).await;
+                        }
+                        self.view.code_tab = CodeTab::Relations;
+                        if self.view.query.is_some() && self.view.search == Panel::Idle {
+                            self.enqueue(Target::Search);
+                        }
+                        if self.selector.is_some() && self.view.detail == Panel::Idle {
+                            self.enqueue(Target::Detail);
+                        }
+                    }
+                    Screen::Knowledge => {
+                        if self.view.note_query.is_some() && self.view.notes == Panel::Idle {
+                            self.enqueue(Target::Notes);
+                        }
+                        if self.view.note_binding.is_some()
+                            && self.selector.is_some()
+                            && self.view.detail == Panel::Idle
+                        {
+                            self.enqueue(Target::Detail);
+                        }
+                        if self.note_selector.is_some() && self.view.note == Panel::Idle {
+                            self.enqueue(Target::Note);
+                        }
+                    }
+                }
+                self.remember(screen, false);
+                self.publish();
+            }
+            Cmd::SetCodeTab { tab, list } => {
+                if self.view.screen != Screen::Code
+                    || !matches!(&self.view.detail, Panel::Done { list: shown, .. } if *shown == list)
+                    || self.anchor().is_none()
+                {
+                    return;
+                }
+                self.view.code_tab = tab;
+                if let Some(position) = self.definition_position {
+                    self.definition_history[position].tab = tab;
+                }
+                self.publish();
+            }
+            Cmd::EnsureCodeTab { tab, list } => {
+                if self.view.screen == Screen::Code
+                    && self.view.code_tab == tab
+                    && matches!(&self.view.detail, Panel::Done { list: shown, .. } if *shown == list)
+                {
+                    match tab {
+                        CodeTab::Relations => self.relate(&[Target::Callers, Target::Callees]),
+                        CodeTab::Impact => self.relate(&[Target::Impact]),
+                        CodeTab::Source => {}
+                    }
                 }
             }
             Cmd::Relations => self.relate(&[Target::Callers, Target::Callees]),
@@ -845,7 +1315,28 @@ impl<E: Fn(View)> Session<E> {
         let (error, message) = (error.to_string(), clean(message));
         match target {
             Target::Folder => self.view.folder = FolderState::Failed { error, message },
-            _ => self.set(target, Panel::Failed { error, message }),
+            _ => self.set(
+                target,
+                Panel::Failed {
+                    error,
+                    message,
+                    command: None,
+                },
+            ),
+        }
+    }
+
+    /// A failure whose error payload named a command: kept beside the message, unchanged.
+    fn fail_with_command(
+        &mut self,
+        target: Target,
+        error: &str,
+        message: &str,
+        command: Option<String>,
+    ) {
+        self.fail(target, error, message);
+        if let Some(Panel::Failed { command: slot, .. }) = self.panel(target) {
+            *slot = command;
         }
     }
 
@@ -1035,9 +1526,14 @@ impl<E: Fn(View)> Session<E> {
             let kind = payload["kind"].as_str().unwrap_or("error");
             match verdict::from_error(kind) {
                 Some(index) if target != Target::Folder => {
-                    self.accept(target, index, None);
+                    self.accept(target, index, None, verdict::repair_of_error(&payload));
                 }
-                _ => self.fail(target, kind, payload["message"].as_str().unwrap_or(&text)),
+                _ => self.fail_with_command(
+                    target,
+                    kind,
+                    payload["message"].as_str().unwrap_or(&text),
+                    payload["command"].as_str().map(String::from),
+                ),
             }
         } else if !payload.is_object() {
             self.fail(
@@ -1060,8 +1556,13 @@ impl<E: Fn(View)> Session<E> {
                     Some(IndexState::NotApplicable)
                 }
             };
+            let repair = match target {
+                Target::Status => verdict::repair_of_status(&payload),
+                Target::Map => verdict::repair_of_map(&payload),
+                _ => None,
+            };
             match index {
-                Some(index) => self.accept(target, index, Some(payload)),
+                Some(index) => self.accept(target, index, Some(payload), repair),
                 None => self.accept_repos(&payload),
             }
             if target == Target::Note {
@@ -1075,7 +1576,13 @@ impl<E: Fn(View)> Session<E> {
         self.publish();
     }
 
-    fn accept(&mut self, target: Target, index: IndexState, data: Option<Value>) {
+    fn accept(
+        &mut self,
+        target: Target,
+        index: IndexState,
+        data: Option<Value>,
+        repair: Option<Repair>,
+    ) {
         // The sequence number of the snapshot that first shows this answer.
         let list = self.view.seq + 1;
         let at = SystemTime::now()
@@ -1086,6 +1593,7 @@ impl<E: Fn(View)> Session<E> {
             at,
             index,
             data,
+            repair,
         };
         self.set(target, done);
     }
@@ -1144,6 +1652,15 @@ pub async fn run(
         query: None,
         search: Panel::Idle,
         detail: Panel::Idle,
+        can_go_back: false,
+        can_go_forward: false,
+        history_move: 0,
+        navigation_generation: 0,
+        location_generation: 0,
+        code_tab: CodeTab::Relations,
+        screen: Screen::Overview,
+        history_inspector: false,
+        selected_area: None,
         callers: Panel::Idle,
         callees: Panel::Idle,
         impact: Panel::Idle,
@@ -1168,6 +1685,8 @@ pub async fn run(
         flight: None,
         queue: VecDeque::new(),
         selector: None,
+        definition_history: Vec::new(),
+        definition_position: None,
         notes_page: Page::default(),
         note_selector: None,
         outbound_page: Page::default(),

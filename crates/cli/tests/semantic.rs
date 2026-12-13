@@ -2981,6 +2981,123 @@ fn two_imports_callees_reports_ambiguity() {
     assert_two_imports_edge_refused("callees");
 }
 
+fn check_long_ambiguous_identity(tag: &str, long_uri: &str) {
+    let h = home(tag);
+    let dir = repo_with(&h, "sem", &[("src/a.rs", "pub fn target() {}\n")]);
+    do_index(&h);
+    for (tool, symbol) in [("short-cli", TARGET), ("long-cli", long_uri)] {
+        let doc = document(
+            "src/a.rs",
+            &[occurrence(symbol, 1, 0, 7, 13)],
+            &[symbol_info(symbol, "target")],
+            false,
+        );
+        let scip = h.join(format!("{tool}.scip"));
+        std::fs::write(&scip, index_bytes_with_tool(&dir, tool, &[doc], &[])).unwrap();
+        do_import(&h, &scip.to_string_lossy());
+    }
+    let mut reason = String::new();
+    for direction in ["callers", "callees"] {
+        let (code, out, err) = run(
+            &h,
+            &[
+                direction, "--repo", "sem", "--path", "src/a.rs", "--line", "1", "--col", "1",
+            ],
+        );
+        assert_ne!(code, 0, "{direction} must reject ambiguity: {out}");
+        assert!(err.contains("ambiguous anchor identities:"));
+        assert!(
+            err.contains("[truncated]"),
+            "{direction} must mark the shortened identity, error length {}",
+            err.len()
+        );
+        assert!(
+            err.len() < 4096,
+            "{direction} diagnostic is not bounded: {}",
+            err.len()
+        );
+        assert!(err.contains(TARGET), "short identity should be preserved");
+        if reason.is_empty() {
+            reason = err.trim().trim_start_matches("error: ").to_string();
+        } else {
+            assert_eq!(err.trim().trim_start_matches("error: "), reason);
+        }
+    }
+    let (code, out, err) = run(
+        &h,
+        &[
+            "context",
+            "--repo",
+            "sem",
+            "--path",
+            "src/a.rs",
+            "--line",
+            "1",
+            "--col",
+            "1",
+            "--max-bytes",
+            "8192",
+        ],
+    );
+    assert_eq!(
+        code,
+        0,
+        "context failed; stderr length {}: {}",
+        err.len(),
+        err.chars().take(200).collect::<String>()
+    );
+    let ctx: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(ctx["callees"]["status"], "unavailable");
+    assert_eq!(ctx["callees"]["reason"], reason);
+    assert!(ctx["callees"]["edges"]["total"].is_null());
+    let (code, out, err) = run(
+        &h,
+        &[
+            "packet",
+            "--repo",
+            "sem",
+            "--anchors",
+            r#"[{"path":"src/a.rs","line":1,"col":1}]"#,
+            "--max-bytes",
+            "8192",
+        ],
+    );
+    assert_eq!(
+        code,
+        0,
+        "packet failed: {}",
+        err.chars().take(200).collect::<String>()
+    );
+    let packet: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        packet["anchors"][0]["context"]["status"], "included",
+        "{packet}"
+    );
+    assert_eq!(
+        packet["anchors"][0]["context"]["data"]["callees"]["reason"],
+        reason
+    );
+    assert!(packet["snippets"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("pub fn target"));
+}
+
+#[test]
+fn long_unicode_identity_keeps_context_and_packet_with_bounded_diagnostic() {
+    let long = format!("scip-test test {} 1.0.0 a/target().", "é".repeat(18001));
+    check_long_ambiguous_identity("long-unicode-identity", &long);
+}
+
+#[test]
+fn json_escaping_identity_keeps_context_and_packet_with_bounded_diagnostic() {
+    let long = format!(
+        "scip-test test {} 1.0.0 a/target().",
+        "\\\"\u{0001}".repeat(6000)
+    );
+    check_long_ambiguous_identity("long-escaped-identity", &long);
+}
+
 #[test]
 fn anchor_occurrences_and_module_lines_answer_as_before() {
     let h = home("anchor-controls");

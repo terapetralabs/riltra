@@ -1377,7 +1377,22 @@ fn one_identity(found: &[&store::SemanticFact]) -> Result<(String, i64), String>
         imports.insert(fact.import_id);
     }
     if uris.len() > 1 {
-        let list: Vec<&str> = uris.into_iter().collect();
+        // Bound each identity before it is embedded in CLI and JSON diagnostics.
+        // Even JSON's longest escape sequence stays small at this byte limit.
+        const IDENTITY_BYTES: usize = 256;
+        let list: Vec<String> = uris
+            .into_iter()
+            .map(|uri| {
+                if uri.len() <= IDENTITY_BYTES {
+                    return uri.to_string();
+                }
+                let mut end = IDENTITY_BYTES;
+                while !uri.is_char_boundary(end) {
+                    end -= 1;
+                }
+                format!("{}[truncated]", &uri[..end])
+            })
+            .collect();
         return Err(format!("ambiguous anchor identities: {}", list.join(", ")));
     }
     if imports.len() > 1 {

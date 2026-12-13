@@ -4,6 +4,26 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-13
+
+The date is the publication target.
+
+### Fixed
+
+- Relationship queries opened from a search result resolve a semantic caller
+  at the start of a syntax definition. When callee identities are ambiguous,
+  packets retain source and context while marking callees unavailable and their
+  total unknown. Individual identities in ambiguity diagnostics are bounded;
+  the number of identities remains unbounded and may exceed a response budget.
+- MCP repository status for a newer index schema now includes manual guidance
+  to use a compatible build without reindexing. When Git cannot verify a repository that claims a Git
+  worktree, freshness includes the Git limitation instead of inferring a changed
+  HEAD or branch. A snapshot
+  indexed from a dirty worktree remains `stale` if Git is unavailable, but this
+  condition alone does not suggest rebuilding. `checks` reports unknown index
+  freshness as a coverage limit and avoids the same unsupported rebuild advice;
+  its CLI exits with an error when Git cannot be executed.
+
 ## [0.4.4] - 2026-12-12
 
 The date is the publication target.

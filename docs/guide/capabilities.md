@@ -932,10 +932,10 @@ POSIX `sh` elsewhere).
 - **`riltra index status` and the `index_status` member of `riltra_repo_status`**
   (one document) end with `"repair"`, after `snapshot`: `null`, or
   `{"condition","message","command"}`. `no_index` covers `no-index` and
-  `no-snapshot`; `stale` covers a `stale` verdict with a reason other than
-  `dirty`. Both carry `riltra index --repo <name>`. A `stale` verdict whose only
-  reason is `dirty` reports `null`, because a rebuild of a dirty worktree does not
-  clear it. A `fresh` verdict, and an `unknown` verdict for
+  `no-snapshot`; `stale` covers a `stale` verdict with a reason a rebuild can
+  clear. Both carry `riltra index --repo <name>`. A verdict whose only reasons
+  are `dirty`, `git-unavailable`, or `git-unverifiable` reports `null`; rebuilding
+  does not clear those conditions. A `fresh` verdict, and an `unknown` verdict for
   a reason a reindex may not fix (`root-unreadable`, `db-unreadable`,
   `content-unverifiable`), report `null`. A reader that finds no `repair` key
   is talking to a core older than this field and must not read it as `null`.
@@ -944,9 +944,9 @@ POSIX `sh` elsewhere).
   actions that repair an index. `build_index`: `no_index` with
   `riltra index --repo <name>`. `review_freshness` for a snapshot that is not
   fresh: `stale` with `riltra index --repo <name>` only when the verdict is
-  `stale` for a reason other than `dirty`; a dirty-only or `unknown` snapshot has
-  neither member. `refresh_index` for an
-  older schema: `schema_older` with `riltra index status --repo <name>`, which
+  `stale` for a reason a rebuild can clear; a snapshot with only `dirty` or Git
+  verification limitations, or an `unknown` snapshot, has neither member.
+  `refresh_index` for an older schema: `schema_older` with `riltra index status --repo <name>`, which
   migrates and writes the store, so it needs the user's approval. `refresh_index`
   for stored relationships that fail the graph-proof check:
   `graph_proof_incompatible` with `riltra index --full --repo <name>`.

@@ -11,13 +11,12 @@ param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][string]$Work,
     [Parameter(Mandatory)][string]$Shim,
-    [string]$CoreSha = 'a9146ed185137ef1a697e77a5c158ab7cd7c6e3f522ca101ecc997d614aadcb1',
+    [string]$CoreSha = '96965b8c691bc4c8c86e08efd21779deaf4aa3ee3913d48a2327e901865934ad',
     [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
-# shortcut: the pinned core is older than the repair contract and sends no command, so the
-# window offers none. Set this to $true when $CoreSha moves to a core that sends them.
-$RepairContract = $false
+# The pinned core sends repair commands. Set to $false to drive a core older than that contract.
+$RepairContract = $true
 $product = 'Riltra Desktop P0'
 $install = Join-Path $env:LOCALAPPDATA $product
 $data = Join-Path $env:LOCALAPPDATA 'dev.riltra.desktop.p0'
@@ -289,7 +288,7 @@ try {
     $i = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
     $core = Join-Path $install 'riltra-core.exe'
     Check 'installed per user' ($i.ExitCode -eq 0 -and (Test-Path $core)) $install
-    Check 'installed core is the released v0.4.3 binary' ((Sha $core) -eq $CoreSha) (Sha $core)
+    Check 'installed core is the released v0.4.4 binary' ((Sha $core) -eq $CoreSha) (Sha $core)
     Get-ChildItem $install -File | ForEach-Object { Note "installed $($_.Name) sha256=$(Sha $_.FullName)" }
 
     # The bundler patches the executable, so the release gate reads this installed copy.
@@ -395,7 +394,7 @@ try {
     Choose-Folder $app $empty
     Check 'empty registry : "No registered repositories"' (Wait-Text 'folder-state' 'No registered repositories') (Text 'folder-state')
     Check 'empty registry : differs from the missing folder' ((Text 'folder-state') -notmatch 'unavailable')
-    Check 'empty registry : active folder, source and core version shown' ((Text 'folder-path') -eq $empty -and (Text 'folder-origin') -eq 'Saved choice' -and (Text 'folder') -match 'riltra 0\.4\.3') ((Text 'folder') -replace '\s+', ' ')
+    Check 'empty registry : active folder, source and core version shown' ((Text 'folder-path') -eq $empty -and (Text 'folder-origin') -eq 'Saved choice' -and (Text 'folder') -match 'riltra 0\.4\.4') ((Text 'folder') -replace '\s+', ' ')
 
     Choose-Folder $app $h
     Check 'chosen folder : its five repositories' ([bool](Wait-Until { if ((Repo-Options) -eq 'bare,new,old,one,two') { $true } })) (Repo-Options)

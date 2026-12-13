@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! One index state out of the two shapes core 0.4.3 uses for it: an error from
+//! One index state out of the two shapes the core uses for it: an error from
 //! `repo_status`, or a successful `project_map` that says so inside (UI design, 2 and 2.1).
 
 use serde::Serialize;

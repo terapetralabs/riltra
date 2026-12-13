@@ -138,13 +138,9 @@
   const guide = $derived(
     view?.status.state === "done" ? (view.status.repair ?? (view.map.state === "done" ? view.map.repair : null)) : null,
   );
-  // shortcut: a core older than the repair contract has no `condition`; its explanation is the
-  // `refresh_index` action. Drop the second lookup once the bundled core sends `condition`.
   const proof = $derived.by(() => {
     const actions = view?.map.state === "done" ? ((view.map.data?.next_actions ?? []) as any[]) : [];
-    return (
-      actions.find((a) => a.condition === "graph_proof_incompatible") ?? actions.find((a) => a.kind === "refresh_index")
-    );
+    return actions.find((a) => a.condition === "graph_proof_incompatible");
   });
   const copy = (text: string) =>
     navigator.clipboard.writeText(text).then(

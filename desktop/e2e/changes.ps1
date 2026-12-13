@@ -303,10 +303,10 @@ c.close()
     Check 'changes : a cut file list is said to be cut' ((Text 'changes-state') -match '60 files, list truncated') (Text 'changes-state')
 
     Select-Repo 'chgold'
-    Check 'changes, older schema : files stay, candidates are unavailable' (Wait-Text 'no-candidates' 'unavailable\. Index schema is older' 40) (Text 'no-candidates')
+    Check 'changes, older schema : files stay, candidates are unavailable' (Wait-Text 'no-candidates' 'unavailable\. schema_outdated\.' 40) (Text 'no-candidates')
     Check 'changes, older schema : caller counts marked unavailable' ((Body) -match 'caller counts are not available' -and (Text 'files') -match 'callers: index-unavailable')
     Select-Repo 'chgnew'
-    Check 'changes, newer schema : candidates are unavailable' (Wait-Text 'no-candidates' 'unavailable\. Index schema is newer' 40) (Text 'no-candidates')
+    Check 'changes, newer schema : candidates are unavailable' (Wait-Text 'no-candidates' 'unavailable\. schema_ahead\.' 40) (Text 'no-candidates')
     Check 'changes, newer schema : no reindex is offered' ((Page-Eval "document.querySelector('aside').innerText") -notmatch 'riltra index')
 
     # --- cancel, close and kill while Git reads the private copy of the index ----------------

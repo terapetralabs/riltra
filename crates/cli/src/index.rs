@@ -3943,7 +3943,7 @@ pub(crate) struct FactSections {
     /// `None` when the identity is unavailable.
     pub heritage: Option<HeritageFacts>,
     pub imports: ImportFacts,
-    pub callees: EdgeQueryOut,
+    pub callees: Result<EdgeQueryOut, String>,
 }
 
 pub(crate) enum SpanOutcome {

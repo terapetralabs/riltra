@@ -2877,6 +2877,110 @@ fn search_result_start_finds_semantic_callers_without_a_module_occurrence() {
     assert!(err.contains("same identity from 2 imports"), "{err}");
 }
 
+fn two_imports_at_search_start(tag: &str) -> PathBuf {
+    let h = home(tag);
+    let source = "pub fn target() {}\npub fn user() { target(); }\n";
+    let dir = repo_with(&h, "sem", &[("src/a.rs", source)]);
+    let doc = document(
+        "src/a.rs",
+        &[
+            occurrence(TARGET, 1, 0, 7, 13),
+            occurrence(USER, 1, 1, 7, 11),
+            occurrence(TARGET, 0, 1, 16, 22),
+        ],
+        &[symbol_info(TARGET, "target"), symbol_info(USER, "user")],
+        false,
+    );
+    do_index(&h);
+    for tool in ["first-cli", "second-cli"] {
+        let scip = h.join(format!("{tool}.scip"));
+        std::fs::write(
+            &scip,
+            index_bytes_with_tool(&dir, tool, std::slice::from_ref(&doc), &[]),
+        )
+        .unwrap();
+        do_import(&h, &scip.to_string_lossy());
+    }
+    h
+}
+
+fn assert_ambiguous_callees(section: &serde_json::Value) {
+    assert_eq!(section["status"], "unavailable", "{section}");
+    assert!(
+        section["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("same identity from 2 imports"),
+        "{section}"
+    );
+    assert!(section["edges"]["total"].is_null(), "{section}");
+    assert_eq!(section["edges"]["rows"], serde_json::json!([]), "{section}");
+}
+
+#[test]
+fn two_imports_packet_keeps_source_and_reports_ambiguous_callees() {
+    let h = two_imports_at_search_start("ambiguous-packet");
+    let (code, out, err) = run(
+        &h,
+        &[
+            "packet",
+            "--repo",
+            "sem",
+            "--anchors",
+            r#"[{"path":"src/a.rs","line":1,"col":1}]"#,
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["anchors"][0]["status"], "resolved", "{v}");
+    assert_eq!(v["anchors"][0]["context"]["status"], "included", "{v}");
+    assert!(
+        v["snippets"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("pub fn target"),
+        "{v}"
+    );
+    assert_ambiguous_callees(&v["anchors"][0]["context"]["data"]["callees"]);
+}
+
+#[test]
+fn two_imports_context_keeps_facts_and_reports_ambiguous_callees() {
+    let h = two_imports_at_search_start("ambiguous-context");
+    let (code, out, err) = run(
+        &h,
+        &[
+            "context", "--repo", "sem", "--path", "src/a.rs", "--line", "1", "--col", "1",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["anchor"].is_object(), "{v}");
+    assert_ambiguous_callees(&v["callees"]);
+}
+
+fn assert_two_imports_edge_refused(direction: &str) {
+    let h = two_imports_at_search_start(direction);
+    let (code, out, err) = run(
+        &h,
+        &[
+            direction, "--repo", "sem", "--path", "src/a.rs", "--line", "1", "--col", "1",
+        ],
+    );
+    assert_ne!(code, 0, "must not claim an empty result: {out}");
+    assert!(err.contains("same identity from 2 imports"), "{err}");
+}
+
+#[test]
+fn two_imports_callers_reports_ambiguity() {
+    assert_two_imports_edge_refused("callers");
+}
+
+#[test]
+fn two_imports_callees_reports_ambiguity() {
+    assert_two_imports_edge_refused("callees");
+}
+
 #[test]
 fn anchor_occurrences_and_module_lines_answer_as_before() {
     let h = home("anchor-controls");

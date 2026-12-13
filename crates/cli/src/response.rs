@@ -1467,21 +1467,30 @@ impl FactDoc {
 }
 
 fn build_fact_doc(facts: &index::FactSections) -> Result<FactDoc, String> {
-    let total = facts.callees.completeness.total;
-    let callee_rows = facts
-        .callees
-        .edges
-        .iter()
-        .map(|hit| {
-            serde_json::from_str(&edge_hit_json(hit))
-                .map_err(|e| format!("context callee assembly failed: {e}"))
-        })
-        .collect::<Result<Vec<serde_json::Value>, String>>()?;
-    let edges = FactList {
-        total: Some(total),
-        omitted_by_limit: total.saturating_sub(callee_rows.len()),
-        rows: callee_rows,
-        omitted_by_budget: 0,
+    let edges = match &facts.callees {
+        Ok(callees) => {
+            let total = callees.completeness.total;
+            let rows = callees
+                .edges
+                .iter()
+                .map(|hit| {
+                    serde_json::from_str(&edge_hit_json(hit))
+                        .map_err(|e| format!("context callee assembly failed: {e}"))
+                })
+                .collect::<Result<Vec<serde_json::Value>, String>>()?;
+            FactList {
+                total: Some(total),
+                omitted_by_limit: total.saturating_sub(rows.len()),
+                rows,
+                omitted_by_budget: 0,
+            }
+        }
+        Err(_) => FactList {
+            total: None,
+            rows: Vec::new(),
+            omitted_by_limit: 0,
+            omitted_by_budget: 0,
+        },
     };
     let (ancestors, members, supertypes, implementations, subtypes, depth_cut) =
         match (&facts.containment, &facts.heritage) {
@@ -1680,21 +1689,29 @@ fn fact_sections_json(
         }),
     );
 
-    let (status, reason) = section_status(
-        &[&doc.edges],
-        false,
-        "empty-result-not-coverage-proof",
-        None,
-    );
-    sections.insert(
-        "callees".to_string(),
-        serde_json::json!({
-            "label": facts.callees.anchor.precision,
-            "status": status,
+    let callees = match &facts.callees {
+        Ok(callees) => {
+            let (status, reason) = section_status(
+                &[&doc.edges],
+                false,
+                "empty-result-not-coverage-proof",
+                None,
+            );
+            serde_json::json!({
+                "label": callees.anchor.precision,
+                "status": status,
+                "reason": reason,
+                "edges": doc.edges.value(),
+            })
+        }
+        Err(reason) => serde_json::json!({
+            "label": "unavailable",
+            "status": "unavailable",
             "reason": reason,
             "edges": doc.edges.value(),
         }),
-    );
+    };
+    sections.insert("callees".to_string(), callees);
     (sections, truncated, reasons)
 }
 

@@ -2813,6 +2813,292 @@ fn anchor_definition_start_and_body_answer_the_definition() {
 }
 
 #[test]
+fn search_result_start_finds_semantic_callers_without_a_module_occurrence() {
+    let h = home("search-start-semantic-callers");
+    let source = "pub fn target() {}\npub fn user() { target(); }\n";
+    let dir = repo_with(&h, "sem", &[("src/a.rs", source)]);
+    let doc = document(
+        "src/a.rs",
+        &[
+            occurrence(TARGET, 0x1, 0, 7, 13),
+            occurrence(USER, 0x1, 1, 7, 11),
+            occurrence(TARGET, 0x0, 1, 16, 22),
+        ],
+        &[symbol_info(TARGET, "target"), symbol_info(USER, "user")],
+        false,
+    );
+    let scip = dir.join("index.scip");
+    std::fs::write(&scip, index_bytes(&dir, std::slice::from_ref(&doc), &[])).unwrap();
+    do_index(&h);
+    do_import(&h, &scip.to_string_lossy());
+
+    let (code, out, err) = run(&h, &["search", "--repo", "sem", "--symbol", "target"]);
+    assert_eq!(code, 0, "{err}");
+    let search: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let result = &search["results"][0];
+    assert_eq!(result["path"], "src/a.rs");
+    assert_eq!(result["span"]["start_line"], 1);
+    assert_eq!(result["span"]["start_col"], 1);
+
+    let callers = |col: &str| {
+        let (code, out, err) = run(
+            &h,
+            &[
+                "callers", "--repo", "sem", "--path", "src/a.rs", "--line", "1", "--col", col,
+            ],
+        );
+        assert_eq!(code, 0, "{err}");
+        out
+    };
+    let from_start = callers("1");
+    let from_name = callers("8");
+    let start: serde_json::Value = serde_json::from_str(&from_start).unwrap();
+    let name: serde_json::Value = serde_json::from_str(&from_name).unwrap();
+    assert_eq!(name["edges"].as_array().unwrap().len(), 1, "{from_name}");
+    assert_eq!(name["edges"][0]["kind"], "CALLS");
+    assert_eq!(name["edges"][0]["precision"], "Exact");
+    assert_eq!(start["edges"], name["edges"], "{from_start}");
+
+    // A second import of the same identity must remain ambiguous.
+    let second = dir.join("second.scip");
+    std::fs::write(
+        &second,
+        index_bytes_with_tool(&dir, "another-cli", &[doc], &[]),
+    )
+    .unwrap();
+    do_import(&h, &second.to_string_lossy());
+    let (code, out, err) = run(
+        &h,
+        &[
+            "callers", "--repo", "sem", "--path", "src/a.rs", "--line", "1", "--col", "1",
+        ],
+    );
+    assert_ne!(code, 0, "{out}");
+    assert!(err.contains("same identity from 2 imports"), "{err}");
+}
+
+fn two_imports_at_search_start(tag: &str) -> PathBuf {
+    let h = home(tag);
+    let source = "pub fn target() {}\npub fn user() { target(); }\n";
+    let dir = repo_with(&h, "sem", &[("src/a.rs", source)]);
+    let doc = document(
+        "src/a.rs",
+        &[
+            occurrence(TARGET, 1, 0, 7, 13),
+            occurrence(USER, 1, 1, 7, 11),
+            occurrence(TARGET, 0, 1, 16, 22),
+        ],
+        &[symbol_info(TARGET, "target"), symbol_info(USER, "user")],
+        false,
+    );
+    do_index(&h);
+    for tool in ["first-cli", "second-cli"] {
+        let scip = h.join(format!("{tool}.scip"));
+        std::fs::write(
+            &scip,
+            index_bytes_with_tool(&dir, tool, std::slice::from_ref(&doc), &[]),
+        )
+        .unwrap();
+        do_import(&h, &scip.to_string_lossy());
+    }
+    h
+}
+
+fn assert_ambiguous_callees(section: &serde_json::Value) {
+    assert_eq!(section["status"], "unavailable", "{section}");
+    assert!(
+        section["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("same identity from 2 imports"),
+        "{section}"
+    );
+    assert!(section["edges"]["total"].is_null(), "{section}");
+    assert_eq!(section["edges"]["rows"], serde_json::json!([]), "{section}");
+}
+
+#[test]
+fn two_imports_packet_keeps_source_and_reports_ambiguous_callees() {
+    let h = two_imports_at_search_start("ambiguous-packet");
+    let (code, out, err) = run(
+        &h,
+        &[
+            "packet",
+            "--repo",
+            "sem",
+            "--anchors",
+            r#"[{"path":"src/a.rs","line":1,"col":1}]"#,
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["anchors"][0]["status"], "resolved", "{v}");
+    assert_eq!(v["anchors"][0]["context"]["status"], "included", "{v}");
+    assert!(
+        v["snippets"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("pub fn target"),
+        "{v}"
+    );
+    assert_ambiguous_callees(&v["anchors"][0]["context"]["data"]["callees"]);
+}
+
+#[test]
+fn two_imports_context_keeps_facts_and_reports_ambiguous_callees() {
+    let h = two_imports_at_search_start("ambiguous-context");
+    let (code, out, err) = run(
+        &h,
+        &[
+            "context", "--repo", "sem", "--path", "src/a.rs", "--line", "1", "--col", "1",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["anchor"].is_object(), "{v}");
+    assert_ambiguous_callees(&v["callees"]);
+}
+
+fn assert_two_imports_edge_refused(direction: &str) {
+    let h = two_imports_at_search_start(direction);
+    let (code, out, err) = run(
+        &h,
+        &[
+            direction, "--repo", "sem", "--path", "src/a.rs", "--line", "1", "--col", "1",
+        ],
+    );
+    assert_ne!(code, 0, "must not claim an empty result: {out}");
+    assert!(err.contains("same identity from 2 imports"), "{err}");
+}
+
+#[test]
+fn two_imports_callers_reports_ambiguity() {
+    assert_two_imports_edge_refused("callers");
+}
+
+#[test]
+fn two_imports_callees_reports_ambiguity() {
+    assert_two_imports_edge_refused("callees");
+}
+
+fn check_long_ambiguous_identity(tag: &str, long_uri: &str) {
+    let h = home(tag);
+    let dir = repo_with(&h, "sem", &[("src/a.rs", "pub fn target() {}\n")]);
+    do_index(&h);
+    for (tool, symbol) in [("short-cli", TARGET), ("long-cli", long_uri)] {
+        let doc = document(
+            "src/a.rs",
+            &[occurrence(symbol, 1, 0, 7, 13)],
+            &[symbol_info(symbol, "target")],
+            false,
+        );
+        let scip = h.join(format!("{tool}.scip"));
+        std::fs::write(&scip, index_bytes_with_tool(&dir, tool, &[doc], &[])).unwrap();
+        do_import(&h, &scip.to_string_lossy());
+    }
+    let mut reason = String::new();
+    for direction in ["callers", "callees"] {
+        let (code, out, err) = run(
+            &h,
+            &[
+                direction, "--repo", "sem", "--path", "src/a.rs", "--line", "1", "--col", "1",
+            ],
+        );
+        assert_ne!(code, 0, "{direction} must reject ambiguity: {out}");
+        assert!(err.contains("ambiguous anchor identities:"));
+        assert!(
+            err.contains("[truncated]"),
+            "{direction} must mark the shortened identity, error length {}",
+            err.len()
+        );
+        assert!(
+            err.len() < 4096,
+            "{direction} diagnostic is not bounded: {}",
+            err.len()
+        );
+        assert!(err.contains(TARGET), "short identity should be preserved");
+        if reason.is_empty() {
+            reason = err.trim().trim_start_matches("error: ").to_string();
+        } else {
+            assert_eq!(err.trim().trim_start_matches("error: "), reason);
+        }
+    }
+    let (code, out, err) = run(
+        &h,
+        &[
+            "context",
+            "--repo",
+            "sem",
+            "--path",
+            "src/a.rs",
+            "--line",
+            "1",
+            "--col",
+            "1",
+            "--max-bytes",
+            "8192",
+        ],
+    );
+    assert_eq!(
+        code,
+        0,
+        "context failed; stderr length {}: {}",
+        err.len(),
+        err.chars().take(200).collect::<String>()
+    );
+    let ctx: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(ctx["callees"]["status"], "unavailable");
+    assert_eq!(ctx["callees"]["reason"], reason);
+    assert!(ctx["callees"]["edges"]["total"].is_null());
+    let (code, out, err) = run(
+        &h,
+        &[
+            "packet",
+            "--repo",
+            "sem",
+            "--anchors",
+            r#"[{"path":"src/a.rs","line":1,"col":1}]"#,
+            "--max-bytes",
+            "8192",
+        ],
+    );
+    assert_eq!(
+        code,
+        0,
+        "packet failed: {}",
+        err.chars().take(200).collect::<String>()
+    );
+    let packet: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        packet["anchors"][0]["context"]["status"], "included",
+        "{packet}"
+    );
+    assert_eq!(
+        packet["anchors"][0]["context"]["data"]["callees"]["reason"],
+        reason
+    );
+    assert!(packet["snippets"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("pub fn target"));
+}
+
+#[test]
+fn long_unicode_identity_keeps_context_and_packet_with_bounded_diagnostic() {
+    let long = format!("scip-test test {} 1.0.0 a/target().", "é".repeat(18001));
+    check_long_ambiguous_identity("long-unicode-identity", &long);
+}
+
+#[test]
+fn json_escaping_identity_keeps_context_and_packet_with_bounded_diagnostic() {
+    let long = format!(
+        "scip-test test {} 1.0.0 a/target().",
+        "\\\"\u{0001}".repeat(6000)
+    );
+    check_long_ambiguous_identity("long-escaped-identity", &long);
+}
+
+#[test]
 fn anchor_occurrences_and_module_lines_answer_as_before() {
     let h = home("anchor-controls");
     k2_repo(&h);

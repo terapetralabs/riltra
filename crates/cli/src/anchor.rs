@@ -156,13 +156,18 @@ pub(crate) fn select<'a>(
     containing: Vec<&'a SemanticFact>,
     usable: impl IntoIterator<Item = &'a SemanticFact>,
     position: Option<&Position<'_>>,
+    allow_uncovered_definition: bool,
 ) -> Vec<&'a SemanticFact> {
     let at = position.map(|p| (p, definitions_at(p.defs, p.offset)));
     let definition = at.as_ref().and_then(|(_, found)| found.first().copied());
     let (wider, mut rest): (Vec<_>, Vec<_>) = containing
         .into_iter()
         .partition(|fact| definition.is_some_and(|d| encloses(fact, d)));
-    if rest.is_empty() && !wider.is_empty() {
+    let at_definition_start = allow_uncovered_definition
+        && at.as_ref().is_some_and(|(position, found)| {
+            matches!(found.as_slice(), [only] if position.offset == only.byte_start)
+        });
+    if rest.is_empty() && (!wider.is_empty() || at_definition_start) {
         if let Some((p, found)) = &at {
             // Overlapping definitions stay for the syntax fallback to refuse.
             if let [only] = found[..] {

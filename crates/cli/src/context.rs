@@ -400,11 +400,19 @@ fn fact_sections(
         },
         || {},
         Some((&trace.freshness, &trace.freshness_reasons)),
-    )
-    .map_err(|error| match error {
-        index::GraphQueryError::Anchor(message) => PinnedContextError::Path(message),
-        index::GraphQueryError::Store(message) => PinnedContextError::Store(message),
-    })?;
+    );
+    let callees = match callees {
+        Ok(value) => Ok(value),
+        Err(index::GraphQueryError::Anchor(message)) if message.starts_with("ambiguous anchor") => {
+            Err(message)
+        }
+        Err(index::GraphQueryError::Anchor(message)) => {
+            return Err(PinnedContextError::Path(message))
+        }
+        Err(index::GraphQueryError::Store(message)) => {
+            return Err(PinnedContextError::Store(message))
+        }
+    };
     let (containment, heritage) = match &identity {
         index::FactIdentity::Span {
             file_id,

@@ -334,7 +334,7 @@ async fn missing_folder_empty_registry_and_broken_registry_differ() {
     app.send(Cmd::Folder(Ok(Some(fx.path("empty")))));
     let v = app.until("empty", |v| v.folder == FolderState::Empty).await;
     assert!(v.repos.is_empty());
-    assert_eq!(v.core_version, "0.4.4");
+    assert_eq!(v.core_version, "0.4.5");
 
     std::fs::write(fx.path("empty/registry.json"), "{not json").unwrap();
     app.send(Cmd::Retry);
@@ -1255,7 +1255,7 @@ async fn semantic_import_with_enclosing_occurrence_exposes_proven_relations_and_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn semantic_import_without_enclosing_occurrence_keeps_syntax_fallback() {
+async fn semantic_definition_start_resolves_the_imported_caller() {
     let fx = Fixture::new("semantic-narrow");
     let symbol = "scip-test test pkg 1.0.0 crate/one().";
     let doc = document(
@@ -1301,9 +1301,34 @@ async fn semantic_import_without_enclosing_occurrence_keeps_syntax_fallback() {
         .until("callers", |v| matches!(v.callers, Panel::Done { .. }))
         .await;
     let callers = done(&v.callers).1;
-    assert_eq!(callers["anchor"]["kind"], "syntax-fallback");
-    assert_eq!(callers["verification"], "Unverified");
-    assert!(callers["edges"].as_array().unwrap().is_empty());
+    let cli: Value = serde_json::from_str(&ok(Command::new(core())
+        .args([
+            "callers",
+            "--repo",
+            "one",
+            "--path",
+            "src/main.rs",
+            "--line",
+            "2",
+            "--col",
+            "1",
+        ])
+        .env("RILTRA_HOME", fx.path("home"))))
+    .unwrap();
+    assert_eq!(
+        callers, &cli,
+        "desktop must retain the core's caller payload"
+    );
+    assert_eq!(callers["anchor"]["kind"], "semantic", "{callers}");
+    assert_eq!(callers["anchor"]["symbol_uri"], symbol, "{callers}");
+    assert!(
+        callers["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["kind"] == "CALLS" && edge["precision"] == "Exact"),
+        "{callers}"
+    );
     app.stop().await;
 }
 

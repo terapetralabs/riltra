@@ -11,7 +11,7 @@ param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][string]$Work,
     [Parameter(Mandatory)][string]$Shim,
-    [string]$CoreSha = '96965b8c691bc4c8c86e08efd21779deaf4aa3ee3913d48a2327e901865934ad',
+    [string]$CoreSha = '1b86ab3574fc1f67b67cc9d0885519a01c7ce2c6995af5e54aaf2034fa5463b0',
     [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
@@ -288,7 +288,7 @@ try {
     $i = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
     $core = Join-Path $install 'riltra-core.exe'
     Check 'installed per user' ($i.ExitCode -eq 0 -and (Test-Path $core)) $install
-    Check 'installed core is the released v0.4.4 binary' ((Sha $core) -eq $CoreSha) (Sha $core)
+    Check 'installed core is the released v0.4.5 binary' ((Sha $core) -eq $CoreSha) (Sha $core)
     Get-ChildItem $install -File | ForEach-Object { Note "installed $($_.Name) sha256=$(Sha $_.FullName)" }
 
     # The bundler patches the executable, so the release gate reads this installed copy.
@@ -394,7 +394,7 @@ try {
     Choose-Folder $app $empty
     Check 'empty registry : "No registered repositories"' (Wait-Text 'folder-state' 'No registered repositories') (Text 'folder-state')
     Check 'empty registry : differs from the missing folder' ((Text 'folder-state') -notmatch 'unavailable')
-    Check 'empty registry : active folder, source and core version shown' ((Text 'folder-path') -eq $empty -and (Text 'folder-origin') -eq 'Saved choice' -and (Text 'folder') -match 'riltra 0\.4\.4') ((Text 'folder') -replace '\s+', ' ')
+    Check 'empty registry : active folder, source and core version shown' ((Text 'folder-path') -eq $empty -and (Text 'folder-origin') -eq 'Saved choice' -and (Text 'folder') -match 'riltra 0\.4\.5') ((Text 'folder') -replace '\s+', ' ')
 
     Choose-Folder $app $h
     Check 'chosen folder : its five repositories' ([bool](Wait-Until { if ((Repo-Options) -eq 'bare,new,old,one,two') { $true } })) (Repo-Options)
@@ -415,8 +415,10 @@ try {
     Check 'stale : reasons shown' (Wait-Text 'index-status' 'stale:.*head-changed') (Text 'index-status')
     Select-Repo 'old'
     Check 'older schema' (Wait-Text 'map-state' 'schema_outdated') (Text 'map-state')
+    Check 'older schema : core manual migration command' (Wait-Text 'strip' 'riltra index status --repo old') (Text 'strip')
     Select-Repo 'new'
     Check 'newer schema' (Wait-Text 'map-state' 'schema_ahead') (Text 'map-state')
+    Check 'newer schema : core manual guidance' (Wait-Text 'strip' 'keep the store untouched.*use a Riltra build that supports it.*do not reindex') (Text 'strip')
     Check 'newer schema : no reindex suggested' ((Text 'strip') -notmatch 'riltra index')
 
     Select-Repo 'one'
@@ -506,8 +508,9 @@ try {
     }
     $app = Start-App $uiHome $appData $env:TEMP $true
     Select-Repo 'code'
-    Check 'git unavailable : non-fresh index state is shown' (Wait-Text 'index-status' 'Index: (stale|unknown)') (Text 'index-status')
+    Check 'git unavailable : non-fresh index state is shown' (Wait-Text 'index-status' 'Index: unknown:.*git-unavailable') (Text 'index-status')
     Check 'git unavailable : index warning is shown' (Has "document.getElementById('strip')")
+    Check 'git unavailable : no false identity change or rebuild' ((Text 'strip') -notmatch 'head-changed|branch-changed|riltra index') (Text 'strip')
     Close-App $app
 
     # --- 7. default folder without APPDATA and RILTRA_HOME ----------------------------------------

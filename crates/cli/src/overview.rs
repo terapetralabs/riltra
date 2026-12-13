@@ -419,7 +419,8 @@ pub(crate) fn ahead_schema_action(v: u32) -> NextAction {
         command: None,
         kind: ActionKind::UseCompatibleBuild,
         reason: format!(
-            "index schema v{v} is newer than supported; keep the store untouched and use a Riltra build that supports it; do not reindex"
+            "index schema v{v} is newer than supported; {}",
+            repair::SCHEMA_NEWER_GUIDANCE
         ),
     }
 }

@@ -4827,11 +4827,22 @@ pub fn evaluate_snapshot_with(
     if snapshot.pre_fingerprint != snapshot.post_fingerprint {
         reasons.push("changed-during-index".to_string());
     }
-    if live.head != snapshot.head {
-        reasons.push("head-changed".to_string());
-    }
-    if live.branch != snapshot.branch {
-        reasons.push("branch-changed".to_string());
+    if live.present && !live.valid {
+        reasons.push(
+            if git::git_available() {
+                "git-unverifiable"
+            } else {
+                "git-unavailable"
+            }
+            .to_string(),
+        );
+    } else {
+        if live.head != snapshot.head {
+            reasons.push("head-changed".to_string());
+        }
+        if live.branch != snapshot.branch {
+            reasons.push("branch-changed".to_string());
+        }
     }
     if snapshot.parser_version != store::PARSER_VERSION {
         reasons.push("parser-changed".to_string());
@@ -4846,7 +4857,20 @@ pub fn evaluate_snapshot_with(
         Ok(mut diff) => reasons.append(&mut diff),
         Err(_) => reasons.push("content-unverifiable".to_string()),
     }
-    let status = if reasons.is_empty() { "fresh" } else { "stale" };
+    let uncertain = reasons
+        .iter()
+        .any(|r| r == "git-unavailable" || r == "git-unverifiable");
+    let status = if reasons.is_empty() {
+        "fresh"
+    } else if uncertain
+        && reasons
+            .iter()
+            .all(|r| r == "git-unavailable" || r == "git-unverifiable")
+    {
+        "unknown"
+    } else {
+        "stale"
+    };
     (status.to_string(), reasons)
 }
 

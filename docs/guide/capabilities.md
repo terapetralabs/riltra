@@ -544,7 +544,7 @@ Coverage limits. `coverage_limits` lists the limits that apply, in this fixed or
 Each has a count and at most 20 paths, sorted, with the rest counted:
 
 1. `no-index`, `schema-outdated`, `schema-ahead`, `no-snapshot`: no graph or file list was read.
-2. `index-stale`: the index is older than the worktree; its reasons are listed.
+2. `index-stale` or `index-unknown`: the index is stale or its freshness cannot be verified; its reasons are listed.
 3. `graph-proof-incompatible`: edges are withheld; only the file-name rule ran.
 4. `no-semantic-import`: the snapshot has no semantic import, so no edge can be proven.
 5. `partial-graph`: a traversal is partial or its verdict is `UNKNOWN`.

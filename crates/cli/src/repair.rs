@@ -14,6 +14,8 @@ pub const NO_INDEX: &str = "no_index";
 pub const STALE: &str = "stale";
 pub const SCHEMA_OLDER: &str = "schema_older";
 pub const SCHEMA_NEWER: &str = "schema_newer";
+pub const SCHEMA_NEWER_GUIDANCE: &str =
+    "keep the store untouched and use a Riltra build that supports it; do not reindex";
 pub const GRAPH_PROOF_INCOMPATIBLE: &str = "graph_proof_incompatible";
 pub const CONCEPT_NOT_BUILT: &str = "concept_not_built";
 
@@ -68,10 +70,12 @@ pub fn for_freshness(repo: &str, status: &str, reasons: &[String]) -> Option<Rep
     None
 }
 
-/// Whether a `stale` verdict has a reason a rebuild removes. `dirty` alone stays after
-/// a rebuild of a dirty worktree, so it names no mismatch and no command.
+/// Whether a `stale` verdict has a reason a rebuild removes. A dirty worktree
+/// or unavailable Git alone is not repaired by rebuilding the index.
 pub fn rebuild_can_clear(reasons: &[String]) -> bool {
-    reasons.iter().any(|r| r != "dirty")
+    reasons
+        .iter()
+        .any(|r| !matches!(r.as_str(), "dirty" | "git-unavailable" | "git-unverifiable"))
 }
 
 /// `null`, or `{"condition":..,"message":..,"command":..|null}`.
@@ -133,6 +137,13 @@ mod tests {
     fn fresh_and_unverifiable_have_no_repair() {
         assert!(for_freshness("demo", "fresh", &[]).is_none());
         assert!(for_freshness("demo", "stale", &reasons(&["dirty"])).is_none());
+        assert!(for_freshness("demo", "stale", &reasons(&["dirty", "git-unavailable"])).is_none());
+        assert!(for_freshness(
+            "demo",
+            "stale",
+            &reasons(&["git-unavailable", "content-changed"])
+        )
+        .is_some());
         assert!(for_freshness("demo", "stale", &reasons(&["dirty", "head-changed"])).is_some());
         for reason in ["root-unreadable", "db-unreadable", "content-unverifiable"] {
             assert!(for_freshness("demo", "unknown", &reasons(&[reason])).is_none());

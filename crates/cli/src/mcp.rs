@@ -1061,8 +1061,9 @@ fn ahead_error(version: u32) -> CallToolResult {
     repair_error(
         "schema_ahead",
         &format!(
-            "database schema v{version} is newer than supported v{}",
-            store::SCHEMA_VERSION
+            "database schema v{version} is newer than supported v{}; {}",
+            store::SCHEMA_VERSION,
+            repair::SCHEMA_NEWER_GUIDANCE
         ),
         repair::SCHEMA_NEWER,
         None,

@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::changes::{self, DefOut, Failure, FileOut, Request, Scope, Structure};
 use crate::provider_setup::{self, Shell};
-use crate::{edges, git, index, map, overview, semantic, store};
+use crate::{edges, git, index, map, overview, repair, semantic, store};
 
 const SCHEMA_VERSION: u32 = 1;
 const MAX_LISTED_DEFINITIONS: usize = 200;
@@ -864,9 +864,14 @@ fn assemble_at(
         limits.push(flag(limit));
     }
     if let Some(p) = present {
-        if p.freshness == "stale" {
+        if p.freshness == "stale" || p.freshness == "unknown" {
             let reasons: BTreeSet<String> = p.freshness_reasons.iter().cloned().collect();
-            limits.push(paths_limit(&mut omissions, "index-stale", reasons));
+            let limit = if p.freshness == "stale" {
+                "index-stale"
+            } else {
+                "index-unknown"
+            };
+            limits.push(paths_limit(&mut omissions, limit, reasons));
         }
         if !p.graph_current {
             limits.push(flag("graph-proof-incompatible"));
@@ -952,7 +957,8 @@ fn assemble_at(
     let mut next_actions = Vec::new();
     let quoted = provider_setup::quote(Shell::current(), repo);
     let index_missing = matches!(&view, View::Absent { limit, .. } if *limit != "schema-ahead");
-    let stale = present.is_some_and(|p| p.freshness == "stale");
+    let stale = present
+        .is_some_and(|p| p.freshness == "stale" && repair::rebuild_can_clear(&p.freshness_reasons));
     if index_missing || stale {
         next_actions.push(NextAction {
             reason: "the index is missing or stale, so stored facts may not match the worktree"
@@ -1738,6 +1744,80 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn checks_dirty_snapshot_with_unavailable_git_does_not_suggest_rebuild() {
+        let mut f = fixture("checks-dirty-git");
+        f.conn
+            .execute(
+                "UPDATE snapshots SET dirty = 1, config_fingerprint = ?1",
+                [index::config_fingerprint(&f.root)],
+            )
+            .unwrap();
+        certify(&f);
+        let structure = structure_for(&f.root, vec![]);
+        let tx = f.conn.transaction().unwrap();
+        let report = assemble(
+            Some(&tx),
+            "r",
+            &structure,
+            &request(),
+            IndexState::Ready,
+            &|root| {
+                let mut git = clean(root);
+                git.valid = false;
+                git
+            },
+        )
+        .unwrap();
+        assert_eq!(report.index_freshness.status, "stale");
+        assert!(report.index_freshness.reasons.iter().any(|r| r == "dirty"));
+        assert!(report
+            .index_freshness
+            .reasons
+            .iter()
+            .any(|r| r == "git-unverifiable" || r == "git-unavailable"));
+        assert!(
+            report.next_actions.iter().all(|a| !a
+                .command
+                .as_deref()
+                .is_some_and(|c| c.starts_with("riltra index "))),
+            "{:?}",
+            report.next_actions
+        );
+    }
+
+    #[test]
+    fn checks_reports_unknown_freshness_as_a_coverage_limit() {
+        let mut f = fixture("checks-git-unknown");
+        f.conn
+            .execute(
+                "UPDATE snapshots SET config_fingerprint = ?1",
+                [index::config_fingerprint(&f.root)],
+            )
+            .unwrap();
+        let structure = structure_for(&f.root, vec![]);
+        let tx = f.conn.transaction().unwrap();
+        let report = assemble(
+            Some(&tx),
+            "r",
+            &structure,
+            &request(),
+            IndexState::Ready,
+            &|root| {
+                let mut git = clean(root);
+                git.valid = false;
+                git
+            },
+        )
+        .unwrap();
+        assert_eq!(report.index_freshness.status, "unknown");
+        assert!(
+            limit(&report, "index-unknown").is_some(),
+            "{:?}",
+            limit_names(&report)
+        );
     }
 
     #[test]

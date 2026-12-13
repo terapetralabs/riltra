@@ -2887,6 +2887,152 @@ fn f1_flipped_v2_v3_refused_unchanged() {
 }
 
 #[test]
+fn repo_status_explains_newer_schema_recovery() {
+    let h = home("r1-schema");
+    let r = home("r1-schema-repo");
+    write_search_fixture(&r);
+    indexed_repo(&h, &r, "r");
+    let db = db_path(&h, "r");
+    set_user_version(&db, 99);
+    let mut s = ready(&h);
+    let d = doc(&call_tool(
+        &mut s,
+        2,
+        "riltra_repo_status",
+        &json!({"repo": "r"}),
+    ));
+    let message = d["message"].as_str().unwrap();
+    assert!(message.contains("use a Riltra build"), "{d}");
+    assert!(message.contains("do not reindex"), "{d}");
+    assert!(d["command"].is_null(), "{d}");
+    assert_eq!(user_version(&db), 99);
+    assert_eq!(s.finish().0, 0);
+}
+
+#[test]
+fn repo_status_does_not_suggest_rebuild_when_git_is_missing() {
+    let h = home("r1-no-git");
+    let r = home("r1-no-git-repo");
+    write_search_fixture(&r);
+    for args in [
+        vec!["init"],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "test",
+        ],
+    ] {
+        assert!(Command::new("git")
+            .current_dir(&r)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    indexed_repo(&h, &r, "r");
+    let empty_path = home("r1-empty-path");
+    let mut s = ready_with(&h, |cmd| {
+        cmd.env("PATH", &empty_path);
+    });
+    let d = doc(&call_tool(
+        &mut s,
+        2,
+        "riltra_repo_status",
+        &json!({"repo": "r"}),
+    ));
+    let status = &d["index_status"];
+    assert_eq!(status["freshness"], "unknown", "{d}");
+    assert!(
+        status["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "git-unavailable"),
+        "{d}"
+    );
+    assert!(status["repair"].is_null(), "{d}");
+    assert!(
+        !status["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "head-changed" || v == "branch-changed"),
+        "{d}"
+    );
+    std::fs::write(r.join("a.py"), "def changed(): pass\n").unwrap();
+    let changed = doc(&call_tool(
+        &mut s,
+        3,
+        "riltra_repo_status",
+        &json!({"repo": "r"}),
+    ));
+    assert_eq!(changed["index_status"]["freshness"], "stale", "{changed}");
+    assert!(
+        changed["index_status"]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "git-unavailable"),
+        "{changed}"
+    );
+    assert_eq!(s.finish().0, 0);
+}
+
+#[test]
+fn dirty_snapshot_with_git_missing_has_no_rebuild_repair() {
+    let h = home("r1-dirty-no-git");
+    let r = home("r1-dirty-no-git-repo");
+    write_search_fixture(&r);
+    for args in [
+        vec!["init"],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "test",
+        ],
+    ] {
+        assert!(Command::new("git")
+            .current_dir(&r)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    std::fs::write(r.join("a.py"), "def modified(): pass\n").unwrap();
+    indexed_repo(&h, &r, "r");
+    let empty_path = home("r1-dirty-empty-path");
+    let mut s = ready_with(&h, |cmd| {
+        cmd.env("PATH", &empty_path);
+    });
+    let d = doc(&call_tool(
+        &mut s,
+        2,
+        "riltra_repo_status",
+        &json!({"repo": "r"}),
+    ));
+    let status = &d["index_status"];
+    assert_eq!(status["snapshot"]["dirty"], true, "{d}");
+    assert_eq!(status["freshness"], "stale", "{d}");
+    let reasons = status["reasons"].as_array().unwrap();
+    assert!(reasons.iter().any(|v| v == "dirty"), "{d}");
+    assert!(reasons.iter().any(|v| v == "git-unavailable"), "{d}");
+    assert!(status["repair"].is_null(), "{d}");
+    assert_eq!(s.finish().0, 0);
+}
+
+#[test]
 fn f1_future_schema_is_refused_as_schema_ahead() {
     let h = home("f1-ahead");
     let r = home("f1-ahead-repo");

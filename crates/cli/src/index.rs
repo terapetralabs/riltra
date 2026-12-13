@@ -1476,7 +1476,7 @@ pub fn semantic_query(
             offset: *offset,
             defs: &defs,
         });
-    let found = crate::anchor::select(containing, facts.iter(), position.as_ref());
+    let found = crate::anchor::select(containing, facts.iter(), position.as_ref(), false);
     let (uri, _) = one_identity(&found)?;
     let anchor = found[0];
     if let Some(why) =
@@ -1734,6 +1734,33 @@ pub(crate) fn resolve_edge_anchor_classified(
     symbol: Option<&str>,
     cached_source: Option<&[u8]>,
 ) -> Result<EdgeAnchor, GraphQueryError> {
+    resolve_edge_anchor_inner(
+        tx,
+        snapshot_id,
+        canon,
+        validated,
+        line0,
+        col0,
+        symbol,
+        cached_source,
+        false,
+    )
+}
+
+// Direct edge queries may use a proven declaration even when the cursor is on
+// the start of the definition's syntax span. Persisted binding resolution keeps its old rule.
+#[allow(clippy::too_many_arguments)]
+fn resolve_edge_anchor_inner(
+    tx: &rusqlite::Connection,
+    snapshot_id: i64,
+    canon: &Path,
+    validated: &str,
+    line0: u32,
+    col0: u32,
+    symbol: Option<&str>,
+    cached_source: Option<&[u8]>,
+    allow_uncovered_definition: bool,
+) -> Result<EdgeAnchor, GraphQueryError> {
     let facts = store::semantic_facts_at(tx, snapshot_id, validated)?;
     let source = cached_source.map(std::borrow::Cow::Borrowed).or_else(|| {
         crate::semantic::confined_read(canon, validated, crate::scan::MAX_FILE_BYTES)
@@ -1809,7 +1836,12 @@ pub(crate) fn resolve_edge_anchor_classified(
                 defs: &defs,
             })
         });
-    let mut best = crate::anchor::select(containing, usable, position.as_ref());
+    let mut best = crate::anchor::select(
+        containing,
+        usable,
+        position.as_ref(),
+        allow_uncovered_definition,
+    );
     if let Some(want) = symbol {
         if best.is_empty() || !best.iter().any(|f| f.symbol_uri.as_deref() == Some(want)) {
             return Err(GraphQueryError::Anchor(
@@ -2987,7 +3019,7 @@ pub(crate) fn edge_query_tx_classified(
     };
     let live = live_state_for(tx, &snapshot)?;
     let revision = crate::semantic::revision_string(&live);
-    let anchor = resolve_edge_anchor_classified(
+    let anchor = resolve_edge_anchor_inner(
         tx,
         snapshot.id,
         canon,
@@ -2996,6 +3028,7 @@ pub(crate) fn edge_query_tx_classified(
         request.anchor.col1 - 1,
         request.symbol,
         None,
+        true,
     )?;
     let endpoint = anchor_endpoint(&anchor)
         .ok_or_else(|| GraphQueryError::Anchor("anchor has no endpoint".to_string()))?;

@@ -2813,6 +2813,71 @@ fn anchor_definition_start_and_body_answer_the_definition() {
 }
 
 #[test]
+fn search_result_start_finds_semantic_callers_without_a_module_occurrence() {
+    let h = home("search-start-semantic-callers");
+    let source = "pub fn target() {}\npub fn user() { target(); }\n";
+    let dir = repo_with(&h, "sem", &[("src/a.rs", source)]);
+    let doc = document(
+        "src/a.rs",
+        &[
+            occurrence(TARGET, 0x1, 0, 7, 13),
+            occurrence(USER, 0x1, 1, 7, 11),
+            occurrence(TARGET, 0x0, 1, 16, 22),
+        ],
+        &[symbol_info(TARGET, "target"), symbol_info(USER, "user")],
+        false,
+    );
+    let scip = dir.join("index.scip");
+    std::fs::write(&scip, index_bytes(&dir, std::slice::from_ref(&doc), &[])).unwrap();
+    do_index(&h);
+    do_import(&h, &scip.to_string_lossy());
+
+    let (code, out, err) = run(&h, &["search", "--repo", "sem", "--symbol", "target"]);
+    assert_eq!(code, 0, "{err}");
+    let search: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let result = &search["results"][0];
+    assert_eq!(result["path"], "src/a.rs");
+    assert_eq!(result["span"]["start_line"], 1);
+    assert_eq!(result["span"]["start_col"], 1);
+
+    let callers = |col: &str| {
+        let (code, out, err) = run(
+            &h,
+            &[
+                "callers", "--repo", "sem", "--path", "src/a.rs", "--line", "1", "--col", col,
+            ],
+        );
+        assert_eq!(code, 0, "{err}");
+        out
+    };
+    let from_start = callers("1");
+    let from_name = callers("8");
+    let start: serde_json::Value = serde_json::from_str(&from_start).unwrap();
+    let name: serde_json::Value = serde_json::from_str(&from_name).unwrap();
+    assert_eq!(name["edges"].as_array().unwrap().len(), 1, "{from_name}");
+    assert_eq!(name["edges"][0]["kind"], "CALLS");
+    assert_eq!(name["edges"][0]["precision"], "Exact");
+    assert_eq!(start["edges"], name["edges"], "{from_start}");
+
+    // A second import of the same identity must remain ambiguous.
+    let second = dir.join("second.scip");
+    std::fs::write(
+        &second,
+        index_bytes_with_tool(&dir, "another-cli", &[doc], &[]),
+    )
+    .unwrap();
+    do_import(&h, &second.to_string_lossy());
+    let (code, out, err) = run(
+        &h,
+        &[
+            "callers", "--repo", "sem", "--path", "src/a.rs", "--line", "1", "--col", "1",
+        ],
+    );
+    assert_ne!(code, 0, "{out}");
+    assert!(err.contains("same identity from 2 imports"), "{err}");
+}
+
+#[test]
 fn anchor_occurrences_and_module_lines_answer_as_before() {
     let h = home("anchor-controls");
     k2_repo(&h);

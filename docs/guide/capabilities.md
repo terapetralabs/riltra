@@ -923,8 +923,8 @@ The core, not the client, words the repair of a non-fresh index. A client shows
 these strings and never composes its own message or command. Every member below
 is additive; no existing member changed its meaning.
 
-Conditions are fixed strings: `no_index`, `stale`, `schema_older`,
-`schema_newer`, `graph_proof_incompatible`, `concept_not_built`. A command is
+Conditions are fixed strings: `no_index`, `stale`, `git_unavailable`,
+`schema_older`, `schema_newer`, `graph_proof_incompatible`, `concept_not_built`. A command is
 offered only for a condition the backend verified, and the repository name is
 quoted for the shell of the platform the binary runs on (PowerShell on Windows,
 POSIX `sh` elsewhere).
@@ -933,9 +933,12 @@ POSIX `sh` elsewhere).
   (one document) end with `"repair"`, after `snapshot`: `null`, or
   `{"condition","message","command"}`. `no_index` covers `no-index` and
   `no-snapshot`; `stale` covers a `stale` verdict with a reason a rebuild can
-  clear. Both carry `riltra index --repo <name>`. A verdict whose only reasons
-  are `dirty`, `git-unavailable`, or `git-unverifiable` reports `null`; rebuilding
-  does not clear those conditions. A `fresh` verdict, and an `unknown` verdict for
+  clear. Both carry `riltra index --repo <name>`. If `git-unavailable` is among
+  the reasons, `git_unavailable` instead explains how to restore Git and offers
+  `git --version` to check it in the client's environment; no reindex is offered
+  until Git is available. A verdict whose only reasons are `dirty` or
+  `git-unverifiable` reports `null`; rebuilding does not clear those conditions.
+  A `fresh` verdict, and an `unknown` verdict for
   a reason a reindex may not fix (`root-unreadable`, `db-unreadable`,
   `content-unverifiable`), report `null`. A reader that finds no `repair` key
   is talking to a core older than this field and must not read it as `null`.

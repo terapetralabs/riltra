@@ -4,6 +4,10 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-14
+
+The date is the publication target.
+
 ### Fixed
 
 - When Git is unavailable, index status now explains how to restore it and
@@ -530,3 +534,6 @@ First pre-release. The version number is already in the build. Native archives f
 
 - This release makes no general performance, accuracy, product-comparison or agent-benefit claim. Supported scope and known limitations are listed in the [README](README.md).
 - C++ results remain candidates, and macOS CI coverage is x64 only ([Known limitations](README.md#known-limitations)).
+
+[Unreleased]: https://github.com/terapetralabs/riltra/compare/v0.4.6...HEAD
+[0.4.6]: https://github.com/terapetralabs/riltra/compare/v0.4.5...v0.4.6

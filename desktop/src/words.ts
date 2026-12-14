@@ -25,6 +25,18 @@ export function indexWords(index: IndexState): string {
   }
 }
 
+/** Coverage counts from the core; a bounded traversal does not establish an exact total. */
+export function coverageWords(completeness: { covered?: unknown; total?: unknown; total_exact?: unknown } | null | undefined): string | null {
+  if (!completeness || (completeness.covered == null && completeness.total == null)) return null;
+  const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? String(value) : "unavailable";
+  const total = count(completeness.total);
+  const totalWords = total === "unavailable" ? total
+    : completeness.total_exact === false ? `at least ${total}`
+    : completeness.total_exact !== undefined && completeness.total_exact !== true ? `${total} (total exactness unavailable)`
+    : total;
+  return `${count(completeness.covered)} of ${totalWords}`;
+}
+
 export const busy = (p: Panel) => p.state === "loading" || p.state === "queued";
 
 /** Where an edge's call is: the core sends the file and a byte range, no caller name. */

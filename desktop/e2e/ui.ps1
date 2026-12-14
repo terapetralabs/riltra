@@ -170,6 +170,7 @@ function Test-Flow($label, [bool]$narrow) {
     Check "$label : relationships are the default tab" (Has "document.querySelector('#callees .edge button') && document.querySelector('#callers .edge')")
     $rel = Page-Eval "document.getElementById('callers').innerText + document.getElementById('callees').innerText"
     Check "$label : backend labels as sent" ($rel -match 'POTENTIAL_CALL' -and $rel -match 'Unverified' -and $rel -match 'src/lib\.rs bytes \d+.\d+ calls load' -and $rel -match 'helper')
+    Check "$label : caller and callee coverage are shown" (Has "['callers','callees'].every(id => /coverage:\s*\d+ of (?:at least )?\d+/.test(document.getElementById(id).innerText))")
     No-SideScroll "$label relations"
     if ($narrow) {
         Check "$label : the definition replaces the results" ((Page-Eval (Shown '#back')) -and -not (Page-Eval (Shown '#results')))
@@ -179,6 +180,7 @@ function Test-Flow($label, [bool]$narrow) {
     Check "$label : Tab reaches Impact" (Tab-To "e.id === 'tab-impact'") (Focused)
     Key 'Space'
     Check "$label : impact verdict is UNKNOWN, partial" (Has "document.getElementById('verdict')?.innerText === 'UNKNOWN' && /partial/.test(document.getElementById('impact').innerText)")
+    Check "$label : impact coverage is shown" (Has "/coverage\s+\d+ of (?:at least )?\d+/.test(document.getElementById('impact').innerText)")
     Check "$label : name-match paths hidden until asked" (Has "document.getElementById('show-candidates') && !/calls load/.test(document.querySelector('#impact ul').innerText)")
     Check "$label : Tab reaches the candidates box" (Tab-To "e.id === 'show-candidates'") (Focused)
     Key 'Space'

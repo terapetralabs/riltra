@@ -2,7 +2,7 @@
 <script lang="ts">
   import Waiting from "./Waiting.svelte";
   import type { View } from "./types";
-  import { callSite, focusLater, indexWords } from "./words";
+  import { callSite, coverageWords, focusLater, indexWords } from "./words";
 
   // `riltra_code_callers` and `riltra_code_callees`: two payloads, two sections, each with
   // its own freshness and limits. Labels are the backend's.
@@ -35,6 +35,7 @@
       <p class="muted">
         freshness: {data.freshness?.status} {data.freshness?.reasons?.join(", ")} · verification: {data.verification}
         · completeness: {data.completeness?.status}
+        {#if coverageWords(data.completeness) !== null}· coverage: {coverageWords(data.completeness)}{/if}
         {#if data.completeness?.unresolved?.length}({data.completeness.unresolved.join(", ")}){/if}
         {#if data.truncated}· truncated, more not loaded{/if}
       </p>

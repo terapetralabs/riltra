@@ -2,7 +2,7 @@
 <script lang="ts">
   import Waiting from "./Waiting.svelte";
   import type { View } from "./types";
-  import { callSite, indexWords } from "./words";
+  import { callSite, coverageWords, indexWords } from "./words";
 
   // One `riltra_code_impact` payload. The verdict is the backend's word, never "safe", and
   // paths that rest on a matching name only are hidden until asked for.
@@ -28,6 +28,7 @@
     <dl>
       <dt>verdict</dt><dd id="verdict">{data.verdict}</dd>
       <dt>completeness</dt><dd>{data.completeness?.status}</dd>
+      {#if coverageWords(data.completeness) !== null}<dt>coverage</dt><dd>{coverageWords(data.completeness)}</dd>{/if}
       <dt>verification</dt><dd>{data.verification}</dd>
       <dt>freshness</dt><dd>{data.freshness?.status} {data.freshness?.reasons?.join(", ")}</dd>
       <dt>unresolved</dt><dd>{data.completeness?.unresolved?.join(", ") || "none reported"}</dd>

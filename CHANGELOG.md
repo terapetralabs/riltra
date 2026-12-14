@@ -4,6 +4,12 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- When Git is unavailable, index status now explains how to restore it and
+  provides `git --version` for a manual check. Freshness remains `unknown` or
+  `stale` as reported; an index rebuild is not suggested while Git is missing.
+
 ## [0.4.5] - 2026-12-13
 
 The date is the publication target.

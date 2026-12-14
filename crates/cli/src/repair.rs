@@ -12,6 +12,7 @@ use crate::provider_setup::{quote, Shell};
 
 pub const NO_INDEX: &str = "no_index";
 pub const STALE: &str = "stale";
+pub const GIT_UNAVAILABLE: &str = "git_unavailable";
 pub const SCHEMA_OLDER: &str = "schema_older";
 pub const SCHEMA_NEWER: &str = "schema_newer";
 pub const SCHEMA_NEWER_GUIDANCE: &str =
@@ -38,7 +39,7 @@ pub fn index_status_command(repo: &str) -> String {
     format!("riltra index status --repo {}", quoted(repo))
 }
 
-/// The repair of one verified condition. `command` is `None` when the right
+/// Guidance for one verified condition. `command` is `None` when the right
 /// action is not a command (a newer schema: do not reindex).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Repair {
@@ -47,9 +48,9 @@ pub struct Repair {
     pub command: Option<String>,
 }
 
-/// The repair for an `index status` verdict, or `None` when the verdict does
-/// not establish a condition that a command repairs (`fresh`, or `unknown`
-/// for a reason such as an unreadable root, which a reindex may not fix).
+/// Guidance for an `index status` verdict, or `None` when no condition with
+/// a known action was established. Missing Git is handled before stale index
+/// repair so the suggested check works even when Git itself cannot run.
 pub fn for_freshness(repo: &str, status: &str, reasons: &[String]) -> Option<Repair> {
     let has = |reason: &str| reasons.iter().any(|r| r == reason);
     if has("no-index") || has("no-snapshot") {
@@ -57,6 +58,13 @@ pub fn for_freshness(repo: &str, status: &str, reasons: &[String]) -> Option<Rep
             condition: NO_INDEX,
             message: "no index snapshot exists for this repository; build one with the command",
             command: Some(index_command(repo)),
+        });
+    }
+    if status != "fresh" && has("git-unavailable") {
+        return Some(Repair {
+            condition: GIT_UNAVAILABLE,
+            message: "Git is unavailable; install Git or add it to the PATH used to launch this client, run the command in the same environment, then restart the client and retry",
+            command: Some("git --version".to_string()),
         });
     }
     if status == "stale" && rebuild_can_clear(reasons) {
@@ -137,13 +145,20 @@ mod tests {
     fn fresh_and_unverifiable_have_no_repair() {
         assert!(for_freshness("demo", "fresh", &[]).is_none());
         assert!(for_freshness("demo", "stale", &reasons(&["dirty"])).is_none());
-        assert!(for_freshness("demo", "stale", &reasons(&["dirty", "git-unavailable"])).is_none());
-        assert!(for_freshness(
+        let missing_git =
+            for_freshness("demo", "stale", &reasons(&["dirty", "git-unavailable"])).unwrap();
+        assert_eq!(missing_git.condition, GIT_UNAVAILABLE);
+        assert_eq!(missing_git.command.as_deref(), Some("git --version"));
+        assert!(for_freshness("demo", "fresh", &reasons(&["git-unavailable"])).is_none());
+        let changed = for_freshness(
             "demo",
             "stale",
-            &reasons(&["git-unavailable", "content-changed"])
+            &reasons(&["git-unavailable", "content-changed"]),
         )
-        .is_some());
+        .unwrap();
+        assert_eq!(changed.condition, GIT_UNAVAILABLE);
+        assert_eq!(changed.command.as_deref(), Some("git --version"));
+        assert!(for_freshness("demo", "unknown", &reasons(&["git-unverifiable"])).is_none());
         assert!(for_freshness("demo", "stale", &reasons(&["dirty", "head-changed"])).is_some());
         for reason in ["root-unreadable", "db-unreadable", "content-unverifiable"] {
             assert!(for_freshness("demo", "unknown", &reasons(&[reason])).is_none());

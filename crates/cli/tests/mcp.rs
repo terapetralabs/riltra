@@ -2956,7 +2956,13 @@ fn repo_status_does_not_suggest_rebuild_when_git_is_missing() {
             .any(|v| v == "git-unavailable"),
         "{d}"
     );
-    assert!(status["repair"].is_null(), "{d}");
+    assert_eq!(status["repair"]["condition"], "git_unavailable", "{d}");
+    assert_eq!(status["repair"]["command"], "git --version", "{d}");
+    let guidance = status["repair"]["message"].as_str().unwrap();
+    assert!(
+        guidance.contains("install Git") && guidance.contains("PATH") && guidance.contains("retry"),
+        "{d}"
+    );
     assert!(
         !status["reasons"]
             .as_array()
@@ -2973,6 +2979,14 @@ fn repo_status_does_not_suggest_rebuild_when_git_is_missing() {
         &json!({"repo": "r"}),
     ));
     assert_eq!(changed["index_status"]["freshness"], "stale", "{changed}");
+    assert_eq!(
+        changed["index_status"]["repair"]["condition"], "git_unavailable",
+        "{changed}"
+    );
+    assert_eq!(
+        changed["index_status"]["repair"]["command"], "git --version",
+        "{changed}"
+    );
     assert!(
         changed["index_status"]["reasons"]
             .as_array()
@@ -3028,7 +3042,13 @@ fn dirty_snapshot_with_git_missing_has_no_rebuild_repair() {
     let reasons = status["reasons"].as_array().unwrap();
     assert!(reasons.iter().any(|v| v == "dirty"), "{d}");
     assert!(reasons.iter().any(|v| v == "git-unavailable"), "{d}");
-    assert!(status["repair"].is_null(), "{d}");
+    assert_eq!(status["repair"]["condition"], "git_unavailable", "{d}");
+    assert_eq!(status["repair"]["command"], "git --version", "{d}");
+    let guidance = status["repair"]["message"].as_str().unwrap();
+    assert!(
+        guidance.contains("install Git") && guidance.contains("PATH") && guidance.contains("retry"),
+        "{d}"
+    );
     assert_eq!(s.finish().0, 0);
 }
 

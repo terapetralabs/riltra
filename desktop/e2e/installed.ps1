@@ -11,7 +11,7 @@ param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][string]$Work,
     [Parameter(Mandatory)][string]$Shim,
-    [string]$CoreSha = '1b86ab3574fc1f67b67cc9d0885519a01c7ce2c6995af5e54aaf2034fa5463b0',
+    [string]$CoreSha = '4a03dfa7da215b368c332f2594edfb4e6373523965d84f814ef73ffda15c2c74',
     [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
@@ -288,7 +288,7 @@ try {
     $i = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
     $core = Join-Path $install 'riltra-core.exe'
     Check 'installed per user' ($i.ExitCode -eq 0 -and (Test-Path $core)) $install
-    Check 'installed core is the released v0.4.5 binary' ((Sha $core) -eq $CoreSha) (Sha $core)
+    Check 'installed core is the released v0.4.6 binary' ((Sha $core) -eq $CoreSha) (Sha $core)
     Get-ChildItem $install -File | ForEach-Object { Note "installed $($_.Name) sha256=$(Sha $_.FullName)" }
 
     # The bundler patches the executable, so the release gate reads this installed copy.
@@ -394,7 +394,7 @@ try {
     Choose-Folder $app $empty
     Check 'empty registry : "No registered repositories"' (Wait-Text 'folder-state' 'No registered repositories') (Text 'folder-state')
     Check 'empty registry : differs from the missing folder' ((Text 'folder-state') -notmatch 'unavailable')
-    Check 'empty registry : active folder, source and core version shown' ((Text 'folder-path') -eq $empty -and (Text 'folder-origin') -eq 'Saved choice' -and (Text 'folder') -match 'riltra 0\.4\.5') ((Text 'folder') -replace '\s+', ' ')
+    Check 'empty registry : active folder, source and core version shown' ((Text 'folder-path') -eq $empty -and (Text 'folder-origin') -eq 'Saved choice' -and (Text 'folder') -match 'riltra 0\.4\.6') ((Text 'folder') -replace '\s+', ' ')
 
     Choose-Folder $app $h
     Check 'chosen folder : its five repositories' ([bool](Wait-Until { if ((Repo-Options) -eq 'bare,new,old,one,two') { $true } })) (Repo-Options)
@@ -509,7 +509,20 @@ try {
     $app = Start-App $uiHome $appData $env:TEMP $true
     Select-Repo 'code'
     Check 'git unavailable : non-fresh index state is shown' (Wait-Text 'index-status' 'Index: unknown:.*git-unavailable') (Text 'index-status')
-    Check 'git unavailable : index warning is shown' (Has "document.getElementById('strip')")
+    # Ask the installed core in the same Git-free environment: UI guidance must be
+    # exactly the core's response, not a separately invented desktop message.
+    $savedPath = $env:PATH; $savedHome = $env:RILTRA_HOME
+    try {
+        $env:PATH = Join-Path $Work 'no-git'; $env:RILTRA_HOME = $uiHome
+        $statusJson = & $core index status --repo code
+        if ($LASTEXITCODE -ne 0) { throw "core index status failed: $LASTEXITCODE" }
+        $coreRepair = ($statusJson | ConvertFrom-Json).repair
+    } finally {
+        $env:PATH = $savedPath; $env:RILTRA_HOME = $savedHome
+    }
+    Check 'git unavailable : core supplies Git recovery and check command' ($coreRepair.condition -eq 'git_unavailable' -and $coreRepair.message -and $coreRepair.command -eq 'git --version') ($coreRepair | ConvertTo-Json -Compress)
+    Check 'git unavailable : recovery message is exactly from core' ((Page-Eval 'document.querySelector("#strip p")?.innerText ?? ""') -ceq $coreRepair.message) (Text 'strip')
+    Check 'git unavailable : check command is exactly from core' ((Page-Eval 'document.querySelector("#strip code")?.innerText ?? ""') -ceq $coreRepair.command) (Text 'strip')
     Check 'git unavailable : no false identity change or rebuild' ((Text 'strip') -notmatch 'head-changed|branch-changed|riltra index') (Text 'strip')
     Close-App $app
 

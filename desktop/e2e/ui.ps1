@@ -258,6 +258,54 @@ function Test-Overview($label, [bool]$narrow) {
     Key 'Enter'
 }
 
+# Compare the installed UI to the one report produced by the installed core, before
+# exercising each area and the candidate control with keyboard events.
+function Test-R4Report {
+    $report = Get-Content (Join-Path $Work 'r4/map.json') -Raw | ConvertFrom-Json
+    $json = $report | ConvertTo-Json -Depth 40 -Compress
+    Check 'R4 fixture : core report contains entry points, hubs, proven links, candidates and omissions' (
+        @($report.areas | Where-Object { $_.entry_points.Count -gt 0 }).Count -gt 0 -and
+        @($report.areas | Where-Object { $_.hubs.Count -gt 0 }).Count -gt 0 -and
+        @($report.links).Count -gt 0 -and @($report.candidate_links).Count -gt 0 -and @($report.omissions).Count -gt 0
+    ) (Join-Path $Work 'r4/map.json')
+    # Repository setup is separate from the keyboard-only area interaction.
+    Page-Eval "(() => { const s = document.getElementById('repo'); s.value = 'semantic'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null
+    $null = Tab-To "e.id === 'nav-overview'"
+    Key 'Enter'
+    Check 'R4 : report loaded' (Has "document.querySelectorAll('.areas .row').length === $($report.areas.Count)")
+    $rows = Page-Eval "(() => { const r = $json; const rows = [...document.querySelectorAll('.areas .row')]; return rows.length === r.areas.length && r.areas.every((a,i) => { const t = rows[i].innerText.replace(/\s+/g,' ').trim(); return rows[i].dataset.area === a.area && t === a.area + ' ' + a.files + ' files · ' + a.definitions + ' definitions · proven in ' + a.proven_in + ' / out ' + a.proven_out + ' · unresolved ' + a.unresolved_calls; }); })()"
+    Check 'R4 : every area and its counts match the core report' $rows
+    $omissions = Page-Eval "(() => { const r = $json; const h = [...document.querySelectorAll('.areas h3')].find(e => e.innerText === 'Omissions'); const rows = h ? [...h.nextElementSibling.children].map(e => e.innerText) : []; return rows.length === r.omissions.length && r.omissions.every((o,i) => rows[i] === o.section + ': ' + o.reason + ', ' + (o.omitted_count === null ? 'Omitted count unavailable' : o.omitted_count)); })()"
+    Check 'R4 : every omission and its count match the core report' $omissions
+    foreach ($a in $report.areas) {
+        $name = $a.area | ConvertTo-Json -Compress
+        Check "R4 $($a.area) : area reachable by Tab" (Tab-To "e.dataset.area === $name") (Focused)
+        Check "R4 $($a.area) : area focus visible" (Page-Eval "getComputedStyle(document.activeElement).outlineStyle !== 'none' && document.activeElement.getClientRects().length > 0")
+        Key 'Enter'
+        Check "R4 $($a.area) : selection moves focus" (Has "document.activeElement.id === 'area-title' && document.activeElement.innerText === $name") (Focused)
+        Check "R4 $($a.area) : selected title focus visible" (Page-Eval "getComputedStyle(document.activeElement).outlineStyle !== 'none' && document.activeElement.getClientRects().length > 0")
+        $values = Page-Eval "(() => { const r = $json; const a = r.areas.find(x => x.area === $name); const t = document.querySelector('aside').innerText.replace(/\s+/g,' '); const links = r.links.filter(l => l.from === a.area || l.to === a.area); const items = title => { const h = [...document.querySelectorAll('aside h4')].find(e => e.innerText === title); const out = []; for (let e = h.nextElementSibling; e && e.tagName !== 'H4'; e = e.nextElementSibling) if (e.tagName === 'P') out.push(e.innerText.replace(/\s+/g,' ').trim()); return out; }; const equal = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected.length ? expected : ['None reported.']); const entries = a.entry_points.map(e => ((e.name ?? '') + ' ' + e.path + (e.line === null ? '' : ':' + e.line) + ' ' + e.basis).trim()); const hubs = a.hubs.map(h => ((h.name ?? '') + ' ' + h.path + ':' + h.line + ' ' + h.kind + ', inbound_proven ' + h.inbound_proven).trim()); const relations = links.map(l => l.from + ' → ' + l.to + ' ' + l.kind + ' × ' + l.count); return equal(items('Entry points'), entries) && equal(items('Hubs'), hubs) && JSON.stringify(items('Proven relations')) === JSON.stringify(relations.length ? relations : ['No proven links for this area in this report.']) && t.includes('edges read / total ' + r.completeness.edges_read + ' / ' + r.completeness.edges_total) && t.includes('proven_total ' + r.completeness.proven_total) && t.includes('proven_complete ' + r.completeness.proven_complete); })()"
+        Check "R4 $($a.area) : entries, hubs, relations and report counts match core" $values
+    }
+    # gamma has a real name-match candidate in the same report.
+    $candidate = @($report.candidate_links)[0]
+    $from = $candidate.from | ConvertTo-Json -Compress
+    $null = Tab-To "e.dataset.area === $from"
+    Key 'Enter'
+    $null = Has "document.activeElement.id === 'area-title' && document.activeElement.innerText === $from"
+    Check 'R4 : candidates hidden by default' (Page-Eval "(() => { const c = document.querySelector('aside input[type=checkbox]'); return c && !c.checked && !document.querySelector('aside').innerText.includes('name_matches'); })()")
+    Check 'R4 : candidate control reachable by Tab' (Tab-To "e.matches('aside input[type=checkbox]')") (Focused)
+    Check 'R4 : candidate focus visible' (Page-Eval "getComputedStyle(document.activeElement).outlineStyle !== 'none' && document.activeElement.getClientRects().length > 0")
+    Shot 'ui-r4-candidate-focus'
+    Key 'Space'
+    Check 'R4 : candidates match report after Space' (Page-Eval "(() => { const r = $json; const name = $from; const t = document.querySelector('aside').innerText.replace(/\s+/g,' '); return r.candidate_links.filter(l => l.from === name || l.to === name).every(l => t.includes(l.from + ' → ' + l.to) && t.includes(l.basis + ', name_matches ' + l.name_matches)); })()")
+    Key 'Space'
+    Check 'R4 : Space hides candidates again' (Page-Eval "!document.querySelector('aside input[type=checkbox]').checked && !document.querySelector('aside').innerText.includes('name_matches')")
+    Check 'R4 : Back reachable by keyboard' (Tab-To "e.id === 'back-areas'") (Focused)
+    Key 'Enter'
+    Check 'R4 : Back returns focus to selected area' (Has "document.activeElement.dataset.area === $from") (Focused)
+}
+
 function Test-Ui($app) {
     $script:noOutline = @()
     Check 'ui : repository chosen' (Has "[...document.getElementById('repo').options].some(o => o.value === 'code')")
@@ -290,5 +338,6 @@ function Test-Ui($app) {
     Test-Knowledge 'zoom200' $true
     $null = Press-Zoom $app 0x30
     Check 'zoom : Ctrl+0 restores 100%' ([math]::Abs([double](Page-Eval 'devicePixelRatio') - $before) -lt 0.01) (Size-Text)
+    Test-R4Report
     Check 'ui : every Tab stop showed a focus outline' ($script:noOutline.Count -eq 0) (($script:noOutline | Sort-Object -Unique) -join ', ')
 }

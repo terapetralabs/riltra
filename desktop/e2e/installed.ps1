@@ -369,6 +369,8 @@ try {
     $uiHome = Join-Path $homes 'ui'
     New-Item -ItemType Directory $uiHome | Out-Null
     New-UiRepo $git $core (Join-Path $repos 'code') $uiHome
+    & python (Join-Path $PSScriptRoot 'r4_fixture.py') (Join-Path $repos 'semantic') $uiHome (Join-Path $Work 'r4') $core
+    if ($LASTEXITCODE -ne 0) { throw 'R4 fixture preparation failed' }
 
     $before = Snapshot $repos, $homes
     Start-Watch

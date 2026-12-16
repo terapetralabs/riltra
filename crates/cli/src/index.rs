@@ -4641,6 +4641,16 @@ pub fn verify_snapshot_content(
     Ok(content_diff(conn, snapshot_id, canon_root)?.is_empty())
 }
 
+// Keep the number of live file buffers bounded, even on very large repositories.
+const CONTENT_READ_WORKERS: usize = 8;
+
+// The outcome of checking one file, without retaining its contents.
+enum CheckedContent {
+    Ineligible,
+    ReadFailed { exists: bool },
+    Digest(String),
+}
+
 /// Compare stored file digests against a fresh content walk. Only parsed
 /// files are stored, so only they are compared; ignore changes surface via
 /// the config fingerprint instead.
@@ -4649,34 +4659,84 @@ fn content_diff(
     snapshot_id: i64,
     canon_root: &Path,
 ) -> Result<Vec<String>, String> {
+    content_diff_with_workers(
+        conn,
+        snapshot_id,
+        canon_root,
+        CONTENT_READ_WORKERS,
+        &|path| std::fs::read(path),
+    )
+}
+
+fn content_diff_with_workers(
+    conn: &rusqlite::Connection,
+    snapshot_id: i64,
+    canon_root: &Path,
+    workers: usize,
+    read: &(dyn Fn(&Path) -> std::io::Result<Vec<u8>> + Sync),
+) -> Result<Vec<String>, String> {
     let stored: BTreeMap<String, String> = store::files_of(conn, snapshot_id)?
         .into_iter()
         .map(|f| (f.path, f.digest))
         .collect();
     let (plan, _) = scan::plan_walk(canon_root)?;
+    let parse: Vec<_> = plan
+        .iter()
+        .filter(|item| matches!(item.action, scan::PlanAction::Parse(_)))
+        .collect();
+    let count = workers.clamp(1, 16).min(parse.len().max(1));
+    let chunk = parse.len().div_ceil(count).max(1);
+    let checked = std::thread::scope(|scope| {
+        let mut jobs = Vec::new();
+        for items in parse.chunks(chunk) {
+            let stored = &stored;
+            jobs.push(scope.spawn(move || {
+                items
+                    .iter()
+                    .map(|item| {
+                        if std::fs::metadata(&item.full)
+                            .map(|m| m.len() > scan::MAX_FILE_BYTES)
+                            .unwrap_or(false)
+                        {
+                            return CheckedContent::Ineligible;
+                        }
+                        let bytes = match read(&item.full) {
+                            Ok(bytes) => bytes,
+                            Err(_) => {
+                                return CheckedContent::ReadFailed {
+                                    exists: stored.contains_key(&item.rel) && item.full.exists(),
+                                }
+                            }
+                        };
+                        if bytes.len() as u64 > scan::MAX_FILE_BYTES
+                            || bytes.contains(&0)
+                            || std::str::from_utf8(&bytes).is_err()
+                        {
+                            return CheckedContent::Ineligible;
+                        }
+                        CheckedContent::Digest(store::content_digest(&bytes))
+                    })
+                    .collect::<Vec<_>>()
+            }));
+        }
+        jobs.into_iter()
+            .flat_map(|job| job.join().expect("freshness worker panicked"))
+            .collect::<Vec<_>>()
+    });
     let mut reasons = Vec::new();
     let mut seen = BTreeMap::new();
-    for item in &plan {
-        if !matches!(item.action, scan::PlanAction::Parse(_)) {
-            continue;
-        }
-        // Mirror the build's skip decisions exactly: files the build
-        // legitimately skipped (too large, binary, unreadable-and-absent)
-        // must not incriminate a snapshot as changed.
-        if std::fs::metadata(&item.full)
-            .map(|m| m.len() > scan::MAX_FILE_BYTES)
-            .unwrap_or(false)
-        {
-            if stored.contains_key(&item.rel) && !reasons.iter().any(|r| r == "content-changed") {
-                reasons.push("content-changed".to_string());
+    // The jobs and their results are joined in plan order, regardless of completion order.
+    for (item, outcome) in parse.iter().zip(checked) {
+        match outcome {
+            CheckedContent::Ineligible => {
+                if stored.contains_key(&item.rel) && !reasons.iter().any(|r| r == "content-changed")
+                {
+                    reasons.push("content-changed".to_string());
+                }
             }
-            continue;
-        }
-        let bytes = match std::fs::read(&item.full) {
-            Ok(b) => b,
-            Err(_) => {
+            CheckedContent::ReadFailed { exists } => {
                 if stored.contains_key(&item.rel) {
-                    if !item.full.exists() {
+                    if !exists {
                         if !reasons.iter().any(|r| r == "file-removed") {
                             reasons.push("file-removed".to_string());
                         }
@@ -4684,22 +4744,11 @@ fn content_diff(
                         reasons.push("content-changed".to_string());
                     }
                 }
-                continue;
             }
-        };
-        if bytes.len() as u64 > scan::MAX_FILE_BYTES {
-            if stored.contains_key(&item.rel) && !reasons.iter().any(|r| r == "content-changed") {
-                reasons.push("content-changed".to_string());
+            CheckedContent::Digest(digest) => {
+                seen.insert(item.rel.clone(), digest);
             }
-            continue;
         }
-        if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
-            if stored.contains_key(&item.rel) && !reasons.iter().any(|r| r == "content-changed") {
-                reasons.push("content-changed".to_string());
-            }
-            continue;
-        }
-        seen.insert(item.rel.clone(), store::content_digest(&bytes));
     }
     for (path, digest) in &seen {
         match stored.get(path) {
@@ -5391,6 +5440,201 @@ mod tests {
             vec!["USE TEMP B-TREE FOR ORDER BY"],
             "{plan:?}"
         );
+    }
+
+    use crate::scan;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn reference_content_diff(
+        conn: &rusqlite::Connection,
+        snapshot_id: i64,
+        canon_root: &Path,
+        read: &dyn Fn(&Path) -> std::io::Result<Vec<u8>>,
+    ) -> Result<Vec<String>, String> {
+        let stored: BTreeMap<String, String> = store::files_of(conn, snapshot_id)?
+            .into_iter()
+            .map(|f| (f.path, f.digest))
+            .collect();
+        let (plan, _) = scan::plan_walk(canon_root)?;
+        let mut reasons = Vec::new();
+        let mut seen = BTreeMap::new();
+        for item in &plan {
+            if !matches!(item.action, scan::PlanAction::Parse(_)) {
+                continue;
+            }
+            // Mirror the build's skip decisions exactly: files the build
+            // legitimately skipped (too large, binary, unreadable-and-absent)
+            // must not incriminate a snapshot as changed.
+            if std::fs::metadata(&item.full)
+                .map(|m| m.len() > scan::MAX_FILE_BYTES)
+                .unwrap_or(false)
+            {
+                if stored.contains_key(&item.rel) && !reasons.iter().any(|r| r == "content-changed")
+                {
+                    reasons.push("content-changed".to_string());
+                }
+                continue;
+            }
+            let bytes = match read(&item.full) {
+                Ok(b) => b,
+                Err(_) => {
+                    if stored.contains_key(&item.rel) {
+                        if !item.full.exists() {
+                            if !reasons.iter().any(|r| r == "file-removed") {
+                                reasons.push("file-removed".to_string());
+                            }
+                        } else if !reasons.iter().any(|r| r == "content-changed") {
+                            reasons.push("content-changed".to_string());
+                        }
+                    }
+                    continue;
+                }
+            };
+            if bytes.len() as u64 > scan::MAX_FILE_BYTES {
+                if stored.contains_key(&item.rel) && !reasons.iter().any(|r| r == "content-changed")
+                {
+                    reasons.push("content-changed".to_string());
+                }
+                continue;
+            }
+            if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
+                if stored.contains_key(&item.rel) && !reasons.iter().any(|r| r == "content-changed")
+                {
+                    reasons.push("content-changed".to_string());
+                }
+                continue;
+            }
+            seen.insert(item.rel.clone(), store::content_digest(&bytes));
+        }
+        for (path, digest) in &seen {
+            match stored.get(path) {
+                None => {
+                    if !reasons.iter().any(|r| r == "file-added") {
+                        reasons.push("file-added".to_string());
+                    }
+                }
+                Some(old) if old != digest && !reasons.iter().any(|r| r == "content-changed") => {
+                    reasons.push("content-changed".to_string());
+                }
+                _ => {}
+            }
+        }
+        for path in stored.keys() {
+            if !seen.contains_key(path) && !reasons.iter().any(|r| r == "file-removed") {
+                reasons.push("file-removed".to_string());
+            }
+        }
+        Ok(reasons)
+    }
+
+    #[test]
+    fn parallel_content_diff_matches_serial_reasons_and_checks_all_files() {
+        use std::collections::BTreeSet;
+        use std::sync::Mutex;
+        for scenario in [
+            "unchanged",
+            "changed",
+            "added",
+            "removed",
+            "unreadable",
+            "large",
+            "binary",
+            "combined",
+        ] {
+            let home = tmpdir("parallel-content-home");
+            let repo = plain_repo("parallel-content-repo");
+            for name in ["b.py", "c.py", "d.py", "e.py", "f.py"] {
+                std::fs::write(repo.join(name), b"def baseline():\n    pass\n").unwrap();
+            }
+            for n in 0..24 {
+                std::fs::write(
+                    repo.join(format!("stable_{n:02}.py")),
+                    b"def stable():\n    pass\n",
+                )
+                .unwrap();
+            }
+            build_full(&home, "r", &repo).unwrap();
+            let conn = store::open_live(&store::db_path(&home, "r")).unwrap();
+            let id = store::latest_snapshot(&conn).unwrap().unwrap().id;
+            let root = repo.canonicalize().unwrap();
+            let unreadable = scenario == "unreadable" || scenario == "combined";
+            if scenario == "changed" || scenario == "combined" {
+                std::fs::write(repo.join("a.py"), b"def changed():\n    pass\n").unwrap();
+            }
+            if scenario == "added" || scenario == "combined" {
+                std::fs::write(repo.join("new.py"), b"def added():\n    pass\n").unwrap();
+            }
+            if scenario == "removed" || scenario == "combined" {
+                std::fs::remove_file(repo.join("b.py")).unwrap();
+            }
+            if scenario == "large" || scenario == "combined" {
+                std::fs::write(
+                    repo.join("d.py"),
+                    vec![b'x'; crate::scan::MAX_FILE_BYTES as usize + 1],
+                )
+                .unwrap();
+            }
+            if scenario == "binary" || scenario == "combined" {
+                std::fs::write(repo.join("e.py"), b"binary\0content").unwrap();
+            }
+            let serial_read = |p: &Path| {
+                if unreadable && p.file_name().is_some_and(|n| n == "c.py") {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "test unreadable",
+                    ))
+                } else {
+                    std::fs::read(p)
+                }
+            };
+            let expected = reference_content_diff(&conn, id, &root, &serial_read).unwrap();
+            let expected_reasons: &[&str] = match scenario {
+                "unchanged" => &[],
+                "changed" => &["content-changed"],
+                "added" => &["file-added"],
+                "removed" => &["file-removed"],
+                "unreadable" | "large" | "binary" => &["content-changed", "file-removed"],
+                "combined" => &["content-changed", "file-added", "file-removed"],
+                _ => unreachable!(),
+            };
+            assert_eq!(expected, expected_reasons, "serial scenario {scenario}");
+            let (plan, _) = crate::scan::plan_walk(&root).unwrap();
+            let eligible: BTreeSet<_> = plan
+                .iter()
+                .filter(|item| matches!(item.action, crate::scan::PlanAction::Parse(_)))
+                .filter(|item| {
+                    std::fs::metadata(&item.full)
+                        .map(|m| m.len() <= crate::scan::MAX_FILE_BYTES)
+                        .unwrap_or(true)
+                })
+                .map(|item| item.full.clone())
+                .collect();
+            for workers in [1, 4, 8, 16] {
+                let visited = Mutex::new(BTreeSet::new());
+                let read = |p: &Path| {
+                    assert!(
+                        visited.lock().unwrap().insert(p.to_path_buf()),
+                        "duplicate read"
+                    );
+                    if workers > 1 && p.file_name().is_some_and(|name| name == "a.py") {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    serial_read(p)
+                };
+                let actual =
+                    super::content_diff_with_workers(&conn, id, &root, workers, &read).unwrap();
+                assert_eq!(actual, expected, "scenario {scenario}, workers {workers}");
+                assert_eq!(
+                    *visited.lock().unwrap(),
+                    eligible,
+                    "all eligible files read in {scenario}, workers {workers}"
+                );
+            }
+            drop(conn);
+            std::fs::remove_dir_all(home).unwrap();
+            std::fs::remove_dir_all(repo).unwrap();
+        }
     }
 
     fn plain_repo(tag: &str) -> std::path::PathBuf {

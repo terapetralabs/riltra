@@ -500,7 +500,14 @@ try {
     # --- 6. code flow, relations, impact: keyboard, 1024x720, zoom 200% -------------------------
     $app = Start-App $uiHome $appData
     Test-Ui $app
+    $r7Tree = @(Tree $app.Id $app.StartTime)
     Close-App $app
+    $null = Wait-Until { if (-not (Alive $r7Tree)) { $true } } 30
+    $r7Left = @(Alive $r7Tree)
+    $r7Temp = @(Get-ChildItem -LiteralPath (Join-Path $data 'tmp') -Force -ErrorAction SilentlyContinue)
+    @{ before = @($r7Tree | Select-Object ProcessId, Name, CreationDate); remaining = @($r7Left | Select-Object ProcessId, Name, CreationDate); temporary = @($r7Temp | Select-Object Name) } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Work 'r7-cleanup.json') -Encoding utf8NoBOM
+    Check 'R7 : process tree exits after close' ($r7Tree.Count -gt 0 -and $r7Left.Count -eq 0) "$($r7Tree.Count) observed; $($r7Left.Count) remaining"
+    Check 'R7 : no instance temporary files after close' ($r7Temp.Count -eq 0) "$($r7Temp.Count) remaining"
 
     # The child core gets an empty PATH, and no Git executable is beside the core or in
     # Windows' executable search directories. The healthy fixture was indexed above.
@@ -693,7 +700,11 @@ try {
     $configs = @($outside.Keys | Where-Object { $_ -like 'client config*' })
     Check 'outside : user variables and MCP client settings unchanged' ($outside.Count -gt $configs.Count -and $configs.Count -gt 0 -and $moved.Count -eq 0) "$($outside.Count - $configs.Count) variables, $($configs.Count) client configs; changed: $($moved -join ', ')"
     # Control: a plain `git status` on the same repository is seen by both detectors.
-    & $git -C $one status | Out-Null
+    $savedOptionalLocks = $env:GIT_OPTIONAL_LOCKS
+    try {
+        $env:GIT_OPTIONAL_LOCKS = $null
+        & $git -C $one status | Out-Null
+    } finally { $env:GIT_OPTIONAL_LOCKS = $savedOptionalLocks }
     $moved = Changed $after (Snapshot $repos, $homes)
     Check 'control : plain git status is detected' (($moved -match '[\\]one[\\]\.git[\\]index$') -and (Test-Path $hookLog)) ($moved -join ' ')
 }

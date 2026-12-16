@@ -29,6 +29,10 @@ jobs:
     runs-on: windows-2025
     # Not measured yet: a cold Tauri build on Windows is slow.
     timeout-minutes: 60
+    env:
+      # rust-toolchain sets `always` when unset; notices.mjs parses `cargo tree`
+      # output and reads colour codes as part of the licence name.
+      CARGO_TERM_COLOR: never
     defaults:
       run:
         shell: bash

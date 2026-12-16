@@ -4641,18 +4641,19 @@ pub fn verify_snapshot_content(
     Ok(content_diff(conn, snapshot_id, canon_root)?.is_empty())
 }
 
-/// Compare stored file digests against a fresh content walk. Only parsed
-/// files are stored, so only they are compared; ignore changes surface via
-/// the config fingerprint instead.
 // Keep the number of live file buffers bounded, even on very large repositories.
 const CONTENT_READ_WORKERS: usize = 8;
 
+// The outcome of checking one file, without retaining its contents.
 enum CheckedContent {
     Ineligible,
     ReadFailed { exists: bool },
     Digest(String),
 }
 
+/// Compare stored file digests against a fresh content walk. Only parsed
+/// files are stored, so only they are compared; ignore changes surface via
+/// the config fingerprint instead.
 fn content_diff(
     conn: &rusqlite::Connection,
     snapshot_id: i64,

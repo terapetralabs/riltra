@@ -61,7 +61,32 @@ impl B { fn new() -> B { B } }
     & $core init --repo $plain --name plain | Out-Null
     & $core index --repo plain | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "indexing the repository without notes failed with exit $LASTEXITCODE" }
+    if ($env:RILTRA_R7_MEDIUM_REPO) {
+        & $core init --repo $env:RILTRA_R7_MEDIUM_REPO --name medium | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'R7 medium repo registration failed' }
+        & $core index --repo medium | Set-Content -LiteralPath (Join-Path $Work 'r7-medium-index.json') -Encoding utf8NoBOM
+        if ($LASTEXITCODE -ne 0) { throw 'R7 medium repo indexing failed' }
+    }
     $env:RILTRA_HOME = $null
+    # Optional prebuilt large-repo evidence: copy the database; never open the source for writing.
+    if ($env:RILTRA_R7_SCALE_HOME) {
+        $source = $env:RILTRA_R7_SCALE_HOME
+        $database = Join-Path $source 'index/scale.db'
+        $wal = "$database-wal"
+        if ((Test-Path -LiteralPath $wal) -and (Get-Item -LiteralPath $wal).Length -ne 0) { throw 'R7 source WAL is not empty' }
+        $before = (Get-FileHash -LiteralPath $database -Algorithm SHA256).Hash
+        $sourceRegistry = Get-Content -LiteralPath (Join-Path $source 'registry.json') -Raw | ConvertFrom-Json
+        $scale = @($sourceRegistry.repos | Where-Object name -eq 'scale')
+        if ($scale.Count -ne 1) { throw 'R7 scale fixture is not registered exactly once' }
+        Copy-Item -LiteralPath $database -Destination (Join-Path $riltraHome 'index/scale.db')
+        $after = (Get-FileHash -LiteralPath $database -Algorithm SHA256).Hash
+        $copied = (Get-FileHash -LiteralPath (Join-Path $riltraHome 'index/scale.db') -Algorithm SHA256).Hash
+        if ($before -ne $after -or $before -ne $copied) { throw 'R7 scale index hash changed during copy' }
+        $registryPath = Join-Path $riltraHome 'registry.json'
+        $registry = Get-Content -LiteralPath $registryPath -Raw | ConvertFrom-Json
+        $registry.repos = @($registry.repos) + @($scale[0])
+        $registry | ConvertTo-Json -Depth 20 -Compress | Set-Content -LiteralPath $registryPath -Encoding utf8NoBOM
+    }
 }
 
 Add-Type -Namespace W -Name V -MemberDefinition @'
@@ -78,11 +103,14 @@ public struct RECT { public int Left, Top, Right, Bottom; }
 '@
 $null = [W.V]::SetProcessDPIAware()
 
-$keys = @{ Enter = 13; Tab = 9; Space = 32; ArrowDown = 40; ArrowLeft = 37; ArrowRight = 39; k = 75 }
+$keys = @{ Enter = 13; Tab = 9; Space = 32; Home = 36; End = 35; ArrowDown = 40; ArrowUp = 38; ArrowLeft = 37; ArrowRight = 39 }
 function Key($name, [int]$modifiers = 0) {
-    $e = @{ key = $(if ($name -eq 'Space') { ' ' } else { $name }); code = $(if ($name -eq 'k') { 'KeyK' } else { $name }); windowsVirtualKeyCode = $keys[$name]; modifiers = $modifiers }
+    $letter = $name.Length -eq 1 -and $name -match '^[a-zA-Z0-9]$'
+    $vk = if ($letter) { [int][char]$name.ToUpperInvariant() } else { $keys[$name] }
+    $code = if ($letter -and $name -match '[a-zA-Z]') { 'Key' + $name.ToUpperInvariant() } elseif ($letter) { 'Digit' + $name } else { $name }
+    $e = @{ key = $(if ($name -eq 'Space') { ' ' } else { $name }); code = $code; windowsVirtualKeyCode = $vk; modifiers = $modifiers }
     $down = $e.Clone(); $down.type = 'keyDown'
-    if ($name -eq 'Enter') { $down.text = "`r" } elseif ($name -eq 'Space') { $down.text = ' ' }
+    if ($name -eq 'Enter') { $down.text = "`r" } elseif ($name -eq 'Space') { $down.text = ' ' } elseif ($letter -and $modifiers -eq 0) { $down.text = $name }
     $null = Page-Send 'Input.dispatchKeyEvent' $down
     $e.type = 'keyUp'
     $null = Page-Send 'Input.dispatchKeyEvent' $e
@@ -306,9 +334,112 @@ function Test-R4Report {
     Check 'R4 : Back returns focus to selected area' (Has "document.activeElement.dataset.area === $from") (Focused)
 }
 
+# The R7 checks below use only key events to select and operate controls. Page-Eval
+# observes state and focus; it never sets a value, clicks a control, or submits a form.
+function R7-Focus([string]$label) {
+    $visible = Page-Eval "(() => { const e = document.activeElement, s = getComputedStyle(e); return e !== document.body && e.matches(':focus-visible') && e.getClientRects().length > 0 && s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0 })()"
+    Check "$label : keyboard focus visible" $visible (Focused)
+}
+function R7-Repo([string]$name, [string]$label) {
+    Check "$label : repository selector reachable" (Tab-To "e.id === 'repo'") (Focused)
+    R7-Focus "$label repository"
+    Key 'Home'
+    for ($i = 0; $i -lt 20 -and (Page-Eval "document.getElementById('repo').value") -ne $name; $i++) { Key 'ArrowDown' }
+    Check "$label : repository selected by keys" ((Page-Eval "document.getElementById('repo').value") -eq $name) (Focused)
+}
+function R7-Text([string]$text) { foreach ($ch in $text.ToCharArray()) { Key "$ch" } }
+function Test-R7Flow([string]$label) {
+    Page-Eval "window.__r7keys=[]; if(window.__r7keyListener) window.removeEventListener('keydown',window.__r7keyListener,true); window.__r7keyListener=e=>window.__r7keys.push({key:e.key,trusted:e.isTrusted}); window.addEventListener('keydown',window.__r7keyListener,true); true" | Out-Null
+    R7-Repo 'plain' "$label first repo"
+    R7-Repo 'code' "$label target repo"
+    Check "$label : code repository becomes ready" (Has "document.getElementById('repo').value === 'code' && /Index: fresh/.test(document.getElementById('index-status').innerText)" 40)
+    Check "$label : Code reachable" (Tab-To "e.id === 'nav-code'") (Focused)
+    R7-Focus "$label Code"
+    Key 'Enter'
+    Check "$label : search mode reachable" (Tab-To "e.id === 'query-mode'") (Focused)
+    R7-Focus "$label mode"
+    Key 'End'
+    Check "$label : Words selected by key" ((Page-Eval "document.getElementById('query-mode').value") -eq 'words')
+    Key 'Home'
+    Check "$label : Name selected by key" ((Page-Eval "document.getElementById('query-mode').value") -eq 'name')
+    Key 'k' 2
+    Check "$label : search has focus" ((Focused) -eq 'query') (Focused)
+    R7-Focus "$label query"
+    R7-Text 'load'
+    Key 'Enter'
+    Check "$label : search returns load" (Has "document.getElementById('result-0') && /for .load. \(name\)/.test(document.getElementById('search-state').innerText)" 40)
+    Check "$label : result reachable" (Tab-To "e.id === 'result-0'") (Focused)
+    R7-Focus "$label result"
+    Key 'Enter'
+    Check "$label : detail opens and takes focus" (Has "document.activeElement.id === 'detail-title' && document.getElementById('inspector')" 40) (Focused)
+    R7-Focus "$label detail"
+    Check "$label : impact reachable" (Tab-To "e.id === 'tab-impact'") (Focused)
+    R7-Focus "$label impact control"
+    Key 'Enter'
+    Check "$label : impact shown" (Has "document.getElementById('tab-impact')?.getAttribute('aria-pressed') === 'true' && document.getElementById('verdict') && /partial/.test(document.getElementById('impact').innerText)" 40)
+    Check "$label : source reachable" (Tab-To "e.id === 'tab-source'") (Focused)
+    R7-Focus "$label source control"
+    Key 'Enter'
+    Check "$label : source and evidence shown" (Has "document.getElementById('source') && document.getElementById('inspector')" 40)
+    Check "$label : copy anchor reachable" (Tab-To "e.id === 'copy-anchor'") (Focused)
+    R7-Focus "$label copy control"
+    $copied = Check-Copy "$label : anchor copied by keyboard" 'src/lib.rs:1:1'
+    Check "$label : clipboard was actually checked" ($copied -eq 'src/lib.rs:1:1')
+    Check "$label : exit detail to navigation" (Tab-To "e.id === 'nav-overview'") (Focused)
+    R7-Focus "$label exit"
+    Key 'Enter'
+    Check "$label : overview reached" (Has "document.getElementById('nav-overview')?.getAttribute('aria-current') === 'page'")
+    Key 'ArrowLeft' 1
+    Check "$label : Back restores Source" (Has "document.getElementById('nav-code')?.getAttribute('aria-current') === 'page' && document.getElementById('tab-source')?.getAttribute('aria-pressed') === 'true'")
+    R7-Focus "$label Back"
+    Key 'ArrowRight' 1
+    Check "$label : Forward restores Overview" (Has "document.getElementById('nav-overview')?.getAttribute('aria-current') === 'page'")
+    R7-Focus "$label Forward"
+    Check "$label : keyboard events are trusted" (Page-Eval "window.__r7keys.length > 0 && window.__r7keys.every(e => e.trusted) && window.__r7keys.some(e => e.key === 'Enter') && window.__r7keys.some(e => e.key === 'Tab')")
+}
+function Test-R7Long([string]$label) {
+    if (-not $env:RILTRA_R7_SCALE_HOME) { Note "$label : SKIPPED R7 long request: no scale fixture"; return }
+    R7-Repo 'scale' "$label scale"
+    $null = Tab-To "e.id === 'nav-overview'"
+    Key 'Enter'
+    Check "$label : long Overview is running" (Has "/Overview: Loading/.test(document.getElementById('map-state')?.innerText ?? '')" 20)
+    $start = [Diagnostics.Stopwatch]::StartNew()
+    Check "$label : navigation reachable while pending" (Tab-To "e.id === 'nav-code'") (Focused)
+    R7-Focus "$label pending navigation"
+    Key 'Enter'
+    Check "$label : panel changes while request is pending" ((Has "document.getElementById('nav-code')?.getAttribute('aria-current') === 'page'" 5) -and $start.Elapsed.TotalSeconds -lt 8) "$($start.ElapsedMilliseconds) ms"
+    Key 'k' 2
+    R7-Text 'aes'
+    Key 'Enter'
+    Check "$label : search waits while earlier request runs" (Has "/Search: (Queued|Loading)/.test(document.getElementById('search-state')?.innerText ?? '')" 5)
+    Page-Eval "window.__r7seen=[]; window.__r7watch?.disconnect(); window.__r7watch=new MutationObserver(() => { const r=document.getElementById('repo')?.value; if(r==='code') window.__r7seen.push([...document.querySelectorAll('#results .hit')].map(e=>e.innerText)); }); window.__r7watch.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true}); true" | Out-Null
+    R7-Repo 'code' "$label switch while pending"
+    Check "$label : new repo becomes ready" (Has "document.getElementById('repo').value === 'code' && /Index: fresh/.test(document.getElementById('index-status').innerText)" 40)
+    Start-Sleep -Seconds 12
+    Check "$label : no old search result after repo switch" (Page-Eval "window.__r7seen.every(rows => rows.length === 0) && !document.querySelector('#results .hit')")
+    R7-Repo 'scale' "$label timeout repo"
+    $null = Tab-To "e.id === 'nav-overview'"
+    Key 'Enter'
+    Check "$label : real timeout shown" (Has "document.getElementById('map-state')?.innerText === 'Overview: Timed out'" 45)
+    Check "$label : Retry reachable" (Tab-To "e.tagName === 'BUTTON' && e.textContent.trim() === 'Retry' && e.previousElementSibling?.id === 'map-state'") (Focused)
+    R7-Focus "$label Retry"
+    Key 'Enter'
+    Check "$label : Retry starts another request" (Has "/Overview: (Queued|Loading)/.test(document.getElementById('map-state')?.innerText ?? '')" 10)
+    R7-Repo 'code' "$label leave retry"
+    Check "$label : escaped after Retry" (Has "document.getElementById('repo').value === 'code' && /Index: fresh/.test(document.getElementById('index-status').innerText)" 40)
+}
+
 function Test-Ui($app) {
     $script:noOutline = @()
     Check 'ui : repository chosen' (Has "[...document.getElementById('repo').options].some(o => o.value === 'code')")
+    $r7Scale = [W.V]::GetDpiForWindow($app.MainWindowHandle) / 96
+    foreach ($r7 in @(@('r7-wide', 1400, 900), @('r7-medium', 1024, 720), @('r7-small', 800, 600))) {
+        $null = [W.V]::SetWindowPos($app.MainWindowHandle, [IntPtr]::Zero, 20, 20, [int]($r7[1] * $r7Scale), [int]($r7[2] * $r7Scale), 4)
+        Start-Sleep -Milliseconds 500
+        Check "$($r7[0]) : page zoom 100%" ([math]::Abs([double](Page-Eval 'devicePixelRatio') / $r7Scale - 1) -lt 0.05) (Size-Text)
+        Test-R7Flow $r7[0]
+        Test-R7Long $r7[0]
+    }
     Page-Eval "(() => { const s = document.getElementById('repo'); s.value = 'code'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null
     Check 'ui : index is fresh' (Has "/Index: fresh/.test(document.getElementById('index-status').innerText)")
     $scale = [W.V]::GetDpiForWindow($app.MainWindowHandle) / 96
@@ -339,5 +470,9 @@ function Test-Ui($app) {
     $null = Press-Zoom $app 0x30
     Check 'zoom : Ctrl+0 restores 100%' ([math]::Abs([double](Page-Eval 'devicePixelRatio') - $before) -lt 0.01) (Size-Text)
     Test-R4Report
+    if ($env:RILTRA_R7_METRICS_SCRIPT) {
+        & node $env:RILTRA_R7_METRICS_SCRIPT $app.Id $Work $uiHome $core $shimDir
+        Check 'R7 : installed measurements completed' ($LASTEXITCODE -eq 0) (Join-Path $Work 'r7-measurements.jsonl')
+    } else { Note 'SKIPPED R7 measurements: measurement script was not supplied' }
     Check 'ui : every Tab stop showed a focus outline' ($script:noOutline.Count -eq 0) (($script:noOutline | Sort-Object -Unique) -join ', ')
 }

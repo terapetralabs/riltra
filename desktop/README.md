@@ -25,7 +25,7 @@ Nothing here is released. See the open licence decision in `docs/licensing.md`.
 
 ## Build and test
 
-Needs Node, a stable Rust toolchain, `tauri-cli` 2, and the released Riltra v0.4.6
+Needs Node, a stable Rust toolchain, `tauri-cli` 2, and the released Riltra v0.4.7
 Windows binary.
 
 ```
@@ -82,13 +82,13 @@ cover a connection to a numeric address, and says nothing about UDP.
   `condition` and `command` of `next_actions` and of the index errors) and are shown as sent.
   The viewer writes none. A core older than that contract (before 0.4.4) sends none, so the
   strip then shows the index state and no command.
-- Knowledge only reads. Core 0.4.6 cannot list the code bindings of a note: they show only
+- Knowledge only reads. Core 0.4.7 cannot list the code bindings of a note: they show only
   for a note opened from a definition.
 - An answer over 8 MiB is refused (`payload_too_large`): a change with many thousands of
   definitions cannot be shown.
 - The package test cannot cut the network; it samples the TCP endpoints of the app's
   processes and does not see UDP or DNS.
-- Core 0.4.6 does not name the calling definition: callers and impact paths show the file
+- Core 0.4.7 does not name the calling definition: callers and impact paths show the file
   and the byte range of the call.
 - Process lifetime is designed for Windows only.
 - The silent uninstaller keeps the app data folder and a registry key under `HKCU\Software`.

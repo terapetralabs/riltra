@@ -12,11 +12,40 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function wait(fn, ms=40000) { const until=Date.now()+ms; while(Date.now()<until) { const v=await fn(); if(v) return v; await sleep(100); } throw new Error('measurement state timed out'); }
 let ws, seq=0; const pending=new Map();
 function call(method, params) { const id=++seq; return new Promise((resolve,reject)=>{ const t=setTimeout(()=>{pending.delete(id);reject(new Error('CDP timeout'));},10000); pending.set(id,{resolve:x=>{clearTimeout(t);resolve(x)},reject}); ws.send(JSON.stringify({id,method,params})); }); }
-async function evaluate(expression) { const r=await call('Runtime.evaluate',{expression,returnByValue:true}); if(r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails)); return r.result.value; }
+async function evaluate(expression) { const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true}); if(r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails)); return r.result.value; }
 async function key(name, mods=0) { const codeMap={Tab:9,Enter:13,Home:36,ArrowDown:40,k:75}; const letter=/^[a-z]$/.test(name); const vk=letter?name.toUpperCase().charCodeAt(0):codeMap[name]; const event={key:name,code:letter?'Key'+name.toUpperCase():name,windowsVirtualKeyCode:vk,modifiers:mods}; const down={...event,type:'keyDown'}; if(name==='Enter') down.text='\r'; else if(letter && !mods) down.text=name; await call('Input.dispatchKeyEvent',down); await call('Input.dispatchKeyEvent',{...event,type:'keyUp'}); await sleep(25); }
 async function tabTo(id) { for(let i=0;i<100;i++){if(await evaluate(`document.activeElement?.id === ${JSON.stringify(id)}`))return; await key('Tab');} throw new Error('focus not reachable: '+id); }
 async function navTo(id) { await key('k',2); for(let i=0;i<12;i++){if(await evaluate(`document.activeElement?.id === ${JSON.stringify(id)}`))return; await key('Tab',8);} throw new Error('navigation focus not reachable: '+id); }
-async function selectRepo(name) { await navTo('repo'); await key('Home'); for(let i=0;i<20 && await evaluate("document.getElementById('repo').value")!==name;i++) await key('ArrowDown'); if(await evaluate("document.getElementById('repo').value")!==name)throw new Error('repository not selected: '+name); await wait(()=>evaluate("/Index: (fresh|stale)/.test(document.getElementById('index-status')?.innerText ?? '')"),60000); }
+async function selectRepo(name) {
+ const started=performance.now(), startedAt=new Date().toISOString(), transitions=[];
+ const snapshot=async()=>evaluate(`(async () => { const view=await window.__TAURI_INTERNALS__.invoke("view"); return ({
+  repo: document.getElementById('repo')?.value ?? null,
+  status: document.getElementById('index-status')?.innerText ?? null,
+  strip: document.getElementById('strip')?.innerText ?? null,
+  alerts: [...document.querySelectorAll('[role=alert]')].map(e=>e.innerText),
+  backend_repo: view?.repo ?? null,
+  backend_panels: Object.fromEntries(['status','map','search','detail','callers','callees','impact','changes','checks','notes','note','outbound','inbound'].map(k=>[k,view?.[k]?.state ?? null])),
+  panels: Object.fromEntries([...document.querySelectorAll('[id$="-state"]')].map(e=>[e.id,e.innerText])),
+  cancel_buttons: [...document.querySelectorAll('button[id^="cancel-"]')].map(e=>e.id)
+ }); })()`);
+ let last='';
+ const record=async()=>{const state=await snapshot(), signature=JSON.stringify(state); if(signature!==last){transitions.push({elapsed_ms:performance.now()-started,at:new Date().toISOString(),...state});last=signature;} return state;};
+ try {
+  await record(); await navTo('repo'); await key('Home'); await record();
+  for(let i=0;i<20 && (await record()).repo!==name;i++){await key('ArrowDown');await record();}
+  if((await record()).repo!==name)throw new Error('repository not selected: '+name);
+  await wait(async()=>{
+   const state=await record();
+   if(state.repo!==name || state.backend_repo!==name) return false;
+   if(state.backend_panels.status==='timed-out' && /Index:\s*Timed out/.test(state.status ?? '')) throw new Error('repository status timed out: '+name);
+   return /Index: (fresh|stale)/.test(state.status ?? '');
+  },60000);
+ } catch(e) {
+  try {await record();} catch(snapshotError) {transitions.push({elapsed_ms:performance.now()-started,snapshot_error:String(snapshotError)});}
+  append({kind:'repo-selection-diagnostic',requested_repo:name,started_at:startedAt,elapsed_ms:performance.now()-started,transitions});
+  throw e;
+ }
+}
 async function arm(kind,term) { const target=kind==='search'?'query':'result-0'; await evaluate(`(() => {
   window.__r7metric?.observer?.disconnect();
   const m=window.__r7metric={start:null,first:null,frame:null,done:null,busy:false};

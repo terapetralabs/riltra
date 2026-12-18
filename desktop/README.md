@@ -1,10 +1,12 @@
-# Riltra desktop viewer (P0 foundation, Windows only)
+# Riltra Desktop (Windows x64)
 
 A read-only window over the bundled `riltra mcp`: data folder → repository → index status →
 Overview list, and Code: search a definition by name or words → choose among candidates when
 the backend says ambiguous → source and evidence → relationships and impact; and Knowledge:
 search notes by text or evidence path → read one, its evidence, relations and code binding.
-Nothing here is released. See the open licence decision in `docs/licensing.md`.
+Desktop previews are versioned separately from Riltra Core and bundle a pinned core release.
+See [desktop licensing and notices](../docs/licensing.md#desktop-viewer) for the package
+requirements.
 
 ## Layout
 

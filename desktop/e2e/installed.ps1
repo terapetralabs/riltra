@@ -17,7 +17,7 @@ param(
 $ErrorActionPreference = 'Stop'
 # The pinned core sends repair commands. Set to $false to drive a core older than that contract.
 $RepairContract = $true
-$product = 'Riltra Desktop P0'
+$product = 'Riltra Desktop'
 $install = Join-Path $env:LOCALAPPDATA $product
 $data = Join-Path $env:LOCALAPPDATA 'dev.riltra.desktop.p0'
 $vendorKey = 'HKCU:\Software\riltra'

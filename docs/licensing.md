@@ -868,7 +868,7 @@ The remaining optional SPDX expressions are reviewed as exact alternatives in th
 |---|---|---|---|---|
 | regex | 1.13.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex (crates.io) | Shipped in the core build; pattern matching for `grep`. Linear-time engine, no backtracking; the compiled pattern size is limited. Already in the lock file as a transitive dependency; now a direct one. |
 
-## Desktop viewer (`desktop/`, not part of any release)
+## Desktop viewer
 
 Direct dependencies, versions as locked on 2026-12-10. Licences are the ones declared in
 package metadata.

@@ -17,6 +17,19 @@ pub fn tmpdir(tag: &str) -> PathBuf {
     p
 }
 
+/// A folder link without extra privilege: a symlink, or a junction on Windows.
+pub fn link_dir(target: &std::path::Path, link: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    return std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .is_ok_and(|o| o.status.success());
+}
+
 pub fn git_available() -> bool {
     std::process::Command::new("git")
         .arg("--version")

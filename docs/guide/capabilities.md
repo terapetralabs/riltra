@@ -973,13 +973,78 @@ reports the fallback reason. Official packages do not include this feature.
 See the [local inference guide](../semantic-inference.md) for setup and its
 limits.
 
+## Markdown vault (unreleased; not in 0.4.7)
+
+Plain `.md` notes in a folder you choose, outside every registered repository.
+The zone is the top folder, named exactly `Scratch`, `Workspace` or `Wiki`.
+There is no default location. A note may start with a flat `key: value` block
+between `---` lines (`title`, `projects`, `origin`, `created`, `updated`,
+`anchors` as `repo:path:line`); unknown keys are kept. Links are `[[title]]`
+(also `[[title|shown]]` and `[[title#part]]`) and ordinary Markdown links.
+
+```text
+riltra vault init --path <dir>
+riltra vault status | list [--zone <zone>] [--project <name>] [--limit <n>] [--offset <n>]
+riltra vault read|links|backlinks <note>  |  vault search <text> [--limit <n>] [--offset <n>]
+riltra vault create --zone <zone> --name <name> --file <path>
+riltra vault update <note> --expected-hash <sha256> --file <path>
+riltra vault move <note> --to <zone>  |  vault delete <note>
+riltra vault backup --out <dir> | verify --from <dir> | restore --from <dir> --path <dir>
+```
+
+`<note>` is a path such as `Scratch/idea.md`. Output is one line of JSON. A
+refusal is `{"error":{"code":...,"message":...,"items":[...]}}`, with exit 2
+for the request and 3 for the vault or its storage.
+
+- `init`, `move`, `delete`, `backup`, `restore` and writes to Workspace or Wiki
+  need a terminal on stdin and the path typed back. A write through a pipe is
+  recorded with origin `unknown`, never `human`.
+- Promotion: Scratch to Workspace needs a title and a project; Workspace to
+  Wiki needs a title, at least one link in or out that names one note, no
+  broken or ambiguous link, and a complete scan. Both promotions judge links
+  as they would read at the destination and refuse a move that would break a
+  relative link in the note or a path link pointing to it. Both need a complete
+  scan (`scan_incomplete`): a note over 256 KiB or not in UTF-8 anywhere in the
+  vault hides links, so it blocks promotions and makes `complete` false in link
+  answers. Moving down has no rules.
+- `delete` moves the note to `.trash/`. Nothing is removed for good and
+  nothing expires.
+- Who wrote what is kept in `RILTRA_HOME/vault/<id>.db`, bound to the SHA-256
+  of the content. It cannot be rebuilt from the files: back it up with
+  `vault backup`. Content with no matching record is "changed outside Riltra,
+  writer unknown".
+- `list` and `search` (CLI and MCP) return 50 notes by default and at most
+  1000 (`invalid_limit` otherwise), with `total`, `limit`, `offset` and
+  `truncated`. `list` and `status` show the files outside the zones up to
+  that limit, with `outside_zones_total`.
+- Limits: 256 KiB per note (reads cut and say so, writes refuse), titles of 200
+  characters, 64 projects per note, 10,000 notes per vault with omissions
+  counted. Every command scans the files; no index is stored.
+- Symlinks and junctions are never followed. A linked folder or note counts as
+  omitted, and `backup` refuses until it is gone. `update` refuses a note that a
+  read could not show in full (`too_large`, or `not_utf8`).
+- MCP: `riltra mcp --all-tools` lists five read tools (`riltra_note_list`,
+  `riltra_note_read`, `riltra_note_search`, `riltra_note_links`,
+  `riltra_vault_status`). `riltra mcp --vault-write` lists those five too and
+  adds `riltra_note_create` and `riltra_note_update`, which write only in Scratch and update only what
+  the agent wrote and nobody changed since.
+
+Two limits to know before relying on this:
+
+1. **The core does not authenticate callers.** It records which path a write
+   came through (`mcp-agent`, `cli-tty`, `cli-pipe`), not who used it. A
+   program that opens a pseudo-terminal passes the terminal check.
+2. **The files can be written directly.** The "agent writes only in Scratch"
+   rule binds the CLI and MCP paths, not the file system. A direct edit shows
+   as changed outside Riltra; it is never reported as written by a human.
+
 ## MCP and trust boundary
 
-`riltra mcp` serves twenty-two local stdio tools; by default it lists nine core tools, and `riltra mcp --all-tools` lists all of them. Twenty-one read repository,
-index, code, text-in-files, knowledge, project overview, area map, selected-anchor packet, change-check, and documents-linked-to-code data. The remaining tool,
+`riltra mcp` serves twenty-seven local stdio tools (two more with `--vault-write`, see the vault section); by default it lists nine core tools, and `riltra mcp --all-tools` lists all of them. Twenty-six read repository,
+index, code, text-in-files, knowledge, project overview, area map, selected-anchor packet, change-check, documents-linked-to-code and vault note data. The remaining tool,
 `riltra_code_semantic`, starts the language server configured by the
 operator. That process may write a cache, run project tools, or reach the
-network. The MCP handlers themselves do not create, migrate, or replace a
+network. The read handlers do not create, migrate, or replace a
 database: a missing index returns `no-index`, and an unsupported schema is
 refused with `schema_outdated`.
 

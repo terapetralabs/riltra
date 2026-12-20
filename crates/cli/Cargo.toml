@@ -27,12 +27,12 @@ fastembed = { version = "=7.6.0", default-features = false, features = ["ort-loa
 futures-util = { version = "=0.3.34", default-features = false, optional = true }
 lancedb = { version = "=0.41.0", default-features = false, optional = true }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["api-24", "load-dynamic"], optional = true }
-sha2 = { version = "0.10", optional = true }
+sha2 = "0.10"
 tokenizers = { version = "=0.23.2", default-features = false, optional = true }
 
 [features]
 default = []
-semantic-knowledge = ["dep:fastembed", "dep:futures-util", "dep:lancedb", "dep:ort", "dep:sha2", "dep:tokenizers"]
+semantic-knowledge = ["dep:fastembed", "dep:futures-util", "dep:lancedb", "dep:ort", "dep:tokenizers"]
 
 [[bin]]
 name = "riltra"

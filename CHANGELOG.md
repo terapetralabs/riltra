@@ -4,6 +4,21 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- A Markdown vault with `Scratch`, `Workspace` and `Wiki` zones:
+  `riltra vault` (init, read, search, links, create, update, move, delete,
+  backup, verify, restore) and an append-only record of who wrote what. `list`
+  and `search` are paged (`--limit`, `--offset`).
+- MCP: five read tools for notes under `--all-tools` (twenty-seven tools in
+  total), and `riltra mcp --vault-write`, which lists those read tools too and adds creating
+  and updating the agent's
+  own Scratch notes. The default nine core tools are unchanged.
+
+### Changed
+
+- `sha2` is now part of every build.
+
 ## [0.4.7] - 2026-12-16
 
 The date is the publication target.

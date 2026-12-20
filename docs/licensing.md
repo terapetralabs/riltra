@@ -849,7 +849,6 @@ Cargo metadata with `--all-features` resolves the complete locked graph. The row
 | futures-util | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs | Optional bounded streaming of LanceDB validation batches; not linked in official feature-off archives. |
 | lancedb | 0.41.0 | Apache-2.0 | https://github.com/lancedb/lancedb | Optional local vector-store source build; not linked in official feature-off archives. |
 | ort | 2.0.0-rc.15 | MIT OR Apache-2.0 | https://github.com/pykeio/ort | Optional runtime loader; dynamic library must be explicitly provisioned locally and hash-verified. |
-| sha2 | 0.10.9 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes | Optional SHA-256 asset verification. |
 | tokenizers | 0.23.2 | Apache-2.0 | https://github.com/huggingface/tokenizers | Optional local token counting and model tokenizer. |
 
 The optional LanceDB graph includes `reqwest` through `lance-namespace-reqwest-client` even with LanceDB default features disabled. The feature audit records this network-capable transitive dependency separately; the task 3 inference loader only accepts local paths and never calls that client. Core feature selection rejects HTTP clients and dynamic loading.
@@ -861,6 +860,16 @@ The generated SBOM combines the Cargo crate license expression with BSD-2-Clause
 `option-ext` 0.2.0 is MPL-2.0 and is reached through the optional Lance index/dirs graph. The official archive remains feature-off and excludes this package. The release notice generator includes the crate license text. Mozilla describes MPL-2.0 as file-level copyleft and says unchanged executable distributors must tell recipients where source for the MPL-covered code is available; optional executable distribution must meet that source notice requirement before it is offered: https://www.mozilla.org/en-US/MPL/2.0/FAQ/.
 
 The remaining optional SPDX expressions are reviewed as exact alternatives in the feature audit. In particular, `LGPL-2.1-or-later` appears only as an alternative alongside MIT and Apache-2.0; `BSL-1.0` is Boost Software License 1.0, and is distinct from the Business Source License.
+
+## Vault addition: SHA-256 in the core build
+
+`sha2` was optional (asset verification in `semantic-knowledge`). The Markdown
+vault uses it to bind the authorship record to note content, so it is now part
+of every build. No new package enters `Cargo.lock`.
+
+| Package | Version | License | Origin | Use and distribution |
+|---|---|---|---|---|
+| sha2 | 0.10.9 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes | SHA-256 of vault notes; optional `semantic-knowledge` asset verification. |
 
 ## 0.3.0 addition: text search (`riltra grep`, `riltra_code_grep`)
 

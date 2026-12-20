@@ -277,30 +277,72 @@ fn cut_bytes(s: &str, max: usize) -> String {
     s[..end].to_string()
 }
 
+/// Targets of `[[...]]` links, outside fences and code spans, in document order.
+pub(crate) fn wikilinks(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut fence: Option<(u8, usize)> = None;
+    for line in text.lines() {
+        if let Some((ch, len)) = fence {
+            if closes_fence(line, ch, len) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opening) = opens_fence(line) {
+            fence = Some(opening);
+            continue;
+        }
+        let mut i = 0;
+        while i < line.len() {
+            match line.as_bytes()[i] {
+                b'`' => i = skip_code_span(line, i),
+                b'\\' => i += 2,
+                b'[' if line.as_bytes().get(i + 1) == Some(&b'[') => {
+                    let inner = &line[i + 2..];
+                    match inner.find(['[', ']']) {
+                        Some(end) if inner[end..].starts_with("]]") => {
+                            let target = inner[..end].trim();
+                            if !target.is_empty() {
+                                out.push(cut_bytes(target, 512));
+                            }
+                            i += end + 4;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                _ => i += 1,
+            }
+        }
+    }
+    out
+}
+
+/// The byte after the code span opening at `i`, or after the opening run when unclosed.
+fn skip_code_span(line: &str, i: usize) -> usize {
+    let bytes = line.as_bytes();
+    let run = run_len(&line[i..], b'`');
+    let mut j = i + run;
+    while j < bytes.len() {
+        if bytes[j] == b'`' {
+            let r = run_len(&line[j..], b'`');
+            if r == run {
+                return j + r;
+            }
+            j += r;
+        } else {
+            j += 1;
+        }
+    }
+    i + run
+}
+
 /// Finds inline links on one non-fence line, skipping code spans and images.
 fn scan_links(doc_path: &str, line: &str, line_no: usize, out: &mut Vec<Link>) {
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'`' => {
-                let run = run_len(&line[i..], b'`');
-                let mut j = i + run;
-                let mut close = None;
-                while j < bytes.len() {
-                    if bytes[j] == b'`' {
-                        let r = run_len(&line[j..], b'`');
-                        if r == run {
-                            close = Some(j + r);
-                            break;
-                        }
-                        j += r;
-                    } else {
-                        j += 1;
-                    }
-                }
-                i = close.unwrap_or(i + run);
-            }
+            b'`' => i = skip_code_span(line, i),
             b'[' if i == 0 || bytes[i - 1] != b'!' => {
                 match parse_link_at(doc_path, line, i, line_no) {
                     Some((link, end)) => {

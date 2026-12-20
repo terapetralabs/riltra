@@ -103,7 +103,9 @@ Run `riltra --help` for the full command list. Git is needed for repository
 fingerprints; without it, Riltra reports that status as unavailable instead of
 guessing.
 
-## MCP server (twenty-one read-only tools, one provider-backed tool)
+<a id="mcp-server-twenty-one-read-only-tools-one-provider-backed-tool"></a>
+
+## MCP server (twenty-six read-only tools, one provider-backed tool)
 
 <a id="mcp-server-twelve-read-only-tools-one-provider-backed-tool"></a>
 <a id="mcp-server-sixteen-read-only-tools-one-provider-backed-tool"></a>
@@ -111,16 +113,17 @@ guessing.
 <a id="mcp-server-nineteen-read-only-tools-one-provider-backed-tool"></a>
 <a id="mcp-server-twenty-read-only-tools-one-provider-backed-tool"></a>
 
-Run `riltra mcp` to start a local stdio MCP server with twenty-two tools: twenty-one
-read-only tools for repository, code, text search in files, knowledge, project overview, the area map, selected-anchor packets, change checks, and documents linked to code, plus
+Run `riltra mcp` to start a local stdio MCP server with twenty-seven tools: twenty-six
+read-only tools for repository, code, text search in files, knowledge, project overview, the area map, selected-anchor packets, change checks, documents linked to code, and vault notes (unreleased), plus
 `riltra_code_semantic`, which starts the language server configured by the
 operator. That server may write its own cache, run project tools, or access the
-network. Riltra's MCP handlers do not create, migrate, or replace a database.
+network. Riltra's read handlers do not create, migrate, or replace a database; the two
+vault write tools exist only with `--vault-write`.
 A missing index returns `no-index`; an unsupported schema is refused with
 `schema_outdated`. Prepare repositories with the CLI before querying them.
 
 By default `riltra mcp` lists nine core tools; `riltra mcp --all-tools` lists
-all twenty-two. A client that lets the model call only listed tools needs
+all twenty-seven. A client that lets the model call only listed tools needs
 `--all-tools` in its MCP configuration to reach the rest; calling by name helps
 only a client that calls by name directly.
 
@@ -217,6 +220,15 @@ Merge this into the `mcp.servers` object in the user configuration file
 Restart the client and check that its Riltra tools are listed. If it cannot
 find `riltra`, add Cargo's binary directory or the archive install directory
 to `PATH`, or configure the full path to the executable.
+
+## Markdown vault (unreleased)
+
+`riltra vault init --path <dir>` turns a folder of your own into a vault with
+`Scratch`, `Workspace` and `Wiki` zones. You promote notes. The MCP write tools
+exist only with `riltra mcp --vault-write` and write only in Scratch. That binds
+the MCP path, not every program: the core does not authenticate callers, a shell
+can write through the CLI, and files can be written directly. Commands and limits:
+[capabilities](docs/guide/capabilities.md#markdown-vault-unreleased-not-in-047).
 
 ## Language support
 

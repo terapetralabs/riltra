@@ -10,6 +10,8 @@ pub struct ChangesArgs {
     pub limit: usize,
 }
 
+use crate::vault::{Page, Zone};
+
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Help,
@@ -102,12 +104,68 @@ pub enum Command {
     },
     /// Serve the MCP stdio interface. `all_tools` lists every tool, not only the core set.
     Mcp {
+        /// `--vault-write` offers the two note write tools.
+        vault_write: bool,
         all_tools: bool,
         /// `--compact`: successful `code_grep` answers are text only.
         compact: bool,
     },
     /// Print the agent instruction block (Markdown text, not JSON). No arguments.
     AgentBlock,
+    Vault(VaultOp),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum VaultOp {
+    Init {
+        path: String,
+    },
+    Status,
+    List {
+        zone: Option<Zone>,
+        project: Option<String>,
+        page: Page,
+    },
+    Read {
+        path: String,
+    },
+    Search {
+        query: String,
+        page: Page,
+    },
+    Links {
+        path: String,
+    },
+    Backlinks {
+        path: String,
+    },
+    Create {
+        zone: Zone,
+        name: String,
+        file: String,
+    },
+    Update {
+        path: String,
+        expected_hash: String,
+        file: String,
+    },
+    Move {
+        path: String,
+        to: Zone,
+    },
+    Delete {
+        path: String,
+    },
+    Backup {
+        out: String,
+    },
+    Verify {
+        from: String,
+    },
+    Restore {
+        from: String,
+        path: String,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -345,19 +403,25 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "-h" | "--help" | "help" if args.len() == 1 => Ok(Command::Help),
         "-V" | "--version" | "version" if args.len() == 1 => Ok(Command::Version),
         "status" if args.len() == 1 => Ok(Command::Status),
+        "vault" => parse_vault(&args[1..]).map(Command::Vault),
         "mcp" => {
-            let (mut all_tools, mut compact) = (false, false);
+            let (mut all_tools, mut compact, mut vault_write) = (false, false, false);
             for arg in &args[1..] {
                 let flag = match arg.as_str() {
                     "--all-tools" => &mut all_tools,
                     "--compact" => &mut compact,
+                    "--vault-write" => &mut vault_write,
                     _ => return Err(crate::usage()),
                 };
                 if std::mem::replace(flag, true) {
                     return Err(crate::usage());
                 }
             }
-            Ok(Command::Mcp { all_tools, compact })
+            Ok(Command::Mcp {
+                all_tools,
+                compact,
+                vault_write,
+            })
         }
         "overview" => {
             let mut repo = None;
@@ -1455,6 +1519,110 @@ fn watch_value(value: &str, min: u64, max: u64) -> Result<u64, String> {
 
 /// Consume `--flag value` or `--flag=value` at `args[*i]`; `None` when the
 /// token is not that flag (index untouched) or the value is missing.
+/// `riltra vault <sub> [path] [--flag value]...`: each flag once, nothing unknown.
+fn parse_vault(args: &[String]) -> Result<VaultOp, String> {
+    let sub = args.first().ok_or_else(crate::usage)?.as_str();
+    let positional = matches!(
+        sub,
+        "read" | "search" | "links" | "backlinks" | "update" | "move" | "delete"
+    );
+    let flags: &[&str] = match sub {
+        "init" => &["--path"],
+        "status" | "read" | "links" | "backlinks" | "delete" => &[],
+        "search" => &["--limit", "--offset"],
+        "list" => &["--zone", "--project", "--limit", "--offset"],
+        "create" => &["--zone", "--name", "--file"],
+        "update" => &["--expected-hash", "--file"],
+        "move" => &["--to"],
+        "backup" => &["--out"],
+        "verify" => &["--from"],
+        "restore" => &["--from", "--path"],
+        _ => return Err(crate::usage()),
+    };
+    let mut i = 1;
+    let mut target = String::new();
+    if positional {
+        target = args.get(i).ok_or_else(crate::usage)?.clone();
+        i += 1;
+    }
+    let mut values: Vec<Option<String>> = vec![None; flags.len()];
+    while i < args.len() {
+        let found = flags
+            .iter()
+            .enumerate()
+            .find_map(|(n, flag)| take_value(args, &mut i, flag).map(|v| (n, v)));
+        match found {
+            Some((n, value)) if values[n].is_none() => values[n] = Some(value),
+            _ => return Err(crate::usage()),
+        }
+    }
+    let value = |flag: &str| {
+        flags
+            .iter()
+            .position(|f| *f == flag)
+            .and_then(|n| values[n].clone())
+    };
+    let need = |flag: &str| value(flag).ok_or_else(crate::usage);
+    let zone = |text: String| {
+        Zone::ALL
+            .into_iter()
+            .find(|z| z.as_str() == text)
+            .ok_or_else(crate::usage)
+    };
+    let number = |flag: &str| {
+        value(flag)
+            .map(|v| v.parse::<usize>().map_err(|_| crate::usage()))
+            .transpose()
+    };
+    let page = Page {
+        limit: number("--limit")?,
+        offset: number("--offset")?,
+    };
+    Ok(match sub {
+        "init" => VaultOp::Init {
+            path: need("--path")?,
+        },
+        "status" => VaultOp::Status,
+        "list" => VaultOp::List {
+            zone: value("--zone").map(zone).transpose()?,
+            project: value("--project"),
+            page,
+        },
+        "read" => VaultOp::Read { path: target },
+        "search" => VaultOp::Search {
+            query: target,
+            page,
+        },
+        "links" => VaultOp::Links { path: target },
+        "backlinks" => VaultOp::Backlinks { path: target },
+        "create" => VaultOp::Create {
+            zone: zone(need("--zone")?)?,
+            name: need("--name")?,
+            file: need("--file")?,
+        },
+        "update" => VaultOp::Update {
+            path: target,
+            expected_hash: need("--expected-hash")?,
+            file: need("--file")?,
+        },
+        "move" => VaultOp::Move {
+            path: target,
+            to: zone(need("--to")?)?,
+        },
+        "delete" => VaultOp::Delete { path: target },
+        "backup" => VaultOp::Backup {
+            out: need("--out")?,
+        },
+        "verify" => VaultOp::Verify {
+            from: need("--from")?,
+        },
+        _ => VaultOp::Restore {
+            from: need("--from")?,
+            path: need("--path")?,
+        },
+    })
+}
+
 fn take_value(args: &[String], i: &mut usize, flag: &str) -> Option<String> {
     let token = args.get(*i)?;
     if let Some(rest) = token.strip_prefix(flag) {
@@ -1474,10 +1642,106 @@ fn take_value(args: &[String], i: &mut usize, flag: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, Command, KnowledgeOp, SemanticOp};
+    use super::{parse, Command, KnowledgeOp, SemanticOp, VaultOp};
+    use crate::vault::{Page, Zone};
 
     fn p(args: &[&str]) -> Result<Command, String> {
         parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn vault_commands_parse() {
+        let text = String::from;
+        let cases: &[(&[&str], VaultOp)] = &[
+            (&["init", "--path", "d"], VaultOp::Init { path: text("d") }),
+            (&["status"], VaultOp::Status),
+            (
+                &["list", "--zone", "Wiki", "--project=p"],
+                VaultOp::List {
+                    zone: Some(Zone::Wiki),
+                    project: Some(text("p")),
+                    page: Page::default(),
+                },
+            ),
+            (
+                &["read", "Wiki/a.md"],
+                VaultOp::Read {
+                    path: text("Wiki/a.md"),
+                },
+            ),
+            (
+                &["search", "two words"],
+                VaultOp::Search {
+                    query: text("two words"),
+                    page: Page::default(),
+                },
+            ),
+            (&["links", "a"], VaultOp::Links { path: text("a") }),
+            (&["backlinks", "a"], VaultOp::Backlinks { path: text("a") }),
+            (
+                &["create", "--zone", "Scratch", "--name", "n", "--file", "f"],
+                VaultOp::Create {
+                    zone: Zone::Scratch,
+                    name: text("n"),
+                    file: text("f"),
+                },
+            ),
+            (
+                &["update", "a", "--expected-hash", "h", "--file", "f"],
+                VaultOp::Update {
+                    path: text("a"),
+                    expected_hash: text("h"),
+                    file: text("f"),
+                },
+            ),
+            (
+                &["move", "a", "--to", "Workspace"],
+                VaultOp::Move {
+                    path: text("a"),
+                    to: Zone::Workspace,
+                },
+            ),
+            (&["delete", "a"], VaultOp::Delete { path: text("a") }),
+            (
+                &["backup", "--out", "d"],
+                VaultOp::Backup { out: text("d") },
+            ),
+            (
+                &["verify", "--from", "d"],
+                VaultOp::Verify { from: text("d") },
+            ),
+            (
+                &["restore", "--from", "d", "--path", "e"],
+                VaultOp::Restore {
+                    from: text("d"),
+                    path: text("e"),
+                },
+            ),
+        ];
+        for (args, expected) in cases {
+            let args: Vec<&str> = std::iter::once("vault")
+                .chain(args.iter().copied())
+                .collect();
+            let Ok(Command::Vault(op)) = p(&args) else {
+                panic!("{args:?} did not parse");
+            };
+            assert_eq!(&op, expected, "{args:?}");
+            let mut extra = args.clone();
+            extra.push("--bogus");
+            assert!(p(&extra).is_err(), "{extra:?}");
+        }
+        for bad in [
+            &["vault"][..],
+            &["vault", "nope"],
+            &["vault", "read"],
+            &["vault", "init"],
+            &["vault", "list", "--zone", "wiki"],
+            &["vault", "move", "a", "--to", "Trash"],
+            &["vault", "create", "--zone", "Scratch", "--name", "n"],
+            &["vault", "backup", "--out", "a", "--out", "b"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -1502,6 +1766,7 @@ mod tests {
         assert_eq!(
             p(&["mcp"]),
             Ok(Command::Mcp {
+                vault_write: false,
                 all_tools: false,
                 compact: false
             })
@@ -1509,6 +1774,7 @@ mod tests {
         assert_eq!(
             p(&["mcp", "--compact"]),
             Ok(Command::Mcp {
+                vault_write: false,
                 all_tools: false,
                 compact: true
             })

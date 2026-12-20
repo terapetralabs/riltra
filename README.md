@@ -224,9 +224,10 @@ to `PATH`, or configure the full path to the executable.
 ## Markdown vault (unreleased)
 
 `riltra vault init --path <dir>` turns a folder of your own into a vault with
-`Scratch`, `Workspace` and `Wiki` zones. You promote notes; an agent can only
-write in Scratch, and only through `riltra mcp --vault-write`. The core does not
-authenticate callers, and files can be written directly. Commands and limits:
+`Scratch`, `Workspace` and `Wiki` zones. You promote notes. The MCP write tools
+exist only with `riltra mcp --vault-write` and write only in Scratch. That binds
+the MCP path, not every program: the core does not authenticate callers, a shell
+can write through the CLI, and files can be written directly. Commands and limits:
 [capabilities](docs/guide/capabilities.md#markdown-vault-unreleased-not-in-047).
 
 ## Language support

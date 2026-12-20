@@ -550,6 +550,7 @@ struct RiltraMcp {
 }
 
 impl RiltraMcp {
+    #[cfg_attr(feature = "semantic-knowledge", allow(clippy::result_large_err))]
     fn write_allowed(&self) -> Result<(), CallToolResult> {
         if self.vault_write {
             return Ok(());

@@ -59,11 +59,13 @@ fn manifest_json(m: &Manifest) -> String {
     )
 }
 
-/// A manifest path is relative, `.md`, and cannot leave its folder.
+/// A manifest path is relative, `.md`, and cannot leave its folder. `:` and
+/// `\` are ordinary characters in a file name except on Windows.
 fn safe_path(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".md")
         && path.split('/').all(|part| {
-            !part.is_empty() && part != "." && part != ".." && !part.contains(['\\', ':'])
+            let drive_or_separator = cfg!(windows) && part.contains(['\\', ':']);
+            !part.is_empty() && part != "." && part != ".." && !drive_or_separator
         })
 }
 
@@ -110,7 +112,20 @@ fn markdown(root: &Path) -> Result<Vec<String>, Refusal> {
                 .file_name()
                 .into_string()
                 .map_err(|_| storage("a file name is not UTF-8"))?;
-            if kind.is_symlink() || (name.starts_with('.') && name != ".trash") {
+            if name.starts_with('.') && name != ".trash" {
+                continue;
+            }
+            if kind.is_symlink() {
+                // A backup that silently left notes out would be worse than none.
+                let hidden_notes = name == ".trash"
+                    || name.to_ascii_lowercase().ends_with(".md")
+                    || item.path().is_dir();
+                if hidden_notes {
+                    return Err(Refusal::new(
+                        "symlink_refused",
+                        format!("'{folder}/{name}' is a link; a backup cannot include it"),
+                    ));
+                }
                 continue;
             }
             let path = if folder.is_empty() {
@@ -506,6 +521,32 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&note, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn linked_folders_stop_the_backup() {
+        let (base, v) = vault("vault-backup-linked");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert!(crate::testutil::link_dir(
+            &outside,
+            &v.root.join("Wiki/linked")
+        ));
+        assert_eq!(code(backup(&v, &base.join("out"))), "symlink_refused");
+        assert!(!base.join("out").exists());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// A name the backup accepts must be one that verify accepts too.
+    #[cfg(unix)]
+    #[test]
+    fn a_colon_in_a_name_survives_the_round_trip() {
+        let (base, v) = vault("vault-backup-colon");
+        std::fs::write(v.root.join("Wiki/9:30.md"), "x").unwrap();
+        let out = base.join("out");
+        let report = backup(&v, &out).unwrap();
+        assert_eq!(verify(&out).unwrap(), report);
         std::fs::remove_dir_all(base).unwrap();
     }
 }

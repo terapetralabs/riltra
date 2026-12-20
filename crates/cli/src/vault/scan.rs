@@ -68,7 +68,14 @@ fn walk(root: &Path, folder: &str, found: &mut Found) -> Result<(), Refusal> {
             found.skipped += 1;
             continue;
         };
-        if name.starts_with('.') || kind.is_symlink() {
+        if name.starts_with('.') {
+            continue;
+        }
+        if kind.is_symlink() {
+            // Never followed; a folder or note behind it is left out, so say so.
+            if name.to_ascii_lowercase().ends_with(".md") || item.path().is_dir() {
+                found.skipped += 1;
+            }
             continue;
         }
         let path = if folder.is_empty() {
@@ -160,7 +167,11 @@ fn resolution(s: &Scan, indexes: Option<&Vec<usize>>) -> Resolution {
 
 /// Title or file name, case-insensitive. Never picks between two matches.
 pub fn resolve_link(s: &Scan, target: &str) -> Resolution {
-    resolution(s, s.names.get(&target.to_lowercase()))
+    let named = |name: &str| s.names.get(&name.trim().to_lowercase());
+    // The text as written first: a title may itself hold `#` or `|`. Otherwise
+    // drop an Obsidian alias (`|shown`) and heading (`#part`).
+    let found = named(target).or_else(|| named(target.split(['|', '#']).next().unwrap_or("")));
+    resolution(s, found)
 }
 
 fn percent_decode(text: &str) -> String {
@@ -415,6 +426,51 @@ mod tests {
             .map(|e| e.path.as_str())
             .collect();
         assert_eq!(hits, ["Wiki/needle.md", "Scratch/a.md"]);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn linked_folders_are_counted_as_omitted() {
+        let (base, v) = vault("vault-scan-linked", &[("Wiki/a.md", b"a")]);
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert!(crate::testutil::link_dir(
+            &outside,
+            &v.root.join("Wiki/linked")
+        ));
+        let s = scan(&v, MAX_NOTES).unwrap();
+        assert_eq!(paths(&s), ["Wiki/a.md"]);
+        assert!(!s.complete);
+        assert_eq!(s.omitted, 1);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn alias_and_heading_links_resolve_to_the_note() {
+        let (base, v) = vault(
+            "vault-alias",
+            &[
+                (
+                    "Wiki/a.md",
+                    b"[[Note|shown]] [[note#Part]] [[C# tips]] [[#only]]\n",
+                ),
+                ("Wiki/Note.md", b"x\n"),
+                ("Wiki/C# tips.md", b"x\n"),
+            ],
+        );
+        let s = scan(&v, MAX_NOTES).unwrap();
+        let entry = s.entries.iter().find(|e| e.path == "Wiki/a.md").unwrap();
+        let found: Vec<Resolution> = outgoing(&s, entry).into_iter().map(|l| l.1).collect();
+        let one = |path: &str| Resolution::One(path.to_string());
+        assert_eq!(
+            found,
+            [
+                one("Wiki/Note.md"),
+                one("Wiki/Note.md"),
+                one("Wiki/C# tips.md"),
+                Resolution::Broken,
+            ]
+        );
         std::fs::remove_dir_all(base).unwrap();
     }
 }

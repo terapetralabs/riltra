@@ -208,25 +208,24 @@ pub fn open(home: &Path) -> Result<Vault, Refusal> {
     };
     let root = paths::canonical_root(&current.path)
         .map_err(|e| io_refusal(&e, "vault_missing", "vault folder"))?;
-    if marker(&root)?.as_deref() != Some(current.id.as_str()) {
-        return Err(Refusal::new(
-            "marker_mismatch",
-            "the folder's marker is missing or names another vault",
-        ));
-    }
-    Ok(Vault {
+    let vault = Vault {
         home: home.to_path_buf(),
         root,
         id: current.id,
-    })
+    };
+    vault.check_marker()?;
+    Ok(vault)
 }
 
 impl Vault {
     /// `rel` is `Zone/.../name.md` with `/` separators.
     pub fn resolve(&self, rel: &str) -> Result<PathBuf, Refusal> {
         let parts: Vec<&str> = rel.split('/').collect();
-        let plain =
-            |part: &str| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', ':']);
+        // `\` and `:` are a separator and a drive or stream only on Windows.
+        let plain = |part: &str| {
+            let special = cfg!(windows) && part.contains(['\\', ':']);
+            !part.is_empty() && !part.starts_with('.') && !special
+        };
         let well_formed = parts.len() >= 2
             && Zone::ALL.iter().any(|z| z.as_str() == parts[0])
             && parts.iter().all(|p| plain(p))
@@ -256,6 +255,20 @@ impl Vault {
         Ok(path)
     }
 
+    /// The folder is still there and still this vault.
+    pub fn check_marker(&self) -> Result<(), Refusal> {
+        if !self.root.is_dir() {
+            return Err(Refusal::new("vault_missing", "the vault folder is gone"));
+        }
+        if marker(&self.root)?.as_deref() != Some(self.id.as_str()) {
+            return Err(Refusal::new(
+                "marker_mismatch",
+                "the folder's marker is missing or names another vault",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn lock(&self) -> Result<Guard, Refusal> {
         let folder = self.home.join("vault");
         std::fs::create_dir_all(&folder).map_err(storage)?;
@@ -277,7 +290,7 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::tmpdir;
+    use crate::testutil::{link_dir, tmpdir};
 
     /// A scratch area with a Riltra home and a vault folder.
     fn setup(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
@@ -437,18 +450,6 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
-    fn link_dir(target: &Path, link: &Path) -> bool {
-        #[cfg(unix)]
-        return std::os::unix::fs::symlink(target, link).is_ok();
-        #[cfg(windows)]
-        return std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .output()
-            .is_ok_and(|o| o.status.success());
-    }
-
     #[test]
     fn resolve_refuses() {
         let (base, home, folder) = setup("vault-resolve");
@@ -519,6 +520,23 @@ mod tests {
         assert_eq!(code(vault.lock()), "vault_busy");
         drop(held);
         drop(vault.lock().unwrap());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// `:` is an ordinary character in a file name outside Windows.
+    #[test]
+    fn colon_names_resolve_where_the_system_has_them() {
+        let (base, home, folder) = setup("vault-colon");
+        let vault = init(&home, &folder).unwrap();
+        let got = code(vault.resolve("Wiki/9:30.md"));
+        assert_eq!(
+            got,
+            if cfg!(windows) {
+                "path_outside_vault"
+            } else {
+                "ok"
+            }
+        );
         std::fs::remove_dir_all(base).unwrap();
     }
 }

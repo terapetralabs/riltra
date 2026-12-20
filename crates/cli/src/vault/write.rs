@@ -156,6 +156,8 @@ fn publish_new(temp: &Path, target: &Path, rel: &str) -> Result<(), Refusal> {
 /// Lock, recover, and hand back the record for one write.
 fn writer_session(v: &Vault) -> Result<(Guard, Connection), Refusal> {
     let guard = v.lock()?;
+    // The folder may have gone since `open`, for example during a confirmation.
+    v.check_marker()?;
     let c = record::open_write(&v.home, &v.id)?;
     recover(v, &c)?;
     Ok((guard, c))
@@ -248,7 +250,10 @@ fn agent_owns(c: &Connection, path: &str, current: &str) -> Result<(), Refusal> 
     let Some(last) = record::last_revision(c, path)? else {
         return denied("not_agent_authored", "was not written by the agent");
     };
-    if record::origin_of(Some(c), path, &last.hash)?.origin != Origin::Agent {
+    // Both the first and the latest author of these bytes: a human who restores
+    // an earlier agent text owns it.
+    let first = record::origin_of(Some(c), path, &last.hash)?.origin;
+    if first != Origin::Agent || record::latest_origin(c, &last.hash)? != Origin::Agent {
         return denied("not_agent_authored", "was not written by the agent");
     }
     if last.hash != current {
@@ -269,7 +274,12 @@ pub fn update(
     let name = path.rsplit('/').next().unwrap_or(path);
     let bytes = prepare(w, name, content)?;
     let (_guard, c) = writer_session(v)?;
-    let current = file_hash(v, path)?.ok_or_else(|| missing(path))?;
+    let old = match std::fs::read(&target) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(missing(path)),
+        Err(e) => return Err(storage(e)),
+    };
+    let current = record::sha256_hex(&old);
     let mismatch = || {
         Refusal::new(
             "hash_mismatch",
@@ -278,6 +288,20 @@ pub fn update(
     };
     if current != expected_hash {
         return Err(mismatch());
+    }
+    // A read showed only part of it, or a lossy copy: replacing it loses the rest.
+    let unwritable = if old.len() > MAX_NOTE_BYTES {
+        Some(("too_large", "is over the size limit"))
+    } else if std::str::from_utf8(&old).is_err() {
+        Some(("not_utf8", "is not UTF-8 text"))
+    } else {
+        None
+    };
+    if let Some((code, why)) = unwritable {
+        return Err(Refusal::new(
+            code,
+            format!("'{path}' {why}; edit it in an editor"),
+        ));
     }
     if w == Writer::McpAgent {
         agent_owns(&c, path, &current)?;
@@ -405,8 +429,9 @@ fn relocate(
         if file_hash(v, from)?.as_deref() != Some(hash) {
             return Err(Refusal::new("hash_mismatch", format!("'{from}' changed")));
         }
-        // Checked under the lock; a rename would replace an existing file.
-        if name_taken(&target)? {
+        // Checked under the lock; a rename would replace an existing file. The
+        // second test catches names the file system folds but we do not.
+        if name_taken(&target)? || target.symlink_metadata().is_ok() {
             return Err(Refusal::new(
                 "target_exists",
                 format!("'{to}' already exists"),
@@ -473,6 +498,10 @@ pub fn delete(v: &Vault, w: Writer, path: &str) -> Result<Written, Refusal> {
     v.resolve(path)?;
     let (_guard, c) = writer_session(v)?;
     let hash = file_hash(v, path)?.ok_or_else(|| missing(path))?;
+    let linked = v.root.join(".trash").symlink_metadata();
+    if linked.is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(Refusal::new("symlink_refused", "'.trash' is a link"));
+    }
     let name = path.rsplit('/').next().unwrap_or(path);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -971,5 +1000,74 @@ mod tests {
             drop(c);
             std::fs::remove_dir_all(base).unwrap();
         }
+    }
+
+    #[test]
+    fn delete_does_not_follow_a_linked_trash() {
+        let (base, v) = vault("vault-delete-linked");
+        let w = create(&v, Writer::CliTty, Zone::Wiki, "a", b"kept").unwrap();
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert!(crate::testutil::link_dir(&outside, &v.root.join(".trash")));
+        assert_eq!(code(delete(&v, Writer::CliTty, &w.path)), "symlink_refused");
+        assert_eq!(read(&v, &w.path), "kept");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn agent_cannot_undo_a_human_restore() {
+        let (base, v) = vault("vault-write-restore");
+        let own = create(&v, Writer::McpAgent, Zone::Scratch, "a", b"one").unwrap();
+        let first = std::fs::read(v.resolve(&own.path).unwrap()).unwrap();
+        let second = update(&v, Writer::McpAgent, &own.path, &own.hash, b"two").unwrap();
+        let restored = update(&v, Writer::CliTty, &own.path, &second.hash, &first).unwrap();
+        assert_eq!(restored.hash, own.hash);
+        let undo = update(&v, Writer::McpAgent, &own.path, &restored.hash, b"three");
+        assert_eq!(code(undo), "not_agent_authored");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_vanished_vault_folder_is_not_rebuilt() {
+        let (base, v) = vault("vault-write-vanished");
+        std::fs::remove_dir_all(&v.root).unwrap();
+        assert_eq!(
+            code(create(&v, Writer::CliTty, Zone::Wiki, "a", b"x")),
+            "vault_missing"
+        );
+        assert!(!v.root.exists());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn update_never_drops_what_a_read_could_not_show() {
+        let (base, v) = vault("vault-write-cut");
+        for (name, content, refusal) in [
+            ("big", vec![b'a'; MAX_NOTE_BYTES + 1], "too_large"),
+            ("bin", vec![0xff, 0x00], "not_utf8"),
+        ] {
+            let path = format!("Scratch/{name}.md");
+            std::fs::write(v.root.join(&path), &content).unwrap();
+            let hash = sha256_hex(&content);
+            assert_eq!(
+                code(update(&v, Writer::CliTty, &path, &hash, b"short")),
+                refusal
+            );
+            assert_eq!(std::fs::read(v.root.join(&path)).unwrap(), content);
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// APFS treats composed and decomposed names as one file.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn move_does_not_replace_a_note_stored_decomposed() {
+        let (base, v) = vault("vault-move-nfd");
+        put(&v, "Workspace/Cafe\u{301}.md", "theirs");
+        put(&v, "Scratch/Caf\u{e9}.md", "---\nprojects: p\n---\n# C\n");
+        let moved = move_note(&v, Writer::CliTty, "Scratch/Caf\u{e9}.md", Zone::Workspace);
+        assert_eq!(code(moved), "target_exists");
+        assert_eq!(read(&v, "Workspace/Cafe\u{301}.md"), "theirs");
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

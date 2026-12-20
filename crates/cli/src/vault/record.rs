@@ -202,15 +202,33 @@ pub fn origin_of(c: Option<&Connection>, path: &str, hash: &str) -> Result<Origi
         )
         .map_err(storage)?;
     Ok(OriginInfo {
-        origin: match origin.as_deref() {
-            Some("human") => Origin::Human,
-            Some("agent") => Origin::Agent,
-            _ => Origin::Unknown,
-        },
+        origin: parse_origin(origin.as_deref()),
         writer: Some(writer),
         known: true,
         moved_outside: !here,
     })
+}
+
+/// Who last wrote exactly these bytes.
+pub fn latest_origin(c: &Connection, hash: &str) -> Result<Origin, Refusal> {
+    let origin: Option<Option<String>> = c
+        .query_row(
+            "SELECT origin FROM revisions WHERE hash = ?1 AND status = 'committed'
+             AND action IN ('create', 'update') ORDER BY id DESC LIMIT 1",
+            [hash],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(storage)?;
+    Ok(parse_origin(origin.flatten().as_deref()))
+}
+
+fn parse_origin(text: Option<&str>) -> Origin {
+    match text {
+        Some("human") => Origin::Human,
+        Some("agent") => Origin::Agent,
+        _ => Origin::Unknown,
+    }
 }
 
 /// The latest committed row that ends at `path`.

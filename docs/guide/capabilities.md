@@ -980,7 +980,7 @@ The zone is the top folder, named exactly `Scratch`, `Workspace` or `Wiki`.
 There is no default location. A note may start with a flat `key: value` block
 between `---` lines (`title`, `projects`, `origin`, `created`, `updated`,
 `anchors` as `repo:path:line`); unknown keys are kept. Links are `[[title]]`
-and ordinary Markdown links.
+(also `[[title|shown]]` and `[[title#part]]`) and ordinary Markdown links.
 
 ```text
 riltra vault init --path <dir>
@@ -1011,6 +1011,9 @@ for the request and 3 for the vault or its storage.
 - Limits: 256 KiB per note (reads cut and say so, writes refuse), titles of 200
   characters, 64 projects per note, 10,000 notes per vault with omissions
   counted. Every command scans the files; no index is stored.
+- Symlinks and junctions are never followed. A linked folder or note counts as
+  omitted, and `backup` refuses until it is gone. `update` refuses a note that a
+  read could not show in full (`too_large`, or `not_utf8`).
 - MCP: `riltra mcp --all-tools` lists five read tools (`riltra_note_list`,
   `riltra_note_read`, `riltra_note_search`, `riltra_note_links`,
   `riltra_vault_status`). `riltra mcp --vault-write` adds `riltra_note_create`

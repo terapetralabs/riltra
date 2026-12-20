@@ -229,13 +229,13 @@ fn copy_into(v: &Vault, c: &Connection, out: &Path) -> Result<VerifyReport, Refu
 }
 
 /// The absolute form of a path that may not exist yet.
-fn resolved(path: &Path) -> PathBuf {
+fn resolved(path: &Path) -> Result<PathBuf, Refusal> {
     let mut rest = Vec::new();
     let mut at = path.to_path_buf();
     loop {
         if let Ok(mut real) = at.canonicalize() {
             real.extend(rest.iter().rev());
-            return real;
+            return Ok(real);
         }
         match (at.parent(), at.file_name()) {
             (Some(parent), Some(name)) => {
@@ -246,14 +246,20 @@ fn resolved(path: &Path) -> PathBuf {
                     parent.to_path_buf()
                 };
             }
-            _ => return path.to_path_buf(),
+            // A `..` behind a missing folder: where it leads cannot be checked.
+            _ => {
+                return Err(Refusal::new(
+                    "not_a_folder",
+                    "the folder path cannot be resolved; remove '..' from it",
+                ))
+            }
         }
     }
 }
 
 /// Writes a new folder `dest`, under the vault's write lock.
 pub fn backup(v: &Vault, dest: &Path) -> Result<VerifyReport, Refusal> {
-    let target = resolved(dest);
+    let target = resolved(dest)?;
     if target.starts_with(&v.root) {
         return Err(Refusal::new(
             "not_a_folder",
@@ -315,7 +321,7 @@ pub fn verify(src: &Path) -> Result<VerifyReport, Refusal> {
 /// Restores into an empty folder and makes it the vault. Removes nothing.
 pub fn restore(home: &Path, src: &Path, folder: &Path) -> Result<Vault, Refusal> {
     let (manifest, _) = checked(src)?;
-    let target = resolved(folder);
+    let target = resolved(folder)?;
     let not_empty = || Refusal::new("target_not_empty", "restore needs an empty folder");
     match std::fs::read_dir(&target) {
         Ok(mut items) => {
@@ -424,6 +430,16 @@ mod tests {
             "not_a_folder"
         );
         assert!(!v.root.join("Scratch/out").exists());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// `..` behind a missing folder must not slip past the containment checks.
+    #[test]
+    fn dest_through_a_missing_parent_stays_out_of_the_vault() {
+        let (base, v) = vault("vault-backup-dotdot");
+        let sneaky = v.root.join("missing").join("..").join("out");
+        assert_eq!(code(backup(&v, &sneaky)), "not_a_folder");
+        assert!(!v.root.join("out").exists() && !v.root.join("missing").exists());
         std::fs::remove_dir_all(base).unwrap();
     }
 

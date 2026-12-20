@@ -1003,8 +1003,10 @@ for the request and 3 for the vault or its storage.
   Wiki needs a title, at least one link in or out that names one note, no
   broken or ambiguous link, and a complete scan. Both promotions judge links
   as they would read at the destination and refuse a move that would break a
-  relative link in the note or a path link pointing to it. Moving down has no
-  rules.
+  relative link in the note or a path link pointing to it. Both need a complete
+  scan (`scan_incomplete`): a note over 256 KiB or not in UTF-8 anywhere in the
+  vault hides links, so it blocks promotions and makes `complete` false in link
+  answers. Moving down has no rules.
 - `delete` moves the note to `.trash/`. Nothing is removed for good and
   nothing expires.
 - Who wrote what is kept in `RILTRA_HOME/vault/<id>.db`, bound to the SHA-256

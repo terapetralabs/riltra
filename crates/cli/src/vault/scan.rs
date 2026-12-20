@@ -126,12 +126,15 @@ pub fn scan(v: &Vault, max_notes: usize) -> Result<Scan, Refusal> {
         names: HashMap::new(),
         paths: HashMap::new(),
     };
+    let mut unread = false;
     for path in found.notes {
         let (Some(zone), Ok(bytes)) = (zone_of(&path), std::fs::read(v.root.join(&path))) else {
             omitted += 1;
             continue;
         };
         let note = parse_note(stem(&path), &bytes);
+        // Links past the size limit, or in bytes that are not text, stay unread.
+        unread |= note.truncated || std::str::from_utf8(&bytes).is_err();
         let end = bytes.len().min(MAX_NOTE_BYTES);
         let body = String::from_utf8_lossy(&bytes[note.body_start..end]).into_owned();
         let index = s.entries.len();
@@ -151,7 +154,7 @@ pub fn scan(v: &Vault, max_notes: usize) -> Result<Scan, Refusal> {
         });
     }
     s.omitted = omitted;
-    s.complete = omitted == 0;
+    s.complete = omitted == 0 && !unread;
     Ok(s)
 }
 
@@ -390,7 +393,8 @@ mod tests {
         let (base, v) = vault("vault-binary", &[("Scratch/bin.md", &[0xff, 0x00, 0xfe])]);
         let s = scan(&v, MAX_NOTES).unwrap();
         assert_eq!(paths(&s), ["Scratch/bin.md"]);
-        assert!(!s.entries[0].note.props_readable && s.complete);
+        // Its links cannot be read, so link answers are partial.
+        assert!(!s.entries[0].note.props_readable && !s.complete && s.omitted == 0);
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -399,7 +403,7 @@ mod tests {
         let big = vec![b'a'; super::super::note::MAX_NOTE_BYTES + 10];
         let (base, v) = vault("vault-oversize", &[("Scratch/big.md", &big)]);
         let s = scan(&v, MAX_NOTES).unwrap();
-        assert!(s.entries[0].note.truncated);
+        assert!(s.entries[0].note.truncated && !s.complete && s.omitted == 0);
         assert_eq!(s.entries[0].hash, sha256_hex(&big));
         assert!(s.entries[0].body.len() <= super::super::note::MAX_NOTE_BYTES);
         std::fs::remove_dir_all(base).unwrap();

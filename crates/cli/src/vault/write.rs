@@ -337,15 +337,21 @@ pub fn update(
 /// What keeps the note from reaching `to`; empty when it may move.
 pub fn promotion_gaps(s: &Scan, path: &str, to: Zone) -> Result<Vec<String>, Refusal> {
     let incomplete = |why: &str| Err(Refusal::new("scan_incomplete", why));
-    // "No broken link" cannot be shown from part of the vault.
-    if to == Zone::Wiki && !s.complete {
-        return incomplete("the vault scan is incomplete, links cannot be checked");
-    }
     let entry = s
         .entries
         .iter()
         .find(|e| e.path == path)
         .ok_or_else(|| missing(path))?;
+    let promotes = matches!(
+        (entry.zone, to),
+        (Zone::Scratch, Zone::Workspace) | (Zone::Workspace, Zone::Wiki)
+    );
+    // "No link breaks" cannot be shown from part of the vault.
+    if promotes && !s.complete {
+        return incomplete(
+            "some notes were left out, are over 256 KiB or are not UTF-8; links cannot be checked",
+        );
+    }
     let mut gaps = Vec::new();
     let rest = path.split_once('/').map_or(path, |(_, rest)| rest);
     let dest = format!("{}/{rest}", to.as_str());
@@ -361,9 +367,6 @@ pub fn promotion_gaps(s: &Scan, path: &str, to: Zone) -> Result<Vec<String>, Ref
         }
         (Zone::Scratch, Zone::Wiki) => gaps.push("from_workspace".to_string()),
         (Zone::Workspace, Zone::Wiki) => {
-            if entry.note.truncated {
-                return incomplete("the note is cut at 256 KiB, its links cannot be checked");
-            }
             if !entry.note.explicit_title {
                 gaps.push("title".to_string());
             }
@@ -383,10 +386,6 @@ pub fn promotion_gaps(s: &Scan, path: &str, to: Zone) -> Result<Vec<String>, Ref
         // Moving down has no requirements.
         _ => return Ok(gaps),
     }
-    let promotes = matches!(
-        (entry.zone, to),
-        (Zone::Scratch, Zone::Workspace) | (Zone::Workspace, Zone::Wiki)
-    );
     if promotes {
         broken_by_move(s, entry, &dest, to, &mut gaps);
     }
@@ -901,6 +900,28 @@ mod tests {
         let all = scan::scan(&v, scan::MAX_NOTES).unwrap();
         let refused = promotion_gaps(&all, "Workspace/big.md", Zone::Wiki);
         assert_eq!(code(refused), "scan_incomplete");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn unread_links_elsewhere_block_promotion() {
+        let (base, v) = vault("vault-promote-hidden");
+        put(&v, "Workspace/a.md", "# A\n[[b]]\n");
+        put(&v, "Wiki/b.md", "# B\n");
+        put(&v, "Scratch/s.md", "---\nprojects: p\n---\n# S\n");
+        let tail = "a".repeat(MAX_NOTE_BYTES);
+        put(&v, "Workspace/large.md", &format!("{tail}\n[a](a.md)\n"));
+        for (path, to) in [
+            ("Workspace/a.md", Zone::Wiki),
+            ("Scratch/s.md", Zone::Workspace),
+        ] {
+            assert_eq!(
+                code(move_note(&v, Writer::CliTty, path, to)),
+                "scan_incomplete"
+            );
+        }
+        // Moving down has no requirements.
+        move_note(&v, Writer::CliTty, "Workspace/a.md", Zone::Scratch).unwrap();
         std::fs::remove_dir_all(base).unwrap();
     }
 

@@ -34,8 +34,10 @@
   let leftOpen = $state(true);
   let rightChoice = $state<boolean | null>(null);
   const rightOpen = $derived(rightChoice ?? width >= 760);
+  // Derived, so that a snapshot sent before a click is handled does not undo the click.
+  const closed = $derived(view.vault_path === null);
   $effect(() => {
-    if (!view.vault_path) tab = "list";
+    if (closed) tab = "list";
   });
   // A new query is answered in the list: a search typed while a note is open must be seen.
   const asked = $derived(JSON.stringify(view.vault_query));

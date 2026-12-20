@@ -60,6 +60,8 @@ mod semantic;
 mod start;
 mod store;
 mod syntax;
+#[allow(dead_code)] // shortcut: removed once the CLI wires the vault (Task 8).
+mod vault;
 mod watch;
 
 #[cfg(test)]

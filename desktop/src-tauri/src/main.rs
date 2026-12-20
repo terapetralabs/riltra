@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use riltra_desktop::session::{
-    self, Cmd, CodeTab, Config, Mode, NoteQuery, NoteRef, Pick, Scope, Screen, Target, View,
+    self, Cmd, CodeTab, Config, Mode, NoteQuery, NoteRef, Pick, Scope, Screen, Target, VaultRef,
+    View,
 };
 use riltra_desktop::sidecar::{self, Launch};
 use riltra_desktop::{folder, temp};
@@ -251,6 +252,45 @@ fn cancel(app: State<'_, App>, target: Target) -> Result<(), String> {
     send(&app, Cmd::Cancel(target))
 }
 
+#[tauri::command]
+fn vault_zone(app: State<'_, App>, zone: Option<String>) -> Result<(), String> {
+    send(&app, Cmd::VaultZone(zone))
+}
+
+#[tauri::command]
+fn vault_project(app: State<'_, App>, pick: Option<(u64, usize)>) -> Result<(), String> {
+    send(&app, Cmd::VaultProject(pick))
+}
+
+#[tauri::command]
+fn vault_page(app: State<'_, App>, list: u64, forward: bool) -> Result<(), String> {
+    send(&app, Cmd::VaultPage { list, forward })
+}
+
+#[tauri::command]
+fn vault_search(app: State<'_, App>, text: String) -> Result<(), String> {
+    send(&app, Cmd::VaultSearch(text))
+}
+
+#[tauri::command]
+fn vault_open(
+    app: State<'_, App>,
+    from: VaultRef,
+    list: u64,
+    index: usize,
+    path: usize,
+) -> Result<(), String> {
+    send(
+        &app,
+        Cmd::VaultOpen {
+            from,
+            list,
+            index,
+            path,
+        },
+    )
+}
+
 /// Save the choice, then switch. A choice that cannot be saved is not applied.
 fn apply(app: &App, chosen: Option<PathBuf>) -> Result<(), String> {
     let preference = {
@@ -314,6 +354,11 @@ fn main() {
             search_notes,
             more_notes,
             open_note,
+            vault_zone,
+            vault_project,
+            vault_page,
+            vault_search,
+            vault_open,
             again,
             retry,
             cancel,

@@ -8,6 +8,7 @@
   import Knowledge from "./Knowledge.svelte";
   import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
+  import Vault from "./Vault.svelte";
   import type { NoteFilters, NoteQuery, View } from "./types";
   import { busy, focusLater, indexWords, stateWords as words } from "./words";
 
@@ -49,6 +50,8 @@
         text = "";
         by = "text";
         filters = { kind: null, archived: false, superseded: false, retracted: false };
+      } else if (view.screen === "vault") {
+        text = view.vault_query.text ?? "";
       } else if (view.screen === "code" && view.query) {
         text = view.query.text;
         mode = view.query.mode;
@@ -63,7 +66,7 @@
         if (view?.history_move === move && view.repo === repository && view.folder_path === folder) {
           const target = screen === "code" ? (view.history_inspector ? "#detail-title" : "#results-title")
             : screen === "knowledge" ? (view.history_inspector ? "#note-title" : "#notes-title")
-            : screen === "changes" ? "#changes-title" : "#areas-title";
+            : screen === "changes" ? "#changes-title" : screen === "vault" ? "#vault-list-title" : "#areas-title";
           (document.querySelector<HTMLElement>(target) ?? document.querySelector<HTMLElement>("#workspace"))?.focus();
         }
       });
@@ -81,11 +84,15 @@
 
   function search(event: Event) {
     event.preventDefault();
-    if (!view?.repo || (asPath ? text === "" : !text.trim())) return;
+    if (!(view?.repo || vault) || (asPath ? text === "" : !text.trim())) return;
     // The adapter drops a longer query without a word, and the box keeps its text across
     // views with other limits. So say it here and stay.
     if (asPath ? new TextEncoder().encode(text).length > 4096 : [...text.trim()].length > 200) {
       problem = asPath ? "Path is longer than 4096 bytes." : "Search text is longer than 200 characters.";
+      return;
+    }
+    if (vault) {
+      call("vault_search", { text });
       return;
     }
     if (notes) {
@@ -127,6 +134,10 @@
   }
 
   const ready = $derived(view?.folder.state === "ready");
+  // The vault is global: it needs a readable data folder, not a repository.
+  const openable = $derived(view?.folder.state === "ready" || view?.folder.state === "empty");
+  const vault = $derived(screen === "vault" && openable);
+  const noRepo = $derived(screen === "vault" && !view?.repo);
   const repo = $derived(view?.repos.find((r) => r.name === view?.repo));
   const plain = (path: string) => path.replace(/^\\\\\?\\/, "");
   const sameHome = $derived(view && view.folder_origin !== "Default");
@@ -153,6 +164,11 @@
     const code = screen === "changes" ? `Changes ${view.changes.state}. Test candidates ${view.checks.state}.` : screen !== "code" ? "" : view.detail.state !== "idle"
       ? `Definition ${view.detail.state === "done" ? (view.detail.data?.anchors?.[0]?.status ?? "") : view.detail.state}.`
       : view.search.state === "done" ? `${view.search.data?.total ?? 0} results.` : `Search ${view.search.state}.`;
+    if (vault) {
+      const list = view.vault_list;
+      return list.state === "done" ? `${list.data.total} notes.`
+        : list.state === "failed" ? `${list.error}: ${list.message}` : `Vault ${list.state}.`;
+    }
     const found = !notes
       ? ""
       : view.note.state !== "idle"
@@ -195,22 +211,25 @@
     <button id="history-forward" disabled={!view?.can_go_forward} onclick={() => call("forward")}>Forward</button>
   </nav>
   <nav aria-label="Views">
-    <button id="nav-overview" aria-current={screen === "overview" ? "page" : undefined} onclick={() => call("navigate", { screen: "overview" })}>Overview</button>
-    <button id="nav-changes" aria-current={screen === "changes" ? "page" : undefined} onclick={() => call("navigate", { screen: "changes" })}>Changes</button>
-    <button id="nav-code" aria-current={screen === "code" ? "page" : undefined} onclick={() => call("navigate", { screen: "code" })}>Code</button>
-    <button id="nav-knowledge" aria-current={screen === "knowledge" ? "page" : undefined} onclick={() => call("navigate", { screen: "knowledge" })}>Knowledge</button>
+    <button id="nav-overview" disabled={noRepo} aria-current={screen === "overview" ? "page" : undefined} onclick={() => call("navigate", { screen: "overview" })}>Overview</button>
+    <button id="nav-changes" disabled={noRepo} aria-current={screen === "changes" ? "page" : undefined} onclick={() => call("navigate", { screen: "changes" })}>Changes</button>
+    <button id="nav-code" disabled={noRepo} aria-current={screen === "code" ? "page" : undefined} onclick={() => call("navigate", { screen: "code" })}>Code</button>
+    <button id="nav-knowledge" disabled={noRepo} aria-current={screen === "knowledge" ? "page" : undefined} onclick={() => call("navigate", { screen: "knowledge" })}>Knowledge</button>
+    <button id="nav-vault" disabled={!openable} aria-current={screen === "vault" ? "page" : undefined} onclick={() => call("navigate", { screen: "vault" })}>Vault</button>
   </nav>
   <form role="search" onsubmit={search}>
     <input
       id="query"
-      aria-label={notes ? "Search notes (Ctrl+K)" : "Search definitions (Ctrl+K)"}
+      aria-label={vault ? "Search vault (Ctrl+K)" : notes ? "Search notes (Ctrl+K)" : "Search definitions (Ctrl+K)"}
       aria-describedby={asPath ? "query-hint" : undefined}
-      placeholder="Search (Ctrl+K)"
+      placeholder={vault ? "Search vault (Ctrl+K)" : "Search (Ctrl+K)"}
       maxlength={asPath ? 4096 : 200}
-      disabled={!view?.repo}
+      disabled={!view?.repo && !vault}
       bind:value={text}
     />
-    {#if notes}
+    {#if vault}
+      <span class="visually-hidden">Searches the whole vault</span>
+    {:else if notes}
       <select id="query-mode" aria-label="Search by" disabled={!view?.repo} bind:value={by}>
         <option value="text">Text</option>
         <option value="path">Path</option>
@@ -224,7 +243,7 @@
     {#if asPath}<span id="query-hint" class="muted">Matched byte for byte</span>{/if}
   </form>
   <span id="index-status" class="grow">
-    {#if view?.repo}
+    {#if view?.repo && !vault}
       Index:
       {view.status.state === "done"
         ? indexWords(view.status.index)
@@ -232,14 +251,14 @@
     {/if}
   </span>
   {#if view && busy(view.status)}<button id="cancel-status" onclick={() => call("cancel", { target: "status" })}>Cancel status</button>{/if}
-  <button id="reload" disabled={!view?.repo} onclick={() => call("reload")}>Reload data</button>
+  <button id="reload" disabled={!view?.repo && !vault} onclick={() => call("reload")}>Reload data</button>
   <button id="settings" aria-expanded={settings} onclick={() => (settings = !settings)}>Settings</button>
 </header>
 
 <p class="visually-hidden" aria-live="polite">{announcement}</p>
 {#if problem}<p class="strip err" role="alert">{problem}</p>{/if}
 
-{#if view && (settings || !ready)}
+{#if view && (settings || (!ready && !vault))}
   <section id="folder" aria-labelledby="folder-title" class="card">
     <h2 id="folder-title">Riltra data folder</h2>
     <dl>
@@ -272,7 +291,11 @@
   </section>
 {/if}
 
-{#if view && ready}
+{#if view && vault}
+  <main id="workspace" tabindex="-1">
+    {#key view.folder_path}<Vault {view} {call} clearSearch={() => (text = "")} />{/key}
+  </main>
+{:else if view && ready}
   {#if strip && view.repo}
     <div id="strip" class="strip warn">
       <strong>{indexWords(strip)}</strong>

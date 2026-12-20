@@ -38,6 +38,8 @@ pub enum Target {
     Note,
     Outbound,
     Inbound,
+    VaultStatus,
+    VaultList,
 }
 
 /// Which change `changes` and `checks` describe.
@@ -72,6 +74,7 @@ pub enum Screen {
     Changes,
     Code,
     Knowledge,
+    Vault,
 }
 
 #[derive(Clone)]
@@ -142,6 +145,15 @@ impl NoteQuery {
     }
 }
 
+/// What the vault list shows: a search (`text`), or the notes of a zone and a project.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct VaultQuery {
+    pub text: Option<String>,
+    pub zone: Option<String>,
+    pub project: Option<String>,
+    pub offset: u64,
+}
+
 /// Page sizes of a knowledge list, tried in turn while an answer is too large to read.
 const LADDER: [u64; 3] = [50, 8, 1];
 
@@ -201,6 +213,11 @@ const OF_DEFINITION: [Target; 4] = [
     Target::Callees,
     Target::Impact,
 ];
+
+/// The vault is global: its panels do not belong to the repository on screen.
+const OF_VAULT: [Target; 2] = [Target::VaultStatus, Target::VaultList];
+
+const ZONES: [&str; 3] = ["Scratch", "Workspace", "Wiki"];
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
@@ -285,6 +302,9 @@ pub struct View {
     pub inbound: Panel,
     /// The code binding the open note was reached through, if any.
     pub note_binding: Option<u64>,
+    pub vault_status: Panel,
+    pub vault_query: VaultQuery,
+    pub vault_list: Panel,
 }
 
 #[derive(Clone)]
@@ -389,6 +409,15 @@ pub enum Cmd {
     /// Repeat the request of one knowledge panel that has no answer.
     Again(Target),
     Cancel(Target),
+    /// `None` is every zone.
+    VaultZone(Option<String>),
+    /// A row of the project list in the vault status, or `None` for every project.
+    VaultProject(Option<(u64, usize)>),
+    /// The page before or after the one shown; `list` names the list it was asked on.
+    VaultPage {
+        list: u64,
+        forward: bool,
+    },
     /// Replace the request timeout (tests).
     Timeout(Duration),
     Shutdown,
@@ -475,6 +504,7 @@ struct Session<E: Fn(View)> {
     definition_history: Vec<Location>,
     definition_position: Option<usize>,
     notes_page: Page,
+    vault_page: Page,
     /// What the note panel was asked about: `id`, and `revision` unless it is the head.
     note_selector: Option<Value>,
     outbound_page: Page,
@@ -552,7 +582,9 @@ impl<E: Fn(View)> Session<E> {
         self.notes_page = Page::default();
         self.outbound_page = Page::default();
         self.inbound_page = Page::default();
-        self.enqueue(Target::Status);
+        if self.view.repo.is_some() {
+            self.enqueue(Target::Status);
+        }
         match location.screen {
             Screen::Overview => self.enqueue(Target::Map),
             Screen::Changes => {
@@ -569,6 +601,7 @@ impl<E: Fn(View)> Session<E> {
                     self.enqueue(Target::Detail);
                 }
             }
+            Screen::Vault => self.ask_vault(),
             Screen::Knowledge => {
                 if self.view.note_query.is_some() {
                     self.enqueue(Target::Notes);
@@ -602,6 +635,8 @@ impl<E: Fn(View)> Session<E> {
             Target::Note => Some(&mut self.view.note),
             Target::Outbound => Some(&mut self.view.outbound),
             Target::Inbound => Some(&mut self.view.inbound),
+            Target::VaultStatus => Some(&mut self.view.vault_status),
+            Target::VaultList => Some(&mut self.view.vault_list),
         }
     }
 
@@ -609,6 +644,7 @@ impl<E: Fn(View)> Session<E> {
     fn page(&mut self, target: Target) -> Option<&mut Page> {
         match target {
             Target::Notes => Some(&mut self.notes_page),
+            Target::VaultList => Some(&mut self.vault_page),
             Target::Outbound => Some(&mut self.outbound_page),
             Target::Inbound => Some(&mut self.inbound_page),
             _ => None,
@@ -697,8 +733,37 @@ impl<E: Fn(View)> Session<E> {
         Some(json!({ "id": note["id"], "revision": note["revision"] }))
     }
 
+    /// What the vault screen has not asked for yet.
+    fn ask_vault(&mut self) {
+        for target in OF_VAULT {
+            if self.panel(target).is_some_and(|p| *p == Panel::Idle) {
+                self.enqueue(target);
+            }
+        }
+    }
+
+    /// A new vault query: the list in flight is for the old one.
+    async fn list_vault(&mut self, query: VaultQuery) {
+        self.drop_panels(&[Target::VaultList]).await;
+        self.view.vault_query = query;
+        self.enqueue(Target::VaultList);
+        self.publish();
+    }
+
+    /// The data of a finished panel, if `list` still names what it shows.
+    fn shown_data(panel: &Panel, list: u64) -> Option<&Value> {
+        match panel {
+            Panel::Done {
+                list: shown,
+                data: Some(data),
+                ..
+            } if *shown == list => Some(data),
+            _ => None,
+        }
+    }
+
     fn again(&mut self, target: Target) {
-        if !OF_NOTES.contains(&target) {
+        if !OF_NOTES.contains(&target) && !OF_VAULT.contains(&target) {
             return;
         }
         match self.panel(target) {
@@ -844,12 +909,9 @@ impl<E: Fn(View)> Session<E> {
 
     /// Forget everything that belongs to the repository on screen.
     async fn leave_repo(&mut self) {
-        self.queue.retain(|t| *t == Target::Folder);
-        if self
-            .flight
-            .as_ref()
-            .is_some_and(|f| f.target != Target::Folder)
-        {
+        let stays = |t: &Target| *t == Target::Folder || OF_VAULT.contains(t);
+        self.queue.retain(stays);
+        if self.flight.as_ref().is_some_and(|f| !stays(&f.target)) {
             self.stop().await;
         }
         self.forget();
@@ -896,6 +958,10 @@ impl<E: Fn(View)> Session<E> {
         self.view.repos.clear();
         self.view.repo = None;
         self.forget();
+        self.view.vault_status = Panel::Idle;
+        self.view.vault_query = VaultQuery::default();
+        self.view.vault_list = Panel::Idle;
+        self.vault_page = Page::default();
 
         let saved = self.saved.clone();
         let choice = folder::resolve(
@@ -909,7 +975,12 @@ impl<E: Fn(View)> Session<E> {
         // fallback away from the folder shown.
         self.home = (choice.origin != Origin::Inherited).then(|| choice.path.clone());
         match saved.map(|_| folder::check(&choice)).and_then(|r| r) {
-            Ok(()) => self.enqueue(Target::Folder),
+            Ok(()) => {
+                self.enqueue(Target::Folder);
+                if self.view.screen == Screen::Vault {
+                    self.ask_vault();
+                }
+            }
             Err(cause) => self.view.folder = FolderState::Unavailable { cause },
         }
         self.publish();
@@ -1210,7 +1281,14 @@ impl<E: Fn(View)> Session<E> {
                 }
             }
             Cmd::Navigate(screen) => {
-                if self.view.repo.is_none() || self.view.screen == screen {
+                // The vault needs a readable data folder, not a repository.
+                let reachable = match screen {
+                    Screen::Vault => {
+                        matches!(self.view.folder, FolderState::Ready | FolderState::Empty)
+                    }
+                    _ => self.view.repo.is_some(),
+                };
+                if !reachable || self.view.screen == screen {
                     return;
                 }
                 match screen {
@@ -1245,6 +1323,7 @@ impl<E: Fn(View)> Session<E> {
                             self.enqueue(Target::Detail);
                         }
                     }
+                    Screen::Vault => self.ask_vault(),
                     Screen::Knowledge => {
                         if self.view.note_query.is_some() && self.view.notes == Panel::Idle {
                             self.enqueue(Target::Notes);
@@ -1305,6 +1384,58 @@ impl<E: Fn(View)> Session<E> {
                     _ => self.set(target, Panel::Cancelled),
                 }
                 self.publish();
+            }
+            Cmd::VaultZone(zone) => {
+                if zone.as_deref().is_none_or(|z| ZONES.contains(&z)) {
+                    let project = self.view.vault_query.project.clone();
+                    self.vault_page = Page::default();
+                    self.list_vault(VaultQuery {
+                        zone,
+                        project,
+                        ..VaultQuery::default()
+                    })
+                    .await;
+                }
+            }
+            Cmd::VaultProject(pick) => {
+                let project = match pick {
+                    Some((list, index)) => {
+                        let name = Self::shown_data(&self.view.vault_status, list)
+                            .and_then(|d| d["projects"].get(index)?["name"].as_str());
+                        let Some(name) = name else {
+                            return;
+                        };
+                        Some(name.to_string())
+                    }
+                    None => None,
+                };
+                let zone = self.view.vault_query.zone.clone();
+                self.vault_page = Page::default();
+                self.list_vault(VaultQuery {
+                    zone,
+                    project,
+                    ..VaultQuery::default()
+                })
+                .await;
+            }
+            Cmd::VaultPage { list, forward } => {
+                let Some(data) = Self::shown_data(&self.view.vault_list, list) else {
+                    return;
+                };
+                let (Some(offset), Some(limit)) = (data["offset"].as_u64(), data["limit"].as_u64())
+                else {
+                    return;
+                };
+                let offset = match forward {
+                    true if data["truncated"] == true => offset.saturating_add(limit),
+                    false if offset > 0 => offset.saturating_sub(limit),
+                    _ => return,
+                };
+                let query = VaultQuery {
+                    offset,
+                    ..self.view.vault_query.clone()
+                };
+                self.list_vault(query).await;
             }
             Cmd::Timeout(timeout) => self.config.timeout = timeout,
             Cmd::Shutdown => unreachable!("handled by the loop"),
@@ -1443,6 +1574,21 @@ impl<E: Fn(View)> Session<E> {
                 args["limit"] = json!(LADDER[rung]);
                 ("riltra_knowledge_related", args)
             }
+            Target::VaultStatus => ("riltra_vault_status", json!({})),
+            Target::VaultList => {
+                let query = &self.view.vault_query;
+                let mut args = json!({
+                    "limit": LADDER[self.vault_page.rung],
+                    "offset": query.offset,
+                });
+                if let Some(zone) = &query.zone {
+                    args["zone"] = json!(zone);
+                }
+                if let Some(project) = &query.project {
+                    args["project"] = json!(project);
+                }
+                ("riltra_note_list", args)
+            }
         };
         let sent = match &self.sidecar {
             Some(sidecar) => sidecar.send(tool, args).await,
@@ -1472,6 +1618,7 @@ impl<E: Fn(View)> Session<E> {
     fn limit(&self, target: Target) -> Duration {
         match target {
             Target::Changes | Target::Checks => self.config.timeout * 6,
+            t if OF_VAULT.contains(&t) => self.config.timeout * 6,
             _ => self.config.timeout,
         }
     }
@@ -1524,7 +1671,9 @@ impl<E: Fn(View)> Session<E> {
         let payload: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if is_error {
             let kind = payload["kind"].as_str().unwrap_or("error");
-            match verdict::from_error(kind) {
+            // `schema_outdated` of a vault is not the state of an index.
+            let index = verdict::from_error(kind).filter(|_| !OF_VAULT.contains(&target));
+            match index {
                 Some(index) if target != Target::Folder => {
                     self.accept(target, index, None, verdict::repair_of_error(&payload));
                 }
@@ -1552,9 +1701,12 @@ impl<E: Fn(View)> Session<E> {
                 | Target::Callees
                 | Target::Impact => Some(verdict::from_code(&payload)),
                 Target::Changes | Target::Checks => Some(verdict::from_change(&payload)),
-                Target::Notes | Target::Note | Target::Outbound | Target::Inbound => {
-                    Some(IndexState::NotApplicable)
-                }
+                Target::Notes
+                | Target::Note
+                | Target::Outbound
+                | Target::Inbound
+                | Target::VaultStatus
+                | Target::VaultList => Some(IndexState::NotApplicable),
             };
             let repair = match target {
                 Target::Status => verdict::repair_of_status(&payload),
@@ -1673,6 +1825,9 @@ pub async fn run(
         outbound: Panel::Idle,
         inbound: Panel::Idle,
         note_binding: None,
+        vault_status: Panel::Idle,
+        vault_query: VaultQuery::default(),
+        vault_list: Panel::Idle,
     };
     let mut session = Session {
         config,
@@ -1688,6 +1843,7 @@ pub async fn run(
         definition_history: Vec::new(),
         definition_position: None,
         notes_page: Page::default(),
+        vault_page: Page::default(),
         note_selector: None,
         outbound_page: Page::default(),
         inbound_page: Page::default(),

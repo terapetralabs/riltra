@@ -2679,3 +2679,147 @@ async fn vault_read_tools_reach_the_core_and_write_tools_are_refused() {
     sidecar.kill().await;
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A vault set up by hand: the released core ignores the terminal seam, so `vault init`
+/// cannot run here. `home` gets the preference, `dir` the marker, the zones and `notes`.
+impl Fixture {
+    fn vault(&self, home: &str, dir: &str, notes: &[(&str, &str)]) -> PathBuf {
+        let id = "0123456789abcdef0123456789abcdef";
+        let root = self.path(dir);
+        for zone in ["Scratch", "Workspace", "Wiki"] {
+            std::fs::create_dir_all(root.join(zone)).unwrap();
+        }
+        std::fs::write(root.join(".riltra-vault"), format!("{id}\n")).unwrap();
+        for (path, text) in notes {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        let preference = json!({ "id": id, "path": root.to_str().unwrap() });
+        std::fs::write(self.path(home).join("vault.json"), preference.to_string()).unwrap();
+        root
+    }
+}
+
+fn answered(p: &Panel) -> bool {
+    matches!(p, Panel::Done { .. } | Panel::Failed { .. })
+}
+
+impl App {
+    /// The vault screen with its status and list answered.
+    async fn vault(&mut self) -> View {
+        self.until("folder", |v| {
+            matches!(v.folder, FolderState::Ready | FolderState::Empty)
+        })
+        .await;
+        self.send(Cmd::Navigate(Screen::Vault));
+        self.until("vault", |v| {
+            answered(&v.vault_status) && answered(&v.vault_list)
+        })
+        .await
+    }
+
+    /// The next answered list of this query.
+    async fn listed(&mut self, what: &str, test: impl Fn(&session::VaultQuery) -> bool) -> View {
+        self.until(what, |v| test(&v.vault_query) && answered(&v.vault_list))
+            .await
+    }
+}
+
+fn paths(panel: &Panel) -> Vec<String> {
+    done(panel).1["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["path"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_is_reachable_without_a_repository() {
+    let fx = Fixture::new("vault-norepo");
+    fx.vault("empty", "notes", &[("Wiki/a.md", "# A\n")]);
+    let mut app = fx.app(Some("empty"));
+    let v = app.vault().await;
+    assert_eq!(v.folder, FolderState::Empty);
+    assert_eq!((v.screen, v.repo.clone()), (Screen::Vault, None));
+    assert_eq!(done(&v.vault_status).1["notes"]["Wiki"], 1);
+    assert_eq!(paths(&v.vault_list), ["Wiki/a.md"]);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_missing_message_is_the_cores() {
+    let fx = Fixture::new("vault-missing");
+    let mut app = fx.app(Some("home"));
+    let v = app.vault().await;
+    for panel in [&v.vault_status, &v.vault_list] {
+        assert_eq!(
+            panel,
+            &Panel::Failed {
+                error: "vault_missing".into(),
+                message: "no vault is set up; run 'riltra vault init --path <dir>'".into(),
+                command: None,
+            }
+        );
+    }
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_empty_lists_nothing() {
+    let fx = Fixture::new("vault-empty");
+    fx.vault("home", "notes", &[]);
+    let mut app = fx.app(Some("home"));
+    let v = app.vault().await;
+    assert_eq!(done(&v.vault_list).1["total"], 0);
+    assert!(paths(&v.vault_list).is_empty());
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_filters_by_zone_and_project_and_pages() {
+    let fx = Fixture::new("vault-pages");
+    let many: Vec<String> = (0..60).map(|i| format!("Scratch/n{i:02}.md")).collect();
+    let mut notes: Vec<(&str, &str)> = many.iter().map(|p| (p.as_str(), "x\n")).collect();
+    notes.push(("Wiki/w.md", "---\nprojects: pilot\n---\n"));
+    notes.push(("Workspace/s.md", "---\nprojects: pilot\n---\n"));
+    fx.vault("home", "notes", &notes);
+    let mut app = fx.app(Some("home"));
+    let first = app.vault().await;
+    let (status, data) = done(&first.vault_status);
+    assert_eq!(data["projects"][0]["name"], "pilot");
+
+    app.send(Cmd::VaultZone(Some("Scratch".into())));
+    let v = app.listed("zone", |q| q.zone.is_some()).await;
+    assert_eq!(paths(&v.vault_list).len(), 50);
+    let list = done(&v.vault_list).0;
+
+    app.send(Cmd::VaultPage {
+        list,
+        forward: true,
+    });
+    let v = app.listed("next", |q| q.offset == 50).await;
+    assert_eq!(paths(&v.vault_list).len(), 10);
+
+    // A click on the list that is gone does nothing.
+    app.send(Cmd::VaultPage {
+        list,
+        forward: true,
+    });
+    app.send(Cmd::VaultPage {
+        list: done(&v.vault_list).0,
+        forward: false,
+    });
+    let v = app.listed("previous", |q| q.offset == 0).await;
+    assert_eq!(paths(&v.vault_list)[0], "Scratch/n00.md");
+    assert!(app.seen.iter().all(|v| v.vault_query.offset <= 50));
+
+    // Two filters at once: the last one is what is shown.
+    app.send(Cmd::VaultProject(Some((status, 0))));
+    app.send(Cmd::VaultZone(Some("Wiki".into())));
+    let v = app
+        .listed("both", |q| q.zone.as_deref() == Some("Wiki"))
+        .await;
+    assert_eq!(v.vault_query.project.as_deref(), Some("pilot"));
+    assert_eq!(paths(&v.vault_list), ["Wiki/w.md"]);
+    app.stop().await;
+}

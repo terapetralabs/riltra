@@ -4,6 +4,7 @@
 pub mod location;
 pub mod note;
 pub mod record;
+pub mod scan;
 
 /// The zone of a note is its top folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

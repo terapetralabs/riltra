@@ -928,7 +928,7 @@ impl RiltraMcp {
 
     #[tool(
         name = "riltra_vault_status",
-        description = "Where the Markdown vault is, how many notes each zone holds, and unsettled conflicts (same document as CLI `vault status`). When to call: before reading or writing notes. Not for: repository state; use riltra_repo_status. Read-only; creates nothing.",
+        description = "Where the Markdown vault is, how many notes each zone and project holds, and unsettled conflicts (same document as CLI `vault status`). When to call: before reading or writing notes. Not for: repository state; use riltra_repo_status. Read-only; creates nothing.",
         annotations(
             title = "Vault status",
             read_only_hint = true,

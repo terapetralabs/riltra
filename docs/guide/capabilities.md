@@ -1017,6 +1017,9 @@ for the request and 3 for the vault or its storage.
   1000 (`invalid_limit` otherwise), with `total`, `limit`, `offset` and
   `truncated`. `list` and `status` show the files outside the zones up to
   that limit, with `outside_zones_total`.
+- `status` also lists `projects` (`name`, `notes`) from the `projects` property
+  of notes in the zones, sorted by name and case-sensitive; a note counts once
+  per name. It shows the first 50 names, with `projects_total`.
 - Limits: 256 KiB per note (reads cut and say so, writes refuse), titles of 200
   characters, 64 projects per note, 10,000 notes per vault with omissions
   counted. Every command scans the files; no index is stored.

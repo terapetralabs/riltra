@@ -2,6 +2,7 @@
 //! `riltra vault`: command handlers and their single-line JSON. The read
 //! documents are shared with the MCP tools.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Read as _};
 use std::path::{Path, PathBuf};
 
@@ -169,6 +170,28 @@ fn coverage(s: &Scan) -> String {
     format!("\"complete\":{},\"omitted\":{}", s.complete, s.omitted)
 }
 
+/// Notes per project name, exact as `list --project` matches them; a note
+/// counts once per name. The first `limit` names, and how many there are.
+fn projects_json(s: &Scan, limit: usize) -> String {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for e in &s.entries {
+        let names: BTreeSet<&str> = e.note.props.projects.iter().map(String::as_str).collect();
+        for name in names {
+            *counts.entry(name).or_default() += 1;
+        }
+    }
+    let shown: Vec<String> = counts
+        .iter()
+        .take(limit)
+        .map(|(name, notes)| format!("{{\"name\":{},\"notes\":{notes}}}", text(name)))
+        .collect();
+    format!(
+        "\"projects\":[{}],\"projects_total\":{}",
+        shown.join(","),
+        counts.len()
+    )
+}
+
 pub fn status(home: &Path) -> Result<String, Refusal> {
     let reader = Reader::open(home)?;
     let s = reader.scan()?;
@@ -178,12 +201,13 @@ pub fn status(home: &Path) -> Result<String, Refusal> {
         None => Vec::new(),
     };
     Ok(format!(
-        "{{\"vault_id\":{},\"path\":{},\"notes\":{{\"Scratch\":{},\"Workspace\":{},\"Wiki\":{}}},{},{},\"conflicts\":{}}}",
+        "{{\"vault_id\":{},\"path\":{},\"notes\":{{\"Scratch\":{},\"Workspace\":{},\"Wiki\":{}}},{},{},{},\"conflicts\":{}}}",
         text(&reader.vault.id),
         text(&reader.vault.root.to_string_lossy()),
         count(Zone::Scratch),
         count(Zone::Workspace),
         count(Zone::Wiki),
+        projects_json(&s, index::DEFAULT_SEARCH_LIMIT),
         coverage(&s),
         outside_json(&s, index::DEFAULT_SEARCH_LIMIT),
         list_of(&conflicts)

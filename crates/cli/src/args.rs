@@ -10,7 +10,7 @@ pub struct ChangesArgs {
     pub limit: usize,
 }
 
-use crate::vault::Zone;
+use crate::vault::{Page, Zone};
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -124,12 +124,14 @@ pub enum VaultOp {
     List {
         zone: Option<Zone>,
         project: Option<String>,
+        page: Page,
     },
     Read {
         path: String,
     },
     Search {
         query: String,
+        page: Page,
     },
     Links {
         path: String,
@@ -1526,8 +1528,9 @@ fn parse_vault(args: &[String]) -> Result<VaultOp, String> {
     );
     let flags: &[&str] = match sub {
         "init" => &["--path"],
-        "status" | "read" | "search" | "links" | "backlinks" | "delete" => &[],
-        "list" => &["--zone", "--project"],
+        "status" | "read" | "links" | "backlinks" | "delete" => &[],
+        "search" => &["--limit", "--offset"],
+        "list" => &["--zone", "--project", "--limit", "--offset"],
         "create" => &["--zone", "--name", "--file"],
         "update" => &["--expected-hash", "--file"],
         "move" => &["--to"],
@@ -1566,6 +1569,15 @@ fn parse_vault(args: &[String]) -> Result<VaultOp, String> {
             .find(|z| z.as_str() == text)
             .ok_or_else(crate::usage)
     };
+    let number = |flag: &str| {
+        value(flag)
+            .map(|v| v.parse::<usize>().map_err(|_| crate::usage()))
+            .transpose()
+    };
+    let page = Page {
+        limit: number("--limit")?,
+        offset: number("--offset")?,
+    };
     Ok(match sub {
         "init" => VaultOp::Init {
             path: need("--path")?,
@@ -1574,9 +1586,13 @@ fn parse_vault(args: &[String]) -> Result<VaultOp, String> {
         "list" => VaultOp::List {
             zone: value("--zone").map(zone).transpose()?,
             project: value("--project"),
+            page,
         },
         "read" => VaultOp::Read { path: target },
-        "search" => VaultOp::Search { query: target },
+        "search" => VaultOp::Search {
+            query: target,
+            page,
+        },
         "links" => VaultOp::Links { path: target },
         "backlinks" => VaultOp::Backlinks { path: target },
         "create" => VaultOp::Create {
@@ -1627,7 +1643,7 @@ fn take_value(args: &[String], i: &mut usize, flag: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{parse, Command, KnowledgeOp, SemanticOp, VaultOp};
-    use crate::vault::Zone;
+    use crate::vault::{Page, Zone};
 
     fn p(args: &[&str]) -> Result<Command, String> {
         parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
@@ -1644,6 +1660,7 @@ mod tests {
                 VaultOp::List {
                     zone: Some(Zone::Wiki),
                     project: Some(text("p")),
+                    page: Page::default(),
                 },
             ),
             (
@@ -1656,6 +1673,7 @@ mod tests {
                 &["search", "two words"],
                 VaultOp::Search {
                     query: text("two words"),
+                    page: Page::default(),
                 },
             ),
             (&["links", "a"], VaultOp::Links { path: text("a") }),

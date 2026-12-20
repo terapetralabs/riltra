@@ -9,9 +9,9 @@ use super::location::{self, Vault};
 use super::note::{parse_note, Note, MAX_NOTE_BYTES};
 use super::record::{self, OriginInfo};
 use super::scan::{self, Entry, Resolution, Scan};
-use super::{backup, write, Refusal, Writer, Zone};
+use super::{backup, write, Page, Refusal, Writer, Zone};
 use crate::args::VaultOp;
-use crate::{json, paths};
+use crate::{index, json, paths};
 
 /// Debug builds let tests stand in for a terminal; release builds ignore it.
 pub fn is_interactive(debug: bool, env: Option<&str>, stdin_is_terminal: bool) -> bool {
@@ -137,6 +137,34 @@ impl Reader {
     }
 }
 
+/// The page of `entries` and the keys that say how much there is.
+fn page_json(reader: &Reader, entries: &[&Entry], page: Page) -> Result<String, Refusal> {
+    let limit = page.limit.unwrap_or(index::DEFAULT_SEARCH_LIMIT);
+    if !(1..=index::MAX_SEARCH_LIMIT).contains(&limit) {
+        return Err(Refusal::new(
+            "invalid_limit",
+            format!("limit is 1 to {}", index::MAX_SEARCH_LIMIT),
+        ));
+    }
+    let offset = page.offset.unwrap_or(0);
+    let shown = entries.iter().skip(offset).take(limit).copied();
+    Ok(format!(
+        "\"notes\":{},\"total\":{},\"limit\":{limit},\"offset\":{offset},\"truncated\":{}",
+        reader.notes_json(shown)?,
+        entries.len(),
+        offset.saturating_add(limit) < entries.len()
+    ))
+}
+
+/// Files outside the zones: the first `limit`, and how many there are.
+fn outside_json(s: &Scan, limit: usize) -> String {
+    format!(
+        "\"outside_zones\":{},\"outside_zones_total\":{}",
+        list_of(s.outside_zones.iter().take(limit)),
+        s.outside_zones.len()
+    )
+}
+
 fn coverage(s: &Scan) -> String {
     format!("\"complete\":{},\"omitted\":{}", s.complete, s.omitted)
 }
@@ -150,30 +178,39 @@ pub fn status(home: &Path) -> Result<String, Refusal> {
         None => Vec::new(),
     };
     Ok(format!(
-        "{{\"vault_id\":{},\"path\":{},\"notes\":{{\"Scratch\":{},\"Workspace\":{},\"Wiki\":{}}},{},\"outside_zones\":{},\"conflicts\":{}}}",
+        "{{\"vault_id\":{},\"path\":{},\"notes\":{{\"Scratch\":{},\"Workspace\":{},\"Wiki\":{}}},{},{},\"conflicts\":{}}}",
         text(&reader.vault.id),
         text(&reader.vault.root.to_string_lossy()),
         count(Zone::Scratch),
         count(Zone::Workspace),
         count(Zone::Wiki),
         coverage(&s),
-        list_of(&s.outside_zones),
+        outside_json(&s, index::DEFAULT_SEARCH_LIMIT),
         list_of(&conflicts)
     ))
 }
 
-pub fn list(home: &Path, zone: Option<Zone>, project: Option<&str>) -> Result<String, Refusal> {
+pub fn list(
+    home: &Path,
+    zone: Option<Zone>,
+    project: Option<&str>,
+    page: Page,
+) -> Result<String, Refusal> {
     let reader = Reader::open(home)?;
     let s = reader.scan()?;
-    let wanted = s.entries.iter().filter(|e| {
-        zone.is_none_or(|z| e.zone == z)
-            && project.is_none_or(|p| e.note.props.projects.iter().any(|have| have == p))
-    });
+    let wanted: Vec<&Entry> = s
+        .entries
+        .iter()
+        .filter(|e| {
+            zone.is_none_or(|z| e.zone == z)
+                && project.is_none_or(|p| e.note.props.projects.iter().any(|have| have == p))
+        })
+        .collect();
     Ok(format!(
-        "{{\"notes\":{},{},\"outside_zones\":{}}}",
-        reader.notes_json(wanted)?,
+        "{{{},{},{}}}",
+        page_json(&reader, &wanted, page)?,
         coverage(&s),
-        list_of(&s.outside_zones)
+        outside_json(&s, page.limit.unwrap_or(index::DEFAULT_SEARCH_LIMIT))
     ))
 }
 
@@ -216,13 +253,13 @@ pub fn read(home: &Path, path: &str) -> Result<String, Refusal> {
     ))
 }
 
-pub fn search(home: &Path, query: &str) -> Result<String, Refusal> {
+pub fn search(home: &Path, query: &str, page: Page) -> Result<String, Refusal> {
     let reader = Reader::open(home)?;
     let s = reader.scan()?;
     Ok(format!(
-        "{{\"query\":{},\"notes\":{},{}}}",
+        "{{\"query\":{},{},{}}}",
         text(query),
-        reader.notes_json(scan::search(&s, query))?,
+        page_json(&reader, &scan::search(&s, query), page)?,
         coverage(&s)
     ))
 }
@@ -340,9 +377,13 @@ fn document(home: PathBuf, op: VaultOp) -> Result<String, Refusal> {
     let open = || location::open(&home);
     match op {
         VaultOp::Status => status(&home),
-        VaultOp::List { zone, project } => list(&home, zone, project.as_deref()),
+        VaultOp::List {
+            zone,
+            project,
+            page,
+        } => list(&home, zone, project.as_deref(), page),
         VaultOp::Read { path } => read(&home, &path),
-        VaultOp::Search { query } => search(&home, &query),
+        VaultOp::Search { query, page } => search(&home, &query, page),
         VaultOp::Links { path } => links(&home, &path),
         VaultOp::Backlinks { path } => backlinks(&home, &path),
         VaultOp::Init { path } => {

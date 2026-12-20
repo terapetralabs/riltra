@@ -64,6 +64,13 @@ impl Origin {
     }
 }
 
+/// Which part of a note list to return; unset fields take the defaults.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Page {
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
 /// Why an operation was refused. `code` is part of the CLI and MCP contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {

@@ -198,7 +198,7 @@ fn percent_decode(text: &str) -> String {
 }
 
 /// A Markdown link's path, relative to the note's folder or (leading `/`) the vault.
-fn resolve_path(s: &Scan, from: &str, target: &str) -> Resolution {
+fn resolve_path(s: &Scan, from: &str, target: &str, moved: Option<(&str, &str)>) -> Resolution {
     let target = percent_decode(target.split('#').next().unwrap_or(""));
     let mut stack: Vec<&str> = match from.rsplit_once('/') {
         Some((folder, _)) if !target.starts_with('/') => folder.split('/').collect(),
@@ -216,6 +216,14 @@ fn resolve_path(s: &Scan, from: &str, target: &str) -> Resolution {
         }
     }
     let path = stack.join("/");
+    if let Some((old, new)) = moved {
+        if path.eq_ignore_ascii_case(new) {
+            return Resolution::One(new.to_string());
+        }
+        if path.eq_ignore_ascii_case(old) {
+            return Resolution::Broken;
+        }
+    }
     let matches = s.paths.get(&path.to_lowercase());
     match matches.and_then(|m| m.iter().find(|&&i| s.entries[i].path == path)) {
         Some(&exact) => Resolution::One(s.entries[exact].path.clone()),
@@ -225,16 +233,34 @@ fn resolve_path(s: &Scan, from: &str, target: &str) -> Resolution {
 
 /// Every link of one note as (target as written, where it leads).
 pub fn outgoing(s: &Scan, entry: &Entry) -> Vec<(String, Resolution)> {
-    let wiki = entry
-        .note
-        .wikilinks
-        .iter()
-        .map(|t| (t.clone(), resolve_link(s, t)));
+    links_from(s, entry, None)
+}
+
+/// `outgoing` as it would read after the note `old` is moved to `new`.
+pub fn outgoing_after(s: &Scan, entry: &Entry, old: &str, new: &str) -> Vec<(String, Resolution)> {
+    links_from(s, entry, Some((old, new)))
+}
+
+fn links_from(s: &Scan, entry: &Entry, moved: Option<(&str, &str)>) -> Vec<(String, Resolution)> {
+    let renamed = |path: String| match moved {
+        Some((old, new)) if path == old => new.to_string(),
+        _ => path,
+    };
+    let base = renamed(entry.path.clone());
+    // A `[[name]]` link follows the note wherever it goes.
+    let wiki = entry.note.wikilinks.iter().map(|t| {
+        let found = match resolve_link(s, t) {
+            Resolution::One(path) => Resolution::One(renamed(path)),
+            Resolution::Many(paths) => Resolution::Many(paths.into_iter().map(renamed).collect()),
+            Resolution::Broken => Resolution::Broken,
+        };
+        (t.clone(), found)
+    });
     let markdown = entry
         .note
         .md_links
         .iter()
-        .map(|t| (t.clone(), resolve_path(s, &entry.path, t)));
+        .map(|t| (t.clone(), resolve_path(s, &base, t, moved)));
     wiki.chain(markdown).collect()
 }
 

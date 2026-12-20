@@ -984,8 +984,8 @@ between `---` lines (`title`, `projects`, `origin`, `created`, `updated`,
 
 ```text
 riltra vault init --path <dir>
-riltra vault status | list [--zone <zone>] [--project <name>]
-riltra vault read|links|backlinks <note>  |  vault search <text>
+riltra vault status | list [--zone <zone>] [--project <name>] [--limit <n>] [--offset <n>]
+riltra vault read|links|backlinks <note>  |  vault search <text> [--limit <n>] [--offset <n>]
 riltra vault create --zone <zone> --name <name> --file <path>
 riltra vault update <note> --expected-hash <sha256> --file <path>
 riltra vault move <note> --to <zone>  |  vault delete <note>
@@ -1001,13 +1001,20 @@ for the request and 3 for the vault or its storage.
   recorded with origin `unknown`, never `human`.
 - Promotion: Scratch to Workspace needs a title and a project; Workspace to
   Wiki needs a title, at least one link in or out that names one note, no
-  broken or ambiguous link, and a complete scan. Moving down has no rules.
+  broken or ambiguous link, and a complete scan. Both promotions judge links
+  as they would read at the destination and refuse a move that would break a
+  relative link in the note or a path link pointing to it. Moving down has no
+  rules.
 - `delete` moves the note to `.trash/`. Nothing is removed for good and
   nothing expires.
 - Who wrote what is kept in `RILTRA_HOME/vault/<id>.db`, bound to the SHA-256
   of the content. It cannot be rebuilt from the files: back it up with
   `vault backup`. Content with no matching record is "changed outside Riltra,
   writer unknown".
+- `list` and `search` (CLI and MCP) return 50 notes by default and at most
+  1000 (`invalid_limit` otherwise), with `total`, `limit`, `offset` and
+  `truncated`. `list` and `status` show the files outside the zones up to
+  that limit, with `outside_zones_total`.
 - Limits: 256 KiB per note (reads cut and say so, writes refuse), titles of 200
   characters, 64 projects per note, 10,000 notes per vault with omissions
   counted. Every command scans the files; no index is stored.
@@ -1016,8 +1023,8 @@ for the request and 3 for the vault or its storage.
   read could not show in full (`too_large`, or `not_utf8`).
 - MCP: `riltra mcp --all-tools` lists five read tools (`riltra_note_list`,
   `riltra_note_read`, `riltra_note_search`, `riltra_note_links`,
-  `riltra_vault_status`). `riltra mcp --vault-write` adds `riltra_note_create`
-  and `riltra_note_update`, which write only in Scratch and update only what
+  `riltra_vault_status`). `riltra mcp --vault-write` lists those five too and
+  adds `riltra_note_create` and `riltra_note_update`, which write only in Scratch and update only what
   the agent wrote and nobody changed since.
 
 Two limits to know before relying on this:

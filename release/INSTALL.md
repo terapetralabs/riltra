@@ -110,7 +110,7 @@ without touching your own registry.
 
 `riltra mcp` serves twenty-seven tools over stdio (twenty-six read-only ones and the
 provider-backed `riltra_code_semantic`, which stays off until an operator sets
-`RILTRA_LSP_SERVER` to a language server's absolute path). By default the server lists nine core tools; `riltra mcp --all-tools` lists all twenty-seven, and `--vault-write` adds two Scratch note write tools. An OpenCode
+`RILTRA_LSP_SERVER` to a language server's absolute path). By default the server lists nine core tools; `riltra mcp --all-tools` lists all twenty-seven, and `--vault-write` adds two Scratch note write tools and lists the vault read tools. An OpenCode
 configuration entry looks like:
 
 ```json

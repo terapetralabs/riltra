@@ -14,7 +14,7 @@ use super::note::{
     parse_note, set_origin, validate_note_name, MAX_NOTE_BYTES, MAX_PROJECTS, MAX_TITLE_CHARS,
 };
 use super::record::{self, Action, NewRevision};
-use super::scan::{self, Resolution, Scan};
+use super::scan::{self, Entry, Resolution, Scan};
 use super::{Origin, Refusal, Writer, Zone};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -347,6 +347,8 @@ pub fn promotion_gaps(s: &Scan, path: &str, to: Zone) -> Result<Vec<String>, Ref
         .find(|e| e.path == path)
         .ok_or_else(|| missing(path))?;
     let mut gaps = Vec::new();
+    let rest = path.split_once('/').map_or(path, |(_, rest)| rest);
+    let dest = format!("{}/{rest}", to.as_str());
     match (entry.zone, to) {
         (from, to) if from == to => gaps.push("other_zone".to_string()),
         (Zone::Scratch, Zone::Workspace) => {
@@ -366,9 +368,10 @@ pub fn promotion_gaps(s: &Scan, path: &str, to: Zone) -> Result<Vec<String>, Ref
                 gaps.push("title".to_string());
             }
             let mut linked = !scan::backlinks(s, path).is_empty();
-            for (target, resolution) in scan::outgoing(s, entry) {
+            // Judged from the destination: relative links change meaning there.
+            for (target, resolution) in scan::outgoing_after(s, entry, path, &dest) {
                 match resolution {
-                    Resolution::One(other) => linked |= other != path,
+                    Resolution::One(other) => linked |= other != dest,
                     Resolution::Many(_) => gaps.push(format!("ambiguous_link: {target}")),
                     Resolution::Broken => gaps.push(format!("broken_link: {target}")),
                 }
@@ -378,9 +381,39 @@ pub fn promotion_gaps(s: &Scan, path: &str, to: Zone) -> Result<Vec<String>, Ref
             }
         }
         // Moving down has no requirements.
-        _ => {}
+        _ => return Ok(gaps),
+    }
+    let promotes = matches!(
+        (entry.zone, to),
+        (Zone::Scratch, Zone::Workspace) | (Zone::Workspace, Zone::Wiki)
+    );
+    if promotes {
+        broken_by_move(s, entry, &dest, to, &mut gaps);
     }
     Ok(gaps)
+}
+
+/// Links that resolve now and would not after the move.
+fn broken_by_move(s: &Scan, moved: &Entry, dest: &str, to: Zone, gaps: &mut Vec<String>) {
+    for other in &s.entries {
+        let before = scan::outgoing(s, other);
+        let after = scan::outgoing_after(s, other, &moved.path, dest);
+        for ((target, was), (_, now)) in before.into_iter().zip(after) {
+            let Resolution::One(was) = was else {
+                continue;
+            };
+            let wanted = if was == moved.path { dest } else { &was };
+            if now == Resolution::One(wanted.to_string()) {
+                continue;
+            }
+            if other.path != moved.path {
+                gaps.push(format!("broken_inbound: {}: {target}", other.path));
+            } else if to == Zone::Workspace {
+                // The Wiki rules already list every broken link of the note.
+                gaps.push(format!("broken_link: {target}"));
+            }
+        }
+    }
 }
 
 /// Promotion, demotion and delete are for a human at a terminal.
@@ -1068,6 +1101,48 @@ mod tests {
         let moved = move_note(&v, Writer::CliTty, "Scratch/Caf\u{e9}.md", Zone::Workspace);
         assert_eq!(code(moved), "target_exists");
         assert_eq!(read(&v, "Workspace/Cafe\u{301}.md"), "theirs");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn promotion_refuses_links_that_the_move_would_break() {
+        let (base, v) = vault("vault-move-links");
+        put(&v, "Workspace/a.md", "# A\n[b](b.md)\n");
+        put(&v, "Workspace/b.md", "x");
+        assert_eq!(
+            gaps(&v, "Workspace/a.md", Zone::Wiki),
+            ["broken_link: b.md", "link"]
+        );
+        let refused = move_note(&v, Writer::CliTty, "Workspace/a.md", Zone::Wiki);
+        assert_eq!(code(refused), "requirement_unmet");
+        assert!(v.root.join("Workspace/a.md").is_file());
+
+        // A link from another note to the moved one.
+        put(&v, "Workspace/a.md", "# A\n[[b]]\n");
+        put(&v, "Workspace/c.md", "[a](a.md)\n");
+        assert_eq!(
+            gaps(&v, "Workspace/a.md", Zone::Wiki),
+            ["broken_inbound: Workspace/c.md: a.md"]
+        );
+
+        // Links that survive the move are fine, and moving down stays free.
+        put(&v, "Workspace/a.md", "# A\n[b](/Workspace/b.md)\n");
+        put(&v, "Workspace/c.md", "[[a]]\n");
+        move_note(&v, Writer::CliTty, "Workspace/a.md", Zone::Wiki).unwrap();
+        put(&v, "Wiki/d.md", "[e](e.md)\n");
+        put(&v, "Wiki/e.md", "x");
+        assert!(gaps(&v, "Wiki/d.md", Zone::Scratch).is_empty());
+
+        put(
+            &v,
+            "Scratch/s.md",
+            "---\nprojects: p\n---\n# S\n[t](t.md)\n",
+        );
+        put(&v, "Scratch/t.md", "x");
+        assert_eq!(
+            gaps(&v, "Scratch/s.md", Zone::Workspace),
+            ["broken_link: t.md"]
+        );
         std::fs::remove_dir_all(base).unwrap();
     }
 }

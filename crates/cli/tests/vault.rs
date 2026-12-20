@@ -494,7 +494,8 @@ fn write_tools_are_listed_and_callable_only_with_the_flag() {
     assert_eq!((listed(&tools, &READS), listed(&tools, &WRITES)), (5, 2));
     let mut only_writes = Mcp::start(&s, &["--vault-write"]);
     let tools = only_writes.tools();
-    assert_eq!((tools.len(), listed(&tools, &WRITES)), (11, 2));
+    assert_eq!((listed(&tools, &READS), listed(&tools, &WRITES)), (5, 2));
+    assert_eq!(tools.len(), 16, "{tools:?}");
 
     // Health names the same tools that tools/list offers.
     for (mcp, writes) in [(&mut all, 0), (&mut writing, 2)] {
@@ -588,4 +589,83 @@ fn mcp_reads_without_a_vault_create_nothing() {
     assert_eq!(mcp.refusal("riltra_note_create", note), "vault_missing");
     assert!(!s.base.join("home").join("vault.json").exists());
     assert!(!s.base.join("home").join("vault").exists());
+}
+
+#[test]
+fn list_and_search_are_paged_and_say_when_cut() {
+    let s = Sandbox::init("page");
+    for i in 0..51 {
+        let path = s.base.join(format!("notes/Scratch/n{i:02}.md"));
+        std::fs::write(path, "needle\n").unwrap();
+    }
+    let count = |v: &Value| v["notes"].as_array().unwrap().len();
+    for command in [vec!["list"], vec!["search", "needle"]] {
+        let with = |extra: &[&'static str]| [command.as_slice(), extra].concat();
+        let first = s.ok(&with(&[]), None);
+        assert_eq!(
+            (count(&first), &first["total"]),
+            (50, &51.into()),
+            "{command:?}"
+        );
+        assert_eq!(
+            (&first["limit"], &first["truncated"]),
+            (&50.into(), &true.into())
+        );
+        let last = s.ok(&with(&["--offset", "50"]), None);
+        assert_eq!((count(&last), &last["truncated"]), (1, &false.into()));
+        assert_eq!(last["notes"][0]["path"], "Scratch/n50.md");
+        let two = s.ok(&with(&["--limit", "2", "--offset", "1"]), None);
+        assert_eq!((count(&two), &two["offset"]), (2, &1.into()));
+        let past = s.ok(&with(&["--offset", "99"]), None);
+        assert_eq!((count(&past), &past["truncated"]), (0, &false.into()));
+        for bad in ["0", "1001"] {
+            s.refused(&with(&["--limit", bad]), None, 2, "invalid_limit");
+        }
+    }
+    let mut mcp = Mcp::start(&s, &["--all-tools"]);
+    for (tool, arguments, cli) in [
+        (
+            "riltra_note_list",
+            serde_json::json!({"limit": 2, "offset": 1}),
+            vec!["list", "--limit", "2", "--offset", "1"],
+        ),
+        (
+            "riltra_note_search",
+            serde_json::json!({"query": "needle", "limit": 3}),
+            vec!["search", "needle", "--limit", "3"],
+        ),
+    ] {
+        let text = mcp.text(tool, arguments);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            s.ok(&cli, None)
+        );
+    }
+    assert_eq!(
+        mcp.refusal("riltra_note_list", serde_json::json!({"limit": 1001})),
+        "invalid_limit"
+    );
+}
+
+#[test]
+fn files_outside_the_zones_are_counted_and_capped() {
+    let s = Sandbox::init("outside");
+    for i in 0..60 {
+        let path = s.base.join(format!("notes/root{i:02}.md"));
+        std::fs::write(path, "x\n").unwrap();
+    }
+    let shown = |v: &Value| v["outside_zones"].as_array().unwrap().len();
+    for command in [&["list"][..], &["status"]] {
+        let v = s.ok(command, None);
+        assert_eq!(
+            (shown(&v), &v["outside_zones_total"]),
+            (50, &60.into()),
+            "{command:?}"
+        );
+    }
+    let small = s.ok(&["list", "--limit", "2"], None);
+    assert_eq!(
+        (shown(&small), &small["outside_zones_total"]),
+        (2, &60.into())
+    );
 }

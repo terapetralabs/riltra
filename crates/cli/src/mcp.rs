@@ -457,6 +457,10 @@ struct NoteListInput {
     zone: Option<String>,
     /// Only notes carrying this project tag.
     project: Option<String>,
+    /// Maximum notes to return (default 50, maximum 1000).
+    limit: Option<usize>,
+    /// Notes to skip before returning results (default 0).
+    offset: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -473,6 +477,10 @@ struct NotePathInput {
 struct NoteSearchInput {
     /// Text to find in titles, then bodies; case-insensitive.
     query: String,
+    /// Maximum notes to return (default 50, maximum 1000).
+    limit: Option<usize>,
+    /// Notes to skip before returning results (default 0).
+    offset: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -496,6 +504,15 @@ struct NoteUpdateInput {
     /// The whole new Markdown text.
     content: String,
 }
+
+/// Also listed with `--vault-write`: writing needs a way to find and read notes.
+const VAULT_READ_TOOLS: [&str; 5] = [
+    "riltra_note_links",
+    "riltra_note_list",
+    "riltra_note_read",
+    "riltra_note_search",
+    "riltra_vault_status",
+];
 
 /// Listed only with `--vault-write`; without it a call answers `write_disabled`.
 const VAULT_WRITE_TOOLS: [&str; 2] = ["riltra_note_create", "riltra_note_update"];
@@ -942,7 +959,11 @@ impl RiltraMcp {
     ) -> CallToolResult {
         vault_tool(move |home| {
             let zone = zone_named(input.zone.as_deref())?;
-            vault::cli::list(&home, zone, input.project.as_deref())
+            let page = vault::Page {
+                limit: input.limit,
+                offset: input.offset,
+            };
+            vault::cli::list(&home, zone, input.project.as_deref(), page)
         })
         .await
     }
@@ -978,7 +999,14 @@ impl RiltraMcp {
         &self,
         Parameters(input): Parameters<NoteSearchInput>,
     ) -> CallToolResult {
-        vault_tool(move |home| vault::cli::search(&home, &input.query)).await
+        vault_tool(move |home| {
+            let page = vault::Page {
+                limit: input.limit,
+                offset: input.offset,
+            };
+            vault::cli::search(&home, &input.query, page)
+        })
+        .await
     }
 
     #[tool(
@@ -1099,7 +1127,9 @@ impl ServerHandler for RiltraMcp {
             if VAULT_WRITE_TOOLS.contains(&name) {
                 vault_write
             } else {
-                self.all_tools || CORE_TOOLS.contains(&name)
+                self.all_tools
+                    || CORE_TOOLS.contains(&name)
+                    || (vault_write && VAULT_READ_TOOLS.contains(&name))
             }
         });
         if self.compact {

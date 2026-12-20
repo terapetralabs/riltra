@@ -2,6 +2,7 @@
 //! Markdown vault with three zones (RILTRA_UI_DESIGN, "Amandemen konsep v2").
 
 pub mod note;
+pub mod record;
 
 /// The zone of a note is its top folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

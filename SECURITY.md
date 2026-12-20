@@ -17,6 +17,10 @@ you configure explicitly, and Riltra never starts one by default:
   is configured, the MCP server is not read-only as a whole. Riltra itself makes
   no network call through either path.
 
+The MCP server can also write when you start it with `riltra mcp --vault-write`:
+an agent can then create notes, and update its own, in the `Scratch` zone of your
+Markdown vault. Without that option it cannot change vault notes.
+
 ## Supported versions
 
 Riltra is pre-1.0 (`0.1.0` was the first pre-release). Security fixes land on

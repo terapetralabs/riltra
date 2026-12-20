@@ -973,7 +973,9 @@ reports the fallback reason. Official packages do not include this feature.
 See the [local inference guide](../semantic-inference.md) for setup and its
 limits.
 
-## Markdown vault (unreleased; not in 0.4.7)
+<a id="markdown-vault-unreleased-not-in-047"></a>
+
+## Markdown vault
 
 Plain `.md` notes in a folder you choose, outside every registered repository.
 The zone is the top folder, named exactly `Scratch`, `Workspace` or `Wiki`.
@@ -1043,7 +1045,7 @@ Two limits to know before relying on this:
 
 ## MCP and trust boundary
 
-`riltra mcp` serves twenty-seven local stdio tools (two more with `--vault-write`, see the vault section); by default it lists nine core tools, and `riltra mcp --all-tools` lists all of them. Twenty-six read repository,
+`riltra mcp` serves twenty-seven local stdio tools (two more with `--vault-write`, see the vault section); by default it lists nine core tools, and `riltra mcp --all-tools` lists all twenty-seven. Twenty-six read repository,
 index, code, text-in-files, knowledge, project overview, area map, selected-anchor packet, change-check, documents-linked-to-code and vault note data. The remaining tool,
 `riltra_code_semantic`, starts the language server configured by the
 operator. That process may write a cache, run project tools, or reach the
@@ -1087,7 +1089,7 @@ and client configuration. For the core and provider security details, read the
 
 ## Compatibility
 
-The `0.4.x` CLI exit codes, JSON key order, and MCP tool names are
+The `0.5.x` CLI exit codes, JSON key order, and MCP tool names are
 covered by the compatibility notes in the [README](../../README.md#stability-pre-10).
 The on-disk index schema is versioned; an unsupported schema is refused rather
 than silently read as current.

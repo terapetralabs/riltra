@@ -3,8 +3,10 @@
   import { tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import Changes from "./Changes.svelte";
   import Code from "./Code.svelte";
+  import Icon from "./Icon.svelte";
   import Knowledge from "./Knowledge.svelte";
   import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
@@ -16,6 +18,10 @@
   let view = $state<View | null>(null);
   let settings = $state(false);
   let problem = $state("");
+  let searches = $state(0);
+  // The window has no native title bar: the header is it, and these are its buttons.
+  const windowDo = (action: "minimize" | "toggleMaximize" | "close") =>
+    getCurrentWindow()[action]().catch((e) => (problem = String(e)));
 
   const show = (next: View | null) => {
     if (next && (!view || next.seq > view.seq)) view = next;
@@ -92,6 +98,7 @@
       return;
     }
     if (vault) {
+      searches += 1;
       call("vault_search", { text });
       return;
     }
@@ -138,6 +145,7 @@
   const openable = $derived(view?.folder.state === "ready" || view?.folder.state === "empty");
   const vault = $derived(screen === "vault" && openable);
   const noRepo = $derived(screen === "vault" && !view?.repo);
+  const views = [["overview", "Overview"], ["changes", "Changes"], ["code", "Code"], ["knowledge", "Knowledge"], ["vault", "Vault"]] as const;
   const repo = $derived(view?.repos.find((r) => r.name === view?.repo));
   const plain = (path: string) => path.replace(/^\\\\\?\\/, "");
   const sameHome = $derived(view && view.folder_origin !== "Default");
@@ -193,7 +201,22 @@
   {/if}
 {/snippet}
 
-<header>
+<nav class="rail" aria-label="Views" data-tauri-drag-region>
+  {#each views as [id, label] (id)}
+    <button
+      id={`nav-${id}`}
+      title={label}
+      aria-label={label}
+      disabled={id === "vault" ? !openable : noRepo}
+      aria-current={screen === id ? "page" : undefined}
+      onclick={() => call("navigate", { screen: id })}
+    ><Icon name={id} /></button>
+  {/each}
+  <button id="settings" class="rail-end" title="Settings" aria-label="Settings" aria-expanded={settings} onclick={() => (settings = !settings)}><Icon name="settings" /></button>
+</nav>
+
+<div class="content">
+<header data-tauri-drag-region>
   <label>
     Repository
     <select
@@ -209,13 +232,6 @@
   <nav aria-label="Navigation history">
     <button id="history-back" disabled={!view?.can_go_back} onclick={() => call("back")}>Back</button>
     <button id="history-forward" disabled={!view?.can_go_forward} onclick={() => call("forward")}>Forward</button>
-  </nav>
-  <nav aria-label="Views">
-    <button id="nav-overview" disabled={noRepo} aria-current={screen === "overview" ? "page" : undefined} onclick={() => call("navigate", { screen: "overview" })}>Overview</button>
-    <button id="nav-changes" disabled={noRepo} aria-current={screen === "changes" ? "page" : undefined} onclick={() => call("navigate", { screen: "changes" })}>Changes</button>
-    <button id="nav-code" disabled={noRepo} aria-current={screen === "code" ? "page" : undefined} onclick={() => call("navigate", { screen: "code" })}>Code</button>
-    <button id="nav-knowledge" disabled={noRepo} aria-current={screen === "knowledge" ? "page" : undefined} onclick={() => call("navigate", { screen: "knowledge" })}>Knowledge</button>
-    <button id="nav-vault" disabled={!openable} aria-current={screen === "vault" ? "page" : undefined} onclick={() => call("navigate", { screen: "vault" })}>Vault</button>
   </nav>
   <form role="search" onsubmit={search}>
     <input
@@ -242,7 +258,7 @@
     {/if}
     {#if asPath}<span id="query-hint" class="muted">Matched byte for byte</span>{/if}
   </form>
-  <span id="index-status" class="grow">
+  <span id="index-status" class="grow" data-tauri-drag-region>
     {#if view?.repo && !vault}
       Index:
       {view.status.state === "done"
@@ -252,8 +268,12 @@
   </span>
   {#if view && busy(view.status)}<button id="cancel-status" onclick={() => call("cancel", { target: "status" })}>Cancel status</button>{/if}
   <button id="reload" disabled={!view?.repo && !vault} onclick={() => call("reload")}>Reload data</button>
-  <button id="settings" aria-expanded={settings} onclick={() => (settings = !settings)}>Settings</button>
 </header>
+<div class="win">
+  <button id="win-minimize" title="Minimize" aria-label="Minimize" onclick={() => windowDo("minimize")}><Icon name="minimize" /></button>
+  <button id="win-maximize" title="Maximize or restore" aria-label="Maximize or restore" onclick={() => windowDo("toggleMaximize")}><Icon name="maximize" /></button>
+  <button id="win-close" title="Close" aria-label="Close" onclick={() => windowDo("close")}><Icon name="close" /></button>
+</div>
 
 <p class="visually-hidden" aria-live="polite">{announcement}</p>
 {#if problem}<p class="strip err" role="alert">{problem}</p>{/if}
@@ -293,7 +313,7 @@
 
 {#if view && vault}
   <main id="workspace" tabindex="-1">
-    {#key view.folder_path}<Vault {view} {call} clearSearch={() => (text = "")} />{/key}
+    {#key view.folder_path}<Vault {view} {call} {searches} clearSearch={() => (text = "")} />{/key}
   </main>
 {:else if view && ready}
   {#if strip && view.repo}
@@ -343,3 +363,4 @@
     {/if}
   </main>
 {/if}
+</div>

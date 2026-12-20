@@ -1147,6 +1147,11 @@ impl<E: Fn(View)> Session<E> {
                 self.remember(self.view.screen, false);
                 self.publish();
             }
+            Cmd::Reload if self.view.screen == Screen::Vault => {
+                self.drop_panels(&OF_VAULT).await;
+                self.ask_vault();
+                self.publish();
+            }
             Cmd::Reload => {
                 if self.view.repo.is_some() {
                     self.enqueue(Target::Status);

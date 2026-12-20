@@ -2970,3 +2970,152 @@ async fn vault_note_gone_is_not_found() {
     assert!(matches!(v.vault_list, Panel::Done { .. }));
     app.stop().await;
 }
+
+/// Enough notes that a scan is still running when the next command arrives.
+fn large_vault(fx: &Fixture, home: &str, dir: &str, prefix: &str) {
+    let root = fx.vault(home, dir, &[]);
+    for i in 0..3000 {
+        std::fs::write(root.join(format!("Scratch/{prefix}{i:04}.md")), "x\n").unwrap();
+    }
+}
+
+fn loading(v: &View) -> bool {
+    v.vault_list == Panel::Loading
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_cancel_and_timeout_can_be_asked_again() {
+    let fx = Fixture::new("vault-cancel");
+    large_vault(&fx, "home", "notes", "n");
+    let mut app = fx.app(Some("home"));
+    app.vault().await;
+
+    app.send(Cmd::VaultZone(Some("Scratch".into())));
+    app.until("running", loading).await;
+    app.send(Cmd::Cancel(Target::VaultList));
+    app.until("cancelled", |v| v.vault_list == Panel::Cancelled)
+        .await;
+    app.send(Cmd::Again(Target::VaultList));
+    app.until("again", |v| matches!(v.vault_list, Panel::Done { .. }))
+        .await;
+
+    app.send(Cmd::Timeout(Duration::from_millis(1)));
+    app.send(Cmd::VaultZone(None));
+    app.until("timed out", |v| v.vault_list == Panel::TimedOut)
+        .await;
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    app.send(Cmd::Again(Target::VaultList));
+    app.until("after timeout", |v| {
+        matches!(v.vault_list, Panel::Done { .. })
+    })
+    .await;
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_answer_too_large() {
+    let fx = Fixture::new("vault-large");
+    let projects: Vec<String> = (0..10).map(|i| format!("{i}{}", "p".repeat(80))).collect();
+    let tagged = format!("---\nprojects: {}\n---\n", projects.join(", "));
+    let many: Vec<String> = (0..60).map(|i| format!("Scratch/n{i:02}.md")).collect();
+    let big = "y".repeat(40 * 1024);
+    let mut notes: Vec<(&str, &str)> = many.iter().map(|p| (p.as_str(), tagged.as_str())).collect();
+    notes.push(("Wiki/big.md", &big));
+    fx.vault("home", "notes", &notes);
+    fx.max_line.set(32 * 1024);
+    let mut app = fx.app(Some("home"));
+    let v = app.vault().await;
+    // A smaller page of the same list fits.
+    assert_eq!(done(&v.vault_list).1["limit"], 8);
+
+    app.send(Cmd::VaultZone(Some("Wiki".into())));
+    let v = app.listed("wiki", |q| q.zone.is_some()).await;
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, 0, 0));
+    let v = app.noted_vault("Wiki/big.md").await;
+    assert!(
+        matches!(&v.vault_note, Panel::Failed { error, .. } if error == "payload_too_large"),
+        "{:?}",
+        v.vault_note
+    );
+    app.send(Cmd::VaultZone(None));
+    app.listed("still works", |q| q.zone.is_none()).await;
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repository_change_keeps_a_running_vault_request() {
+    let fx = Fixture::new("vault-repo");
+    large_vault(&fx, "home", "notes", "n");
+    let mut app = fx.app(Some("home"));
+    app.vault().await;
+    app.send(Cmd::VaultZone(Some("Scratch".into())));
+    app.until("running", loading).await;
+    let changed = app.seen.len();
+    app.send(Cmd::Select("one".into()));
+    let v = app
+        .until("both", |v| {
+            matches!(v.vault_list, Panel::Done { .. }) && matches!(v.map, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.repo.as_deref(), Some("one"));
+    assert_eq!(v.vault_query.zone.as_deref(), Some("Scratch"));
+    // Never asked anew: the request went on.
+    assert!(app.seen[changed..]
+        .iter()
+        .all(|v| !matches!(v.vault_list, Panel::Idle | Panel::Queued)));
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_change_drops_the_running_vault_request() {
+    let fx = Fixture::new("vault-folder");
+    large_vault(&fx, "home", "notes", "old");
+    fx.vault("other", "others", &[("Wiki/new.md", "n\n")]);
+    let mut app = fx.app(Some("home"));
+    let v = app.vault().await;
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, 0, 0));
+    app.noted_vault("Scratch/old0000.md").await;
+    app.send(Cmd::VaultZone(Some("Scratch".into())));
+    app.until("running", loading).await;
+    let switched = app.seen.len();
+    app.send(Cmd::Folder(Ok(Some(fx.path("other")))));
+    let v = app
+        .until("new vault", |v| {
+            v.folder_path.ends_with("other") && matches!(v.vault_list, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(paths(&v.vault_list), ["Wiki/new.md"]);
+    assert_eq!((v.vault_path, v.vault_note), (None, Panel::Idle));
+    assert_eq!(v.vault_query, session::VaultQuery::default());
+    for v in app.seen[switched..]
+        .iter()
+        .filter(|v| v.folder_path.ends_with("other"))
+    {
+        if let Panel::Done { .. } = v.vault_list {
+            assert_eq!(paths(&v.vault_list), ["Wiki/new.md"]);
+        }
+    }
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reload_on_the_vault_screen_asks_the_vault_again() {
+    let fx = Fixture::new("vault-reload");
+    let root = fx.vault("home", "notes", &[("Wiki/a.md", "a\n")]);
+    let mut app = fx.app(Some("home"));
+    let v = app.vault().await;
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, 0, 0));
+    app.noted_vault("Wiki/a.md").await;
+    std::fs::write(root.join("Wiki/a.md"), "changed\n").unwrap();
+    std::fs::write(root.join("Wiki/b.md"), "b\n").unwrap();
+    app.send(Cmd::Reload);
+    let v = app
+        .until("reloaded", |v| {
+            matches!(&v.vault_list, Panel::Done { data: Some(d), .. } if d["total"] == 2)
+                && matches!(&v.vault_note, Panel::Done { data: Some(d), .. } if d["content"] == "changed\n")
+                && matches!(&v.vault_status, Panel::Done { data: Some(d), .. } if d["notes"]["Wiki"] == 2)
+        })
+        .await;
+    assert_eq!(v.repo, None);
+    app.stop().await;
+}

@@ -7,5 +7,5 @@ pub mod sidecar;
 pub mod temp;
 pub mod verdict;
 
-/// The core this build bundles; the sidecar's handshake confirms it.
-pub const CORE_VERSION: &str = "0.4.7";
+/// The core this build bundles, shown until the sidecar reports its own version.
+pub const CORE_VERSION: &str = "0.5.0";

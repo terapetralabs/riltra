@@ -19,9 +19,10 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::oneshot;
 
-/// The tools the built flows need. Everything else is refused here, whoever asks,
-/// `riltra_code_semantic` (which can start a provider) included.
-pub const ALLOWLIST: [&str; 14] = [
+/// The tools the flows need, the vault read tools ahead of their screens. Everything else
+/// is refused here, whoever asks, `riltra_code_semantic` (which can start a provider)
+/// included.
+pub const ALLOWLIST: [&str; 19] = [
     "riltra_repo_list",
     "riltra_repo_status",
     "riltra_project_map",
@@ -36,6 +37,11 @@ pub const ALLOWLIST: [&str; 14] = [
     "riltra_knowledge_search",
     "riltra_knowledge_show",
     "riltra_knowledge_related",
+    "riltra_vault_status",
+    "riltra_note_list",
+    "riltra_note_read",
+    "riltra_note_search",
+    "riltra_note_links",
 ];
 
 /// The longest answer (one protocol line) the app reads into memory.

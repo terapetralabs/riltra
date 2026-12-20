@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use riltra_desktop::session::{
     self, Cmd, CodeTab, Config, FolderState, Mode, NoteBy, NoteQuery, NoteRef, Panel, Pick, Scope,
-    Screen, Target, View,
+    Screen, Target, VaultRef, View,
 };
 use riltra_desktop::sidecar::{Launch, Sidecar};
 use riltra_desktop::verdict::{IndexState, Repair};
@@ -2821,5 +2821,152 @@ async fn vault_filters_by_zone_and_project_and_pages() {
         .await;
     assert_eq!(v.vault_query.project.as_deref(), Some("pilot"));
     assert_eq!(paths(&v.vault_list), ["Wiki/w.md"]);
+    app.stop().await;
+}
+
+impl App {
+    async fn noted_vault(&mut self, path: &str) -> View {
+        self.until(path, |v| {
+            v.vault_path.as_deref() == Some(path)
+                && answered(&v.vault_note)
+                && (answered(&v.vault_links) || matches!(v.vault_note, Panel::Failed { .. }))
+        })
+        .await
+    }
+}
+
+/// `Wiki/a.md` links to one note, to a name two notes share and to nothing.
+fn linked_vault(fx: &Fixture) -> PathBuf {
+    fx.vault(
+        "home",
+        "notes",
+        &[
+            (
+                "Wiki/a.md",
+                "# Alpha\n[[Beta]] [[twin]] [[gone]]\n<img src=x onerror=alert(1)>\n",
+            ),
+            ("Wiki/b.md", "# Beta\n[[Alpha]]\n"),
+            ("Scratch/twin.md", "one\n"),
+            ("Workspace/twin.md", "two\n"),
+        ],
+    )
+}
+
+fn open_vault(from: VaultRef, list: u64, index: usize, path: usize) -> Cmd {
+    Cmd::VaultOpen {
+        from,
+        list,
+        index,
+        path,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_search_finds_and_drops_filters() {
+    let fx = Fixture::new("vault-search");
+    linked_vault(&fx);
+    let mut app = fx.app(Some("home"));
+    app.vault().await;
+    app.send(Cmd::VaultZone(Some("Scratch".into())));
+    app.listed("zone", |q| q.zone.is_some()).await;
+
+    for refused in ["   ", "a\u{7}b", &"x".repeat(201)] {
+        app.send(Cmd::VaultSearch(refused.into()));
+    }
+    app.send(Cmd::VaultSearch(" beta ".into()));
+    let v = app.listed("search", |q| q.text.is_some()).await;
+    assert_eq!(v.vault_query.text.as_deref(), Some("beta"));
+    assert_eq!(v.vault_query.zone, None);
+    assert_eq!(done(&v.vault_list).1["query"], "beta");
+    assert_eq!(paths(&v.vault_list), ["Wiki/b.md", "Wiki/a.md"]);
+    assert!(app
+        .seen
+        .iter()
+        .all(|v| v.vault_query.text.as_deref().is_none_or(|t| t == "beta")));
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_note_opens_with_links_and_backlinks() {
+    let fx = Fixture::new("vault-open");
+    linked_vault(&fx);
+    let mut app = fx.app(Some("home"));
+    app.vault().await;
+    app.send(Cmd::VaultSearch("Alpha".into()));
+    let v = app.listed("search", |q| q.text.is_some()).await;
+    let list = done(&v.vault_list).0;
+    app.send(open_vault(VaultRef::Row, list, 0, 0));
+    let v = app.noted_vault("Wiki/a.md").await;
+
+    // The text is the file's, markup and all.
+    assert_eq!(
+        done(&v.vault_note).1["content"],
+        "# Alpha\n[[Beta]] [[twin]] [[gone]]\n<img src=x onerror=alert(1)>\n"
+    );
+    let (links, data) = done(&v.vault_links);
+    let status: Vec<(&str, usize)> = data["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            (
+                l["status"].as_str().unwrap(),
+                l["paths"].as_array().unwrap().len(),
+            )
+        })
+        .collect();
+    assert_eq!(status, [("resolved", 1), ("ambiguous", 2), ("broken", 0)]);
+    assert_eq!(data["backlinks"], json!(["Wiki/b.md"]));
+
+    // A broken link and a row that is not there open nothing.
+    app.send(open_vault(VaultRef::Link, links, 2, 0));
+    app.send(open_vault(VaultRef::Link, links, 9, 0));
+    app.send(open_vault(VaultRef::Link, links, 1, 1));
+    let v = app.noted_vault("Workspace/twin.md").await;
+    assert_eq!(done(&v.vault_note).1["content"], "two\n");
+    // The links on screen are never those of another note.
+    for v in &app.seen {
+        if let Panel::Done {
+            data: Some(data), ..
+        } = &v.vault_links
+        {
+            assert_eq!(data["path"].as_str(), v.vault_path.as_deref());
+        }
+    }
+
+    // The old link list names nothing any more.
+    app.send(open_vault(VaultRef::Link, links, 0, 0));
+    let (now, _) = done(&v.vault_links);
+    app.send(open_vault(VaultRef::Backlink, now, 0, 0));
+    app.send(open_vault(VaultRef::Row, list, 1, 0));
+    let v = app.noted_vault("Wiki/b.md").await;
+    assert!(app
+        .seen
+        .iter()
+        .all(|v| v.vault_path.as_deref() != Some("Scratch/twin.md")));
+    drop(v);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_note_gone_is_not_found() {
+    let fx = Fixture::new("vault-gone");
+    let root = linked_vault(&fx);
+    let mut app = fx.app(Some("home"));
+    let v = app.vault().await;
+    let index = paths(&v.vault_list)
+        .iter()
+        .position(|p| p == "Wiki/b.md")
+        .unwrap();
+    std::fs::remove_file(root.join("Wiki/b.md")).unwrap();
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, index, 0));
+    let v = app.noted_vault("Wiki/b.md").await;
+    assert!(
+        matches!(&v.vault_note, Panel::Failed { error, .. } if error == "not_found"),
+        "{:?}",
+        v.vault_note
+    );
+    assert_eq!(v.vault_links, Panel::Idle);
+    assert!(matches!(v.vault_list, Panel::Done { .. }));
     app.stop().await;
 }

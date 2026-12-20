@@ -40,6 +40,8 @@ pub enum Target {
     Inbound,
     VaultStatus,
     VaultList,
+    VaultNote,
+    VaultLinks,
 }
 
 /// Which change `changes` and `checks` describe.
@@ -214,8 +216,24 @@ const OF_DEFINITION: [Target; 4] = [
     Target::Impact,
 ];
 
+/// Where the vault note to open is named. As with `Pick`, the window names a row only.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VaultRef {
+    /// A row of the list.
+    Row,
+    /// One path of a link of the open note.
+    Link,
+    Backlink,
+}
+
 /// The vault is global: its panels do not belong to the repository on screen.
-const OF_VAULT: [Target; 2] = [Target::VaultStatus, Target::VaultList];
+const OF_VAULT: [Target; 4] = [
+    Target::VaultStatus,
+    Target::VaultList,
+    Target::VaultNote,
+    Target::VaultLinks,
+];
 
 const ZONES: [&str; 3] = ["Scratch", "Workspace", "Wiki"];
 
@@ -305,6 +323,10 @@ pub struct View {
     pub vault_status: Panel,
     pub vault_query: VaultQuery,
     pub vault_list: Panel,
+    /// The vault note that was opened.
+    pub vault_path: Option<String>,
+    pub vault_note: Panel,
+    pub vault_links: Panel,
 }
 
 #[derive(Clone)]
@@ -417,6 +439,14 @@ pub enum Cmd {
     VaultPage {
         list: u64,
         forward: bool,
+    },
+    VaultSearch(String),
+    /// `path` picks among the notes an ambiguous link may mean.
+    VaultOpen {
+        from: VaultRef,
+        list: u64,
+        index: usize,
+        path: usize,
     },
     /// Replace the request timeout (tests).
     Timeout(Duration),
@@ -637,6 +667,8 @@ impl<E: Fn(View)> Session<E> {
             Target::Inbound => Some(&mut self.view.inbound),
             Target::VaultStatus => Some(&mut self.view.vault_status),
             Target::VaultList => Some(&mut self.view.vault_list),
+            Target::VaultNote => Some(&mut self.view.vault_note),
+            Target::VaultLinks => Some(&mut self.view.vault_links),
         }
     }
 
@@ -735,7 +767,12 @@ impl<E: Fn(View)> Session<E> {
 
     /// What the vault screen has not asked for yet.
     fn ask_vault(&mut self) {
-        for target in OF_VAULT {
+        // The links are asked for once the note is there.
+        let note = self.view.vault_path.is_some().then_some(Target::VaultNote);
+        for target in [Target::VaultStatus, Target::VaultList]
+            .into_iter()
+            .chain(note)
+        {
             if self.panel(target).is_some_and(|p| *p == Panel::Idle) {
                 self.enqueue(target);
             }
@@ -748,6 +785,22 @@ impl<E: Fn(View)> Session<E> {
         self.view.vault_query = query;
         self.enqueue(Target::VaultList);
         self.publish();
+    }
+
+    /// The note a row or a link names, if that list is still shown.
+    fn vault_named(&self, from: VaultRef, list: u64, index: usize, path: usize) -> Option<String> {
+        let named = match from {
+            VaultRef::Row => {
+                &Self::shown_data(&self.view.vault_list, list)?["notes"].get(index)?["path"]
+            }
+            VaultRef::Link => Self::shown_data(&self.view.vault_links, list)?["links"]
+                .get(index)?["paths"]
+                .get(path)?,
+            VaultRef::Backlink => {
+                Self::shown_data(&self.view.vault_links, list)?["backlinks"].get(index)?
+            }
+        };
+        named.as_str().map(String::from)
     }
 
     /// The data of a finished panel, if `list` still names what it shows.
@@ -962,6 +1015,9 @@ impl<E: Fn(View)> Session<E> {
         self.view.vault_query = VaultQuery::default();
         self.view.vault_list = Panel::Idle;
         self.vault_page = Page::default();
+        self.view.vault_path = None;
+        self.view.vault_note = Panel::Idle;
+        self.view.vault_links = Panel::Idle;
 
         let saved = self.saved.clone();
         let choice = folder::resolve(
@@ -1437,6 +1493,35 @@ impl<E: Fn(View)> Session<E> {
                 };
                 self.list_vault(query).await;
             }
+            Cmd::VaultSearch(text) => {
+                let text = text.trim().to_string();
+                if !text.is_empty()
+                    && text.chars().count() <= 200
+                    && !text.chars().any(char::is_control)
+                {
+                    self.vault_page = Page::default();
+                    self.list_vault(VaultQuery {
+                        text: Some(text),
+                        ..VaultQuery::default()
+                    })
+                    .await;
+                }
+            }
+            Cmd::VaultOpen {
+                from,
+                list,
+                index,
+                path,
+            } => {
+                // Read first: the links are dropped next.
+                if let Some(named) = self.vault_named(from, list, index, path) {
+                    self.drop_panels(&[Target::VaultNote, Target::VaultLinks])
+                        .await;
+                    self.view.vault_path = Some(named);
+                    self.enqueue(Target::VaultNote);
+                    self.publish();
+                }
+            }
             Cmd::Timeout(timeout) => self.config.timeout = timeout,
             Cmd::Shutdown => unreachable!("handled by the loop"),
         }
@@ -1575,6 +1660,14 @@ impl<E: Fn(View)> Session<E> {
                 ("riltra_knowledge_related", args)
             }
             Target::VaultStatus => ("riltra_vault_status", json!({})),
+            Target::VaultList if self.view.vault_query.text.is_some() => (
+                "riltra_note_search",
+                json!({
+                    "query": self.view.vault_query.text,
+                    "limit": LADDER[self.vault_page.rung],
+                    "offset": self.view.vault_query.offset,
+                }),
+            ),
             Target::VaultList => {
                 let query = &self.view.vault_query;
                 let mut args = json!({
@@ -1589,6 +1682,8 @@ impl<E: Fn(View)> Session<E> {
                 }
                 ("riltra_note_list", args)
             }
+            Target::VaultNote => ("riltra_note_read", json!({ "path": self.view.vault_path })),
+            Target::VaultLinks => ("riltra_note_links", json!({ "path": self.view.vault_path })),
         };
         let sent = match &self.sidecar {
             Some(sidecar) => sidecar.send(tool, args).await,
@@ -1706,7 +1801,9 @@ impl<E: Fn(View)> Session<E> {
                 | Target::Outbound
                 | Target::Inbound
                 | Target::VaultStatus
-                | Target::VaultList => Some(IndexState::NotApplicable),
+                | Target::VaultList
+                | Target::VaultNote
+                | Target::VaultLinks => Some(IndexState::NotApplicable),
             };
             let repair = match target {
                 Target::Status => verdict::repair_of_status(&payload),
@@ -1723,6 +1820,9 @@ impl<E: Fn(View)> Session<E> {
                 self.inbound_page = Page::default();
                 self.enqueue(Target::Outbound);
                 self.enqueue(Target::Inbound);
+            }
+            if target == Target::VaultNote {
+                self.enqueue(Target::VaultLinks);
             }
         }
         self.publish();
@@ -1828,6 +1928,9 @@ pub async fn run(
         vault_status: Panel::Idle,
         vault_query: VaultQuery::default(),
         vault_list: Panel::Idle,
+        vault_path: None,
+        vault_note: Panel::Idle,
+        vault_links: Panel::Idle,
     };
     let mut session = Session {
         config,

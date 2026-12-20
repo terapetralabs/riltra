@@ -44,7 +44,7 @@ fn io_refusal(e: &io::Error, missing: &'static str, what: &str) -> Refusal {
     Refusal::new(code, format!("{what}: {e}"))
 }
 
-fn is_id(id: &str) -> bool {
+pub(super) fn is_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -73,7 +73,7 @@ fn preference(home: &Path) -> Result<Option<Preference>, Refusal> {
     }
 }
 
-fn save_preference(home: &Path, id: &str, root: &str) -> Result<(), Refusal> {
+pub(super) fn save_preference(home: &Path, id: &str, root: &str) -> Result<(), Refusal> {
     let text = format!(
         "{{\"id\":\"{}\",\"path\":\"{}\"}}",
         json::escape(id),
@@ -85,7 +85,7 @@ fn save_preference(home: &Path, id: &str, root: &str) -> Result<(), Refusal> {
     std::fs::rename(&temp, home.join("vault.json")).map_err(storage)
 }
 
-fn refuse_repositories(home: &Path, root: &Path) -> Result<(), Refusal> {
+pub(super) fn refuse_repositories(home: &Path, root: &Path) -> Result<(), Refusal> {
     let registry = registry::load(&home.join("registry.json")).map_err(storage)?;
     for repo in registry.repos {
         // A repository that is gone still guards its recorded location.

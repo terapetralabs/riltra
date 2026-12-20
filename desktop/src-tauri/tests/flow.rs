@@ -11,8 +11,9 @@ use riltra_desktop::session::{
     self, Cmd, CodeTab, Config, FolderState, Mode, NoteBy, NoteQuery, NoteRef, Panel, Pick, Scope,
     Screen, Target, View,
 };
-use riltra_desktop::sidecar::Launch;
+use riltra_desktop::sidecar::{Launch, Sidecar};
 use riltra_desktop::verdict::{IndexState, Repair};
+use rmcp::model::ServerResult;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
@@ -2622,4 +2623,57 @@ async fn relations_too_large_are_asked_again_smaller() {
     );
     app.assert_no_foreign_payload();
     app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_read_tools_reach_the_core_and_write_tools_are_refused() {
+    let root = std::env::temp_dir().join(format!("riltra-flow-vault-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let launch = Launch {
+        bin: core(),
+        temp_root: root.join("temp"),
+        max_line: riltra_desktop::sidecar::MAX_LINE,
+        env: Vec::new(),
+    };
+    // An empty data folder: no vault is configured, so nothing of the user's is read.
+    let (_keep, abort) = tokio::sync::oneshot::channel();
+    let started = Sidecar::spawn(
+        &launch,
+        Some(&root.join("home")),
+        Duration::from_secs(30),
+        abort,
+    )
+    .await;
+    let Ok(sidecar) = started else {
+        panic!("the core did not start");
+    };
+    assert_eq!(sidecar.version, riltra_desktop::CORE_VERSION);
+
+    for (tool, args) in [
+        ("riltra_vault_status", json!({})),
+        ("riltra_note_list", json!({})),
+        ("riltra_note_read", json!({"path": "Scratch/a.md"})),
+        ("riltra_note_search", json!({"query": "a"})),
+        ("riltra_note_links", json!({"path": "Scratch/a.md"})),
+    ] {
+        let handle = match sidecar.send(tool, args).await {
+            Ok(handle) => handle,
+            Err(e) => panic!("{e}"),
+        };
+        // A name or an argument the core does not know is a protocol error, not an answer.
+        match handle.await_response().await {
+            Ok(ServerResult::CallToolResult(answer)) => {
+                println!("{tool}: {}", serde_json::to_string(&answer).unwrap())
+            }
+            other => panic!("{tool}: {other:?}"),
+        }
+    }
+    for tool in ["riltra_note_create", "riltra_note_update"] {
+        assert_eq!(
+            sidecar.send(tool, json!({})).await.err(),
+            Some(format!("tool not allowed: {tool}"))
+        );
+    }
+    sidecar.kill().await;
+    let _ = std::fs::remove_dir_all(&root);
 }

@@ -2660,11 +2660,13 @@ async fn vault_read_tools_reach_the_core_and_write_tools_are_refused() {
             Ok(handle) => handle,
             Err(e) => panic!("{e}"),
         };
-        // A name or an argument the core does not know is a protocol error, not an answer.
+        // Only the vault tool itself can say that there is no vault.
         match handle.await_response().await {
-            Ok(ServerResult::CallToolResult(answer)) => {
-                println!("{tool}: {}", serde_json::to_string(&answer).unwrap())
-            }
+            Ok(ServerResult::CallToolResult(answer)) => assert_eq!(
+                serde_json::to_value(&answer).unwrap()["structuredContent"]["kind"],
+                "vault_missing",
+                "{tool}"
+            ),
             other => panic!("{tool}: {other:?}"),
         }
     }

@@ -11,7 +11,7 @@ param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][string]$Work,
     [Parameter(Mandatory)][string]$Shim,
-    [string]$CoreSha = '1a73620fa57c8fedbda01cc38e6b6e78ffe1e5fc08c3f42e0f4539f6f7471cc5',
+    [string]$CoreSha = '26916caf9eba7cdc46ae7c8c1b973def23d4358a96ef91ba135fd37b5d570e11',
     [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
@@ -288,7 +288,7 @@ try {
     $i = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
     $core = Join-Path $install 'riltra-core.exe'
     Check 'installed per user' ($i.ExitCode -eq 0 -and (Test-Path $core)) $install
-    Check 'installed core is the released v0.4.7 binary' ((Sha $core) -eq $CoreSha) (Sha $core)
+    Check 'installed core is the released v0.5.0 binary' ((Sha $core) -eq $CoreSha) (Sha $core)
     Get-ChildItem $install -File | ForEach-Object { Note "installed $($_.Name) sha256=$(Sha $_.FullName)" }
 
     # The bundler patches the executable, so the release gate reads this installed copy.
@@ -396,7 +396,7 @@ try {
     Choose-Folder $app $empty
     Check 'empty registry : "No registered repositories"' (Wait-Text 'folder-state' 'No registered repositories') (Text 'folder-state')
     Check 'empty registry : differs from the missing folder' ((Text 'folder-state') -notmatch 'unavailable')
-    Check 'empty registry : active folder, source and core version shown' ((Text 'folder-path') -eq $empty -and (Text 'folder-origin') -eq 'Saved choice' -and (Text 'folder') -match 'riltra 0\.4\.7') ((Text 'folder') -replace '\s+', ' ')
+    Check 'empty registry : active folder, source and core version shown' ((Text 'folder-path') -eq $empty -and (Text 'folder-origin') -eq 'Saved choice' -and (Text 'folder') -match 'riltra 0\.5\.0') ((Text 'folder') -replace '\s+', ' ')
 
     Choose-Folder $app $h
     Check 'chosen folder : its five repositories' ([bool](Wait-Until { if ((Repo-Options) -eq 'bare,new,old,one,two') { $true } })) (Repo-Options)

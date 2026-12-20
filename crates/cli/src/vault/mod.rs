@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Markdown vault with three zones (RILTRA_UI_DESIGN, "Amandemen konsep v2").
 
+pub mod location;
 pub mod note;
 pub mod record;
 

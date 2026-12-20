@@ -180,7 +180,7 @@ expect "initialize carries instructions" '"instructions"' "$out"
   sleep 2
 } | "$bin" mcp --all-tools >"$work/mcp-all.out" 2>"$work/mcp-all.err"
 all_tools="$(grep -o '"name":"riltra_[a-z_]*"' "$work/mcp-all.out" | sort -u | wc -l | tr -d ' ')"
-[ "$all_tools" = "22" ] && pass "twenty-two tools advertised with --all-tools" || fail "twenty-two tools advertised with --all-tools (got $all_tools)"
+[ "$all_tools" = "27" ] && pass "twenty-seven tools advertised with --all-tools" || fail "twenty-seven tools advertised with --all-tools (got $all_tools)"
 expect "packet tool advertised with --all-tools" '"name":"riltra_code_packet"' "$(cat "$work/mcp-all.out")"
 expect "a source-grounded call" 'alpha' "$out"
 overview_response="$(overview_response_line "$work/mcp.out")"

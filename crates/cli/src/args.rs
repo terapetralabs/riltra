@@ -104,6 +104,8 @@ pub enum Command {
     },
     /// Serve the MCP stdio interface. `all_tools` lists every tool, not only the core set.
     Mcp {
+        /// `--vault-write` offers the two note write tools.
+        vault_write: bool,
         all_tools: bool,
         /// `--compact`: successful `code_grep` answers are text only.
         compact: bool,
@@ -401,18 +403,23 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "status" if args.len() == 1 => Ok(Command::Status),
         "vault" => parse_vault(&args[1..]).map(Command::Vault),
         "mcp" => {
-            let (mut all_tools, mut compact) = (false, false);
+            let (mut all_tools, mut compact, mut vault_write) = (false, false, false);
             for arg in &args[1..] {
                 let flag = match arg.as_str() {
                     "--all-tools" => &mut all_tools,
                     "--compact" => &mut compact,
+                    "--vault-write" => &mut vault_write,
                     _ => return Err(crate::usage()),
                 };
                 if std::mem::replace(flag, true) {
                     return Err(crate::usage());
                 }
             }
-            Ok(Command::Mcp { all_tools, compact })
+            Ok(Command::Mcp {
+                all_tools,
+                compact,
+                vault_write,
+            })
         }
         "overview" => {
             let mut repo = None;
@@ -1741,6 +1748,7 @@ mod tests {
         assert_eq!(
             p(&["mcp"]),
             Ok(Command::Mcp {
+                vault_write: false,
                 all_tools: false,
                 compact: false
             })
@@ -1748,6 +1756,7 @@ mod tests {
         assert_eq!(
             p(&["mcp", "--compact"]),
             Ok(Command::Mcp {
+                vault_write: false,
                 all_tools: false,
                 compact: true
             })

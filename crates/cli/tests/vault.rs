@@ -2,7 +2,7 @@
 //! `riltra vault` through the binary: output contract, the terminal gate and
 //! crashes at every write step.
 
-use std::io::Write as _;
+use std::io::{BufRead as _, Write as _};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -350,4 +350,242 @@ fn a_crash_during_a_move_never_claims_a_promotion() {
         assert_eq!(note["moved_outside"], false, "{point}");
         assert_eq!(note["changed_outside"], false, "{point}");
     }
+}
+
+/// A minimal MCP stdio client against `riltra mcp`.
+struct Mcp {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+    next: i64,
+}
+
+impl Mcp {
+    fn start(s: &Sandbox, flags: &[&str]) -> Mcp {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_riltra"))
+            .arg("mcp")
+            .args(flags)
+            .env("RILTRA_HOME", s.base.join("home"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut mcp = Mcp {
+            child,
+            stdin,
+            stdout,
+            next: 1,
+        };
+        mcp.request(
+            "initialize",
+            serde_json::json!({"protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": {"name": "vault-test", "version": "0"}}),
+        );
+        let ready = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        writeln!(mcp.stdin, "{ready}").unwrap();
+        mcp
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next;
+        self.next += 1;
+        let line = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method,
+            "params": params});
+        writeln!(self.stdin, "{line}").unwrap();
+        self.stdin.flush().unwrap();
+        let mut answer = String::new();
+        self.stdout.read_line(&mut answer).unwrap();
+        let value: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(value["id"], id, "{value}");
+        value
+    }
+
+    fn tools(&mut self) -> Vec<String> {
+        let v = self.request("tools/list", serde_json::json!({}));
+        v["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// The whole response: a protocol error has `error`, a refusal has
+    /// `result.isError`.
+    fn call(&mut self, name: &str, arguments: Value) -> Value {
+        self.request(
+            "tools/call",
+            serde_json::json!({"name": name, "arguments": arguments}),
+        )
+    }
+
+    fn refusal(&mut self, name: &str, arguments: Value) -> String {
+        let v = self.call(name, arguments);
+        assert_eq!(v["result"]["isError"], true, "{v}");
+        v["result"]["structuredContent"]["kind"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    fn text(&mut self, name: &str, arguments: Value) -> String {
+        let v = self.call(name, arguments);
+        assert_ne!(v["result"]["isError"], true, "{v}");
+        v["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+const READS: [&str; 5] = [
+    "riltra_note_links",
+    "riltra_note_list",
+    "riltra_note_read",
+    "riltra_note_search",
+    "riltra_vault_status",
+];
+const WRITES: [&str; 2] = ["riltra_note_create", "riltra_note_update"];
+
+fn listed(tools: &[String], names: &[&str]) -> usize {
+    names
+        .iter()
+        .filter(|n| tools.iter().any(|t| t == *n))
+        .count()
+}
+
+#[test]
+fn write_tools_are_listed_and_callable_only_with_the_flag() {
+    let s = Sandbox::init("mcp-list");
+    let mut default = Mcp::start(&s, &[]);
+    let core = default.tools();
+    assert_eq!(core.len(), 9, "the default list is unchanged: {core:?}");
+    assert_eq!(listed(&core, &READS) + listed(&core, &WRITES), 0);
+
+    let mut all = Mcp::start(&s, &["--all-tools"]);
+    let tools = all.tools();
+    assert_eq!((listed(&tools, &READS), listed(&tools, &WRITES)), (5, 0));
+    let note = serde_json::json!({"name": "n", "content": "x"});
+    assert_eq!(
+        all.refusal("riltra_note_create", note.clone()),
+        "write_disabled"
+    );
+    assert_eq!(
+        all.refusal(
+            "riltra_note_update",
+            serde_json::json!({"path": "Scratch/n.md", "expected_hash": "0", "content": "x"}),
+        ),
+        "write_disabled"
+    );
+    assert!(!s.base.join("notes/Scratch/n.md").exists());
+
+    let mut writing = Mcp::start(&s, &["--all-tools", "--vault-write"]);
+    let tools = writing.tools();
+    assert_eq!((listed(&tools, &READS), listed(&tools, &WRITES)), (5, 2));
+    let mut only_writes = Mcp::start(&s, &["--vault-write"]);
+    let tools = only_writes.tools();
+    assert_eq!((tools.len(), listed(&tools, &WRITES)), (11, 2));
+
+    // Health names the same tools that tools/list offers.
+    for (mcp, writes) in [(&mut all, 0), (&mut writing, 2)] {
+        let health = mcp.text("riltra_health", serde_json::json!({}));
+        let health: Value = serde_json::from_str(&health).unwrap();
+        let tools: Vec<String> =
+            serde_json::from_value(health["capabilities"]["tools"].clone()).unwrap();
+        assert_eq!(tools.len(), 27 + writes, "{tools:?}");
+        assert_eq!(
+            (listed(&tools, &READS), listed(&tools, &WRITES)),
+            (5, writes)
+        );
+    }
+
+    for extra in ["writer", "zone"] {
+        let mut arguments = note.clone();
+        arguments[extra] = "Wiki".into();
+        let v = writing.call("riltra_note_create", arguments);
+        let refused = v["error"].is_object() || v["result"]["isError"] == true;
+        assert!(refused, "{extra}: {v}");
+    }
+    assert!(!s.base.join("notes/Scratch/n.md").exists());
+}
+
+#[test]
+fn agent_writes_in_scratch_and_reads_match_the_cli() {
+    let s = Sandbox::init("mcp-write");
+    let mut mcp = Mcp::start(&s, &["--vault-write"]);
+    let made: Value = serde_json::from_str(&mcp.text(
+        "riltra_note_create",
+        serde_json::json!({"name": "a", "content": "see [[a]]\n"}),
+    ))
+    .unwrap();
+    assert_eq!(made["path"], "Scratch/a.md");
+    let update = serde_json::json!({"path": "Scratch/a.md",
+        "expected_hash": made["hash"], "content": "again\n"});
+    mcp.text("riltra_note_update", update.clone());
+    assert_eq!(mcp.refusal("riltra_note_update", update), "hash_mismatch");
+
+    let cli = s.read("Scratch/a.md");
+    assert_eq!(
+        (&cli["origin"], &cli["writer"]),
+        (&"agent".into(), &"mcp-agent".into())
+    );
+    let read = mcp.text(
+        "riltra_note_read",
+        serde_json::json!({"path": "Scratch/a.md"}),
+    );
+    assert_eq!(serde_json::from_str::<Value>(&read).unwrap(), cli);
+    let list = mcp.text("riltra_note_list", serde_json::json!({"zone": "Scratch"}));
+    assert_eq!(
+        serde_json::from_str::<Value>(&list).unwrap(),
+        s.ok(&["list", "--zone", "Scratch"], None)
+    );
+    let found = mcp.text("riltra_note_search", serde_json::json!({"query": "again"}));
+    assert_eq!(
+        serde_json::from_str::<Value>(&found).unwrap(),
+        s.ok(&["search", "again"], None)
+    );
+    let links = mcp.text(
+        "riltra_note_links",
+        serde_json::json!({"path": "Scratch/a.md"}),
+    );
+    let links: Value = serde_json::from_str(&links).unwrap();
+    assert_eq!(links["backlinks"], serde_json::json!([]));
+    assert_eq!(links["links"], serde_json::json!([]));
+    let status = mcp.text("riltra_vault_status", serde_json::json!({}));
+    assert_eq!(
+        serde_json::from_str::<Value>(&status).unwrap(),
+        s.ok(&["status"], None)
+    );
+    assert_eq!(
+        mcp.refusal("riltra_note_read", serde_json::json!({"path": "../x.md"})),
+        "path_outside_vault"
+    );
+}
+
+#[test]
+fn mcp_reads_without_a_vault_create_nothing() {
+    let s = Sandbox::new("mcp-novault");
+    let mut mcp = Mcp::start(&s, &["--vault-write"]);
+    assert_eq!(
+        mcp.refusal("riltra_vault_status", serde_json::json!({})),
+        "vault_missing"
+    );
+    assert_eq!(
+        mcp.refusal("riltra_note_list", serde_json::json!({})),
+        "vault_missing"
+    );
+    let note = serde_json::json!({"name": "n", "content": "x"});
+    assert_eq!(mcp.refusal("riltra_note_create", note), "vault_missing");
+    assert!(!s.base.join("home").join("vault.json").exists());
+    assert!(!s.base.join("home").join("vault").exists());
 }

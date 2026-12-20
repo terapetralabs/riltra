@@ -235,11 +235,8 @@ fn entry_of<'a>(reader: &Reader, s: &'a Scan, path: &str) -> Result<&'a Entry, R
         .ok_or_else(|| Refusal::new("not_found", format!("no note '{path}'")))
 }
 
-pub fn links(home: &Path, path: &str) -> Result<String, Refusal> {
-    let reader = Reader::open(home)?;
-    let s = reader.scan()?;
-    let entry = entry_of(&reader, &s, path)?;
-    let links: Vec<String> = scan::outgoing(&s, entry)
+fn links_json(s: &Scan, entry: &Entry) -> String {
+    let links: Vec<String> = scan::outgoing(s, entry)
         .into_iter()
         .map(|(target, resolution)| {
             let (status, found) = match resolution {
@@ -254,10 +251,17 @@ pub fn links(home: &Path, path: &str) -> Result<String, Refusal> {
             )
         })
         .collect();
+    format!("[{}]", links.join(","))
+}
+
+pub fn links(home: &Path, path: &str) -> Result<String, Refusal> {
+    let reader = Reader::open(home)?;
+    let s = reader.scan()?;
+    let entry = entry_of(&reader, &s, path)?;
     Ok(format!(
-        "{{\"path\":{},\"links\":[{}],{}}}",
+        "{{\"path\":{},\"links\":{},{}}}",
         text(path),
-        links.join(","),
+        links_json(&s, entry),
         coverage(&s)
     ))
 }
@@ -269,6 +273,20 @@ pub fn backlinks(home: &Path, path: &str) -> Result<String, Refusal> {
     Ok(format!(
         "{{\"path\":{},\"backlinks\":{},{}}}",
         text(path),
+        list_of(&scan::backlinks(&s, path)),
+        coverage(&s)
+    ))
+}
+
+/// The `links` document with the notes that point here.
+pub fn links_and_backlinks(home: &Path, path: &str) -> Result<String, Refusal> {
+    let reader = Reader::open(home)?;
+    let s = reader.scan()?;
+    let entry = entry_of(&reader, &s, path)?;
+    Ok(format!(
+        "{{\"path\":{},\"links\":{},\"backlinks\":{},{}}}",
+        text(path),
+        links_json(&s, entry),
         list_of(&scan::backlinks(&s, path)),
         coverage(&s)
     ))

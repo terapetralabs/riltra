@@ -1,0 +1,478 @@
+# SPDX-License-Identifier: Apache-2.0
+# Code flow, relations, impact and Overview in a running app: keyboard only, a 1024x720
+# window and 200% zoom. Dot-sourced by installed.ps1, whose helpers it uses (Check, Note,
+# Wait-Until, Page-Eval, Page-Send, Shot). New-UiRepo writes the repositories it and
+# knowledge.ps1 expect.
+
+# Feed one JSON document to a `knowledge` command; a refusal stops the run.
+function Write-UiNote($core, [string]$json, [string[]]$arguments) {
+    $answer = $json | & $core knowledge @arguments --input -
+    if ($LASTEXITCODE -ne 0) { throw "knowledge $($arguments[0]) failed with exit $LASTEXITCODE : $answer" }
+}
+
+# The hostile note's title: markup, then one unbroken run up to the 512 bytes the core allows.
+function Get-HostileTitle { '<img src=x onerror=alert(1)>'.PadRight(512, 'y') }
+
+function New-UiRepo($git, $core, $path, $riltraHome) {
+    # Note text reaches the core as UTF-8, whatever the console is set to.
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
+    New-Item -ItemType Directory (Join-Path $path 'src') -Force | Out-Null
+    Set-Content (Join-Path $path 'src\lib.rs') @'
+pub fn load() -> u32 {
+    let _s = "<b>bold</b> https://example.invalid/a-very-long-line-that-cannot-wrap-because-a-source-box-scrolls-sideways-inside-itself-and-never-moves-the-page-around-it-at-any-size";
+    helper()
+}
+fn helper() -> u32 { 1 }
+pub fn run_all() -> u32 { load() }
+struct A; struct B;
+impl A { fn new() -> A { A } }
+impl B { fn new() -> B { B } }
+'@
+    & $git -C $path init -q
+    & $git -C $path config core.autocrlf false
+    & $git -C $path add -A
+    & $git -C $path -c user.name=t -c user.email=t@example.invalid commit -q -m base
+    $env:RILTRA_HOME = $riltraHome
+    & $core init --repo $path --name code | Out-Null
+    & $core index --repo code | Out-Null
+    # One note bound to `load`, so the definition has a linked note to list.
+    Write-UiNote $core '{"id":"ui-note","kind":"decision","title":"Load <b>stays</b> bounded","body":"b","status":"active","author":"t","evidence":[]}' 'create', '--repo', 'code'
+    Write-UiNote $core '{"record_id":"ui-note","record_revision":1,"relation":"documents","author":"t","rationale":"r","provenance":"p"}' 'bind', '--repo', 'code', '--path', 'src/lib.rs', '--line', '1', '--col', '8'
+    # A second revision: the binding stays on the first one, only this one has evidence.
+    Write-UiNote $core '{"title":"Load <b>stays</b> bounded","body":"revised body","status":"active","author":"t","evidence":[{"path":"src/lib.rs"}]}' 'update', '--repo', 'code', '--id', 'ui-note', '--expected-revision', '1'
+    # A note related to that second revision.
+    Write-UiNote $core '{"id":"ui-limit","kind":"constraint","title":"Helper limit","body":"helper returns one","status":"active","author":"t","evidence":[]}' 'create', '--repo', 'code'
+    Write-UiNote $core '{"relation_id":"ui-link","src_id":"ui-limit","src_revision":1,"dst_id":"ui-note","dst_revision":2,"kind":"supports","author":"t","rationale":"the helper keeps it small"}' 'link', '--repo', 'code'
+    # Hostile text: markup, a script link, a right-to-left override, a control character,
+    # then one unbroken run up to the 64 KiB the core allows.
+    $body = "<script>alert(1)</script>`n[x](javascript:alert(1))`n$([char]0x202E)reversed`n$([char]7)`n"
+    $body += 'x' * (65536 - [Text.Encoding]::UTF8.GetByteCount($body))
+    $hostile = [ordered]@{ id = 'hostile'; kind = 'decision'; title = Get-HostileTitle; body = $body; status = 'active'; author = 't'; evidence = @() }
+    Write-UiNote $core ($hostile | ConvertTo-Json -Compress) 'create', '--repo', 'code'
+
+    # A second repository, indexed and never given a note.
+    $plain = Join-Path (Split-Path $path) 'plain'
+    New-Item -ItemType Directory (Join-Path $plain 'src') -Force | Out-Null
+    Set-Content (Join-Path $plain 'src\lib.rs') 'pub fn plain() {}'
+    & $git -C $plain init -q
+    & $git -C $plain config core.autocrlf false
+    & $git -C $plain add -A
+    & $git -C $plain -c user.name=t -c user.email=t@example.invalid commit -q -m base
+    & $core init --repo $plain --name plain | Out-Null
+    & $core index --repo plain | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "indexing the repository without notes failed with exit $LASTEXITCODE" }
+    if ($env:RILTRA_R7_MEDIUM_REPO) {
+        & $core init --repo $env:RILTRA_R7_MEDIUM_REPO --name medium | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'R7 medium repo registration failed' }
+        & $core index --repo medium | Set-Content -LiteralPath (Join-Path $Work 'r7-medium-index.json') -Encoding utf8NoBOM
+        if ($LASTEXITCODE -ne 0) { throw 'R7 medium repo indexing failed' }
+    }
+    $env:RILTRA_HOME = $null
+    # Optional prebuilt large-repo evidence: copy the database; never open the source for writing.
+    if ($env:RILTRA_R7_SCALE_HOME) {
+        $source = $env:RILTRA_R7_SCALE_HOME
+        $database = Join-Path $source 'index/scale.db'
+        $wal = "$database-wal"
+        if ((Test-Path -LiteralPath $wal) -and (Get-Item -LiteralPath $wal).Length -ne 0) { throw 'R7 source WAL is not empty' }
+        $before = (Get-FileHash -LiteralPath $database -Algorithm SHA256).Hash
+        $sourceRegistry = Get-Content -LiteralPath (Join-Path $source 'registry.json') -Raw | ConvertFrom-Json
+        $scale = @($sourceRegistry.repos | Where-Object name -eq 'scale')
+        if ($scale.Count -ne 1) { throw 'R7 scale fixture is not registered exactly once' }
+        Copy-Item -LiteralPath $database -Destination (Join-Path $riltraHome 'index/scale.db')
+        $after = (Get-FileHash -LiteralPath $database -Algorithm SHA256).Hash
+        $copied = (Get-FileHash -LiteralPath (Join-Path $riltraHome 'index/scale.db') -Algorithm SHA256).Hash
+        if ($before -ne $after -or $before -ne $copied) { throw 'R7 scale index hash changed during copy' }
+        $registryPath = Join-Path $riltraHome 'registry.json'
+        $registry = Get-Content -LiteralPath $registryPath -Raw | ConvertFrom-Json
+        $registry.repos = @($registry.repos) + @($scale[0])
+        $registry | ConvertTo-Json -Depth 20 -Compress | Set-Content -LiteralPath $registryPath -Encoding utf8NoBOM
+    }
+}
+
+Add-Type -Namespace W -Name V -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr w);
+[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, IntPtr extra);
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, IntPtr extra);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out RECT r);
+public struct RECT { public int Left, Top, Right, Bottom; }
+'@
+$null = [W.V]::SetProcessDPIAware()
+
+$keys = @{ Enter = 13; Tab = 9; Space = 32; Home = 36; End = 35; ArrowDown = 40; ArrowUp = 38; ArrowLeft = 37; ArrowRight = 39 }
+function Key($name, [int]$modifiers = 0) {
+    $letter = $name.Length -eq 1 -and $name -match '^[a-zA-Z0-9]$'
+    $vk = if ($letter) { [int][char]$name.ToUpperInvariant() } else { $keys[$name] }
+    $code = if ($letter -and $name -match '[a-zA-Z]') { 'Key' + $name.ToUpperInvariant() } elseif ($letter) { 'Digit' + $name } else { $name }
+    $e = @{ key = $(if ($name -eq 'Space') { ' ' } else { $name }); code = $code; windowsVirtualKeyCode = $vk; modifiers = $modifiers }
+    $down = $e.Clone(); $down.type = 'keyDown'
+    if ($name -eq 'Enter') { $down.text = "`r" } elseif ($name -eq 'Space') { $down.text = ' ' } elseif ($letter -and $modifiers -eq 0) { $down.text = $name }
+    $null = Page-Send 'Input.dispatchKeyEvent' $down
+    $e.type = 'keyUp'
+    $null = Page-Send 'Input.dispatchKeyEvent' $e
+    Start-Sleep -Milliseconds 80
+}
+function Focused { Page-Eval "(() => { const e = document.activeElement; return e.id || e.dataset.area || (e.innerText || '').split('\n')[0] })()" }
+# Press Tab until the focused element matches; every stop must show a focus outline.
+function Tab-To([string]$test, [int]$limit = 60) {
+    for ($i = 0; $i -lt $limit; $i++) {
+        if (Page-Eval "(() => { const e = document.activeElement; return !!($test) })()") { return $true }
+        Key 'Tab'
+        $bad = Page-Eval "(() => { const e = document.activeElement; return e !== document.body && getComputedStyle(e).outlineStyle === 'none' ? [e.id, 'focus=' + e.matches(':focus'), 'visible=' + e.matches(':focus-visible'), 'window=' + document.hasFocus()].join(' ') : '' })()"
+        if ($bad) { $script:noOutline += @($bad) }
+    }
+    return $false
+}
+function Has($js, $seconds = 15) { [bool](Wait-Until { if (Page-Eval "!!($js)") { $true } } $seconds) }
+function Shown($selector) { "(() => { const e = document.querySelector('$selector'); return e && e.getClientRects().length > 0 })()" }
+function No-SideScroll($where) {
+    $w = Page-Eval '[document.documentElement.scrollWidth, document.documentElement.clientWidth].join(" ")'
+    $a, $b = "$w".Split(' ')
+    Check "$where : the page does not scroll sideways" ([int]$a -le [int]$b) "$a / $b"
+}
+function Size-Text { Page-Eval '`${innerWidth}x${innerHeight} dpr ${devicePixelRatio}`' }
+
+# Real input: zoom hotkeys are handled by the webview itself, not by the page. A click on
+# the blank bottom-left padding gives the webview the keyboard the way a user would.
+function Focus-App($app) {
+    $w = $app.MainWindowHandle
+    $null = [W.V]::SetWindowPos($w, [IntPtr](-1), 0, 0, 0, 0, 3)      # topmost, so the click lands
+    $r = New-Object W.V+RECT
+    $null = [W.V]::GetWindowRect($w, [ref]$r)
+    $null = [W.V]::SetCursorPos($r.Left + 14, $r.Bottom - 14)
+    [W.V]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+    [W.V]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 300
+    $null = [W.V]::SetWindowPos($w, [IntPtr](-2), 0, 0, 0, 0, 3)
+    [W.V]::GetForegroundWindow() -eq $w
+}
+function Press-Zoom($app, [byte]$vk) {
+    if ([W.V]::GetForegroundWindow() -ne $app.MainWindowHandle -and -not (Focus-App $app)) { return $false }
+    [W.V]::keybd_event(0x11, 0, 0, [IntPtr]::Zero)
+    [W.V]::keybd_event($vk, 0, 0, [IntPtr]::Zero)
+    [W.V]::keybd_event($vk, 0, 2, [IntPtr]::Zero)
+    [W.V]::keybd_event(0x11, 0, 2, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 300
+    return $true
+}
+
+# Press the focused Copy button and read the real clipboard, then put its text back. A
+# clipboard holding something other than text is left alone and the check is skipped.
+function Check-Copy($name, $expected) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $held = [System.Windows.Forms.Clipboard]::GetDataObject()
+    if ($held -and $held.GetFormats().Count -gt 0 -and -not [System.Windows.Forms.Clipboard]::ContainsText()) {
+        Note "$name : skipped, the clipboard holds something that is not text"
+        return
+    }
+    $old = Get-Clipboard -Raw
+    Set-Clipboard -Value 'before-copy'
+    Key 'Enter'
+    $got = Wait-Until { $c = Get-Clipboard -Raw; if ($c -ne 'before-copy') { $c } } 5
+    Check $name ($got -eq $expected) "$got"
+    if ($null -ne $old) { Set-Clipboard -Value $old } else { Set-Clipboard -Value '' }
+    $got
+}
+
+# The whole flow with the keyboard. $label names the window size in the check lines.
+function Test-Flow($label, [bool]$narrow) {
+    Key 'k' 2
+    Check "$label : Ctrl+K focuses the search box" ((Focused) -eq 'query') (Focused)
+    Page-Eval "document.getElementById('query').value = ''; true" | Out-Null
+    # Name search: keyboard back to the mode first, in case an earlier round left Words.
+    Page-Eval "(() => { const s = document.getElementById('query-mode'); s.value = 'name'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null
+    $null = Page-Send 'Input.insertText' @{ text = 'load' }
+    Key 'Enter'
+    Check "$label : Enter searches by name" (Has "document.getElementById('result-0') && /for .load. \(name\)/.test(document.getElementById('search-state').innerText)")
+    Check "$label : Tab reaches the first result" (Tab-To "e.id === 'result-0'") (Focused)
+    Key 'Tab'
+    Check "$label : the row has its own Copy anchor" ((Focused) -eq 'copy-0') (Focused)
+    if ($label -eq 'wide') { $null = Check-Copy "$label : a name result copies path:line:col" 'src/lib.rs:1:1' }
+    Key 'Tab' 8
+    Key 'Enter'
+    Check "$label : opening moves focus to the definition" (Has "document.activeElement.id === 'detail-title'") (Focused)
+    Check "$label : relationships are the default tab" (Has "document.querySelector('#callees .edge button') && document.querySelector('#callers .edge')")
+    $rel = Page-Eval "document.getElementById('callers').innerText + document.getElementById('callees').innerText"
+    Check "$label : backend labels as sent" ($rel -match 'POTENTIAL_CALL' -and $rel -match 'Unverified' -and $rel -match 'src/lib\.rs bytes \d+.\d+ calls load' -and $rel -match 'helper')
+    Check "$label : caller and callee coverage are shown" (Has "['callers','callees'].every(id => /coverage:\s*\d+ of (?:at least )?\d+/.test(document.getElementById(id).innerText))")
+    No-SideScroll "$label relations"
+    if ($narrow) {
+        Check "$label : the definition replaces the results" ((Page-Eval (Shown '#back')) -and -not (Page-Eval (Shown '#results')))
+    } else {
+        Check "$label : results and definition side by side" ((Page-Eval (Shown '#results')) -and (Page-Eval (Shown '#detail-title')) -and -not (Page-Eval (Shown '#back')))
+    }
+    Check "$label : Tab reaches Impact" (Tab-To "e.id === 'tab-impact'") (Focused)
+    Key 'Space'
+    Check "$label : impact verdict is UNKNOWN, partial" (Has "document.getElementById('verdict')?.innerText === 'UNKNOWN' && /partial/.test(document.getElementById('impact').innerText)")
+    Check "$label : impact coverage is shown" (Has "/coverage\s+\d+ of (?:at least )?\d+/.test(document.getElementById('impact').innerText)")
+    Check "$label : name-match paths hidden until asked" (Has "document.getElementById('show-candidates') && !/calls load/.test(document.querySelector('#impact ul').innerText)")
+    Check "$label : Tab reaches the candidates box" (Tab-To "e.id === 'show-candidates'") (Focused)
+    Key 'Space'
+    Check "$label : asked, the name-match paths show" (Has "/calls load/.test(document.querySelector('#impact ul').innerText)")
+    No-SideScroll "$label impact"
+    Check "$label : Tab reaches Source" (Tab-To "e.id === 'tab-source'") (Focused)
+    Key 'Enter'
+    Check "$label : the checked source is shown" (Has "/helper\(\)/.test(document.getElementById('source')?.innerText ?? '') && /index-digest-match/.test(document.getElementById('inspector').innerText)")
+    Check "$label : source markup stays text, no link" (Has "/<b>bold<\/b>/.test(document.getElementById('source').innerText) && !document.querySelector('#source b, #source a')")
+    $notes = Page-Eval "document.getElementById('notes')?.innerText ?? ''"
+    Check "$label : the linked note is listed as sent" ($notes -match 'Load <b>stays</b> bounded' -and $notes -match 'decision' -and $notes -match 'active' -and $notes -match 'revision 1' -and $notes -match 'documents' -and $notes -match 'binding fresh' -and $notes -match 'Unverified') ($notes -replace '\s+', ' ')
+    Check "$label : the note title stays text" (-not (Page-Eval "!!document.querySelector('#notes b')"))
+    Check "$label : Tab reaches the source box" (Tab-To "e.id === 'source'") (Focused)
+    Check "$label : the long line scrolls inside the source box" (Has "document.getElementById('source').scrollWidth > document.getElementById('source').clientWidth")
+    No-SideScroll "$label source"
+    Shot "ui-$label-source"
+    if ($narrow) {
+        Check "$label : Tab reaches Back to results" (Tab-To "e.id === 'back'") (Focused)
+        Key 'Enter'
+        Check "$label : Back returns focus to the picked result" (Has "document.activeElement.id === 'result-0'") (Focused)
+    }
+
+    # Words: two definitions of one name in one file, so the backend offers candidates.
+    Key 'k' 2
+    $null = Page-Send 'Input.insertText' @{ text = 'new' }
+    Key 'Tab'
+    Key 'ArrowDown'
+    Check "$label : the mode is chosen with the arrow keys" ((Page-Eval "document.getElementById('query-mode').value") -eq 'words')
+    Key 'Tab' 8
+    Key 'Enter'
+    Check "$label : words search lists both definitions" (Has "/\(words\)/.test(document.getElementById('search-state')?.innerText) && document.getElementById('result-1')")
+    $null = Tab-To "e.id === 'result-0'"
+    if ($label -eq 'wide') {
+        Key 'Tab'
+        $null = Check-Copy "$label : a words result copies path:line" 'src/lib.rs:8'
+        Key 'Tab' 8
+    }
+    Key 'Enter'
+    Check "$label : ambiguous shows candidates, none chosen" (Has "document.querySelectorAll('#candidates .row').length === 2 && /ambiguous/.test(document.getElementById('detail-state').innerText) && !document.getElementById('source') && !document.getElementById('callers')")
+    Shot "ui-$label-candidates"
+    No-SideScroll "$label candidates"
+    $null = Tab-To "e.closest('#candidates')"
+    Key 'Enter'
+    Check "$label : a candidate opens its definition" (Has "/src\/lib\.rs:8:/.test(document.getElementById('detail-title').innerText)") (Page-Eval "document.getElementById('detail-title').innerText")
+    $null = Tab-To "e.id === 'tab-source'"
+    Key 'Enter'
+    Check "$label history : Source is active" (Has "document.getElementById('tab-source')?.getAttribute('aria-pressed') === 'true'")
+    $null = Tab-To "e.id === 'nav-overview'"
+    Key 'Enter'
+    Check "$label history : overview is open" (Has "document.getElementById('nav-overview')?.getAttribute('aria-current') === 'page'")
+    Key 'ArrowLeft' 1
+    Check "$label history : Alt+Left restores the definition and tab" (Has "document.getElementById('nav-code')?.getAttribute('aria-current') === 'page' && document.getElementById('tab-source')?.getAttribute('aria-pressed') === 'true' && document.getElementById('detail-title')?.getClientRects().length > 0")
+    Key 'ArrowRight' 1
+    Check "$label history : Alt+Right restores Overview" (Has "document.getElementById('nav-overview')?.getAttribute('aria-current') === 'page'")
+    Key 'ArrowLeft' 1
+    Check "$label history : focus returns to the visible definition" (Has "document.activeElement.id === 'detail-title' && document.activeElement.getClientRects().length > 0") (Focused)
+}
+
+function Test-Overview($label, [bool]$narrow) {
+    $null = Tab-To "e.id === 'nav-overview'"
+    Key 'Enter'
+    Check "$label overview : opened with the keyboard" (Has "document.querySelector('.areas .row')")
+    $null = Tab-To "e.matches('.areas .row')"
+    $area = Focused
+    Key 'Enter'
+    Check "$label overview : focus moves to the chosen area" (Has "document.activeElement.id === 'area-title'") (Focused)
+    No-SideScroll "$label overview"
+    Shot "ui-$label-overview"
+    if ($narrow) {
+        $null = Tab-To "e.id === 'back-areas'"
+        Key 'Enter'
+        Check "$label overview : Back returns to the area row" (Has "document.activeElement.matches('.areas .row')") "$area / $(Focused)"
+    }
+    $null = Tab-To "e.id === 'nav-code'"
+    Key 'Enter'
+}
+
+# Compare the installed UI to the one report produced by the installed core, before
+# exercising each area and the candidate control with keyboard events.
+function Test-R4Report {
+    $report = Get-Content (Join-Path $Work 'r4/map.json') -Raw | ConvertFrom-Json
+    $json = $report | ConvertTo-Json -Depth 40 -Compress
+    Check 'R4 fixture : core report contains entry points, hubs, proven links, candidates and omissions' (
+        @($report.areas | Where-Object { $_.entry_points.Count -gt 0 }).Count -gt 0 -and
+        @($report.areas | Where-Object { $_.hubs.Count -gt 0 }).Count -gt 0 -and
+        @($report.links).Count -gt 0 -and @($report.candidate_links).Count -gt 0 -and @($report.omissions).Count -gt 0
+    ) (Join-Path $Work 'r4/map.json')
+    # Repository setup is separate from the keyboard-only area interaction.
+    Page-Eval "(() => { const s = document.getElementById('repo'); s.value = 'semantic'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null
+    $null = Tab-To "e.id === 'nav-overview'"
+    Key 'Enter'
+    Check 'R4 : report loaded' (Has "document.querySelectorAll('.areas .row').length === $($report.areas.Count)")
+    $rows = Page-Eval "(() => { const r = $json; const rows = [...document.querySelectorAll('.areas .row')]; return rows.length === r.areas.length && r.areas.every((a,i) => { const t = rows[i].innerText.replace(/\s+/g,' ').trim(); return rows[i].dataset.area === a.area && t === a.area + ' ' + a.files + ' files · ' + a.definitions + ' definitions · proven in ' + a.proven_in + ' / out ' + a.proven_out + ' · unresolved ' + a.unresolved_calls; }); })()"
+    Check 'R4 : every area and its counts match the core report' $rows
+    $omissions = Page-Eval "(() => { const r = $json; const h = [...document.querySelectorAll('.areas h3')].find(e => e.innerText === 'Omissions'); const rows = h ? [...h.nextElementSibling.children].map(e => e.innerText) : []; return rows.length === r.omissions.length && r.omissions.every((o,i) => rows[i] === o.section + ': ' + o.reason + ', ' + (o.omitted_count === null ? 'Omitted count unavailable' : o.omitted_count)); })()"
+    Check 'R4 : every omission and its count match the core report' $omissions
+    foreach ($a in $report.areas) {
+        $name = $a.area | ConvertTo-Json -Compress
+        Check "R4 $($a.area) : area reachable by Tab" (Tab-To "e.dataset.area === $name") (Focused)
+        Check "R4 $($a.area) : area focus visible" (Page-Eval "getComputedStyle(document.activeElement).outlineStyle !== 'none' && document.activeElement.getClientRects().length > 0")
+        Key 'Enter'
+        Check "R4 $($a.area) : selection moves focus" (Has "document.activeElement.id === 'area-title' && document.activeElement.innerText === $name") (Focused)
+        Check "R4 $($a.area) : selected title focus visible" (Page-Eval "getComputedStyle(document.activeElement).outlineStyle !== 'none' && document.activeElement.getClientRects().length > 0")
+        $values = Page-Eval "(() => { const r = $json; const a = r.areas.find(x => x.area === $name); const t = document.querySelector('aside').innerText.replace(/\s+/g,' '); const links = r.links.filter(l => l.from === a.area || l.to === a.area); const items = title => { const h = [...document.querySelectorAll('aside h4')].find(e => e.innerText === title); const out = []; for (let e = h.nextElementSibling; e && e.tagName !== 'H4'; e = e.nextElementSibling) if (e.tagName === 'P') out.push(e.innerText.replace(/\s+/g,' ').trim()); return out; }; const equal = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected.length ? expected : ['None reported.']); const entries = a.entry_points.map(e => ((e.name ?? '') + ' ' + e.path + (e.line === null ? '' : ':' + e.line) + ' ' + e.basis).trim()); const hubs = a.hubs.map(h => ((h.name ?? '') + ' ' + h.path + ':' + h.line + ' ' + h.kind + ', inbound_proven ' + h.inbound_proven).trim()); const relations = links.map(l => l.from + ' → ' + l.to + ' ' + l.kind + ' × ' + l.count); return equal(items('Entry points'), entries) && equal(items('Hubs'), hubs) && JSON.stringify(items('Proven relations')) === JSON.stringify(relations.length ? relations : ['No proven links for this area in this report.']) && t.includes('edges read / total ' + r.completeness.edges_read + ' / ' + r.completeness.edges_total) && t.includes('proven_total ' + r.completeness.proven_total) && t.includes('proven_complete ' + r.completeness.proven_complete); })()"
+        Check "R4 $($a.area) : entries, hubs, relations and report counts match core" $values
+    }
+    # gamma has a real name-match candidate in the same report.
+    $candidate = @($report.candidate_links)[0]
+    $from = $candidate.from | ConvertTo-Json -Compress
+    $null = Tab-To "e.dataset.area === $from"
+    Key 'Enter'
+    $null = Has "document.activeElement.id === 'area-title' && document.activeElement.innerText === $from"
+    Check 'R4 : candidates hidden by default' (Page-Eval "(() => { const c = document.querySelector('aside input[type=checkbox]'); return c && !c.checked && !document.querySelector('aside').innerText.includes('name_matches'); })()")
+    Check 'R4 : candidate control reachable by Tab' (Tab-To "e.matches('aside input[type=checkbox]')") (Focused)
+    Check 'R4 : candidate focus visible' (Page-Eval "getComputedStyle(document.activeElement).outlineStyle !== 'none' && document.activeElement.getClientRects().length > 0")
+    Shot 'ui-r4-candidate-focus'
+    Key 'Space'
+    Check 'R4 : candidates match report after Space' (Page-Eval "(() => { const r = $json; const name = $from; const t = document.querySelector('aside').innerText.replace(/\s+/g,' '); return r.candidate_links.filter(l => l.from === name || l.to === name).every(l => t.includes(l.from + ' → ' + l.to) && t.includes(l.basis + ', name_matches ' + l.name_matches)); })()")
+    Key 'Space'
+    Check 'R4 : Space hides candidates again' (Page-Eval "!document.querySelector('aside input[type=checkbox]').checked && !document.querySelector('aside').innerText.includes('name_matches')")
+    Check 'R4 : Back reachable by keyboard' (Tab-To "e.id === 'back-areas'") (Focused)
+    Key 'Enter'
+    Check 'R4 : Back returns focus to selected area' (Has "document.activeElement.dataset.area === $from") (Focused)
+}
+
+# The R7 checks below use only key events to select and operate controls. Page-Eval
+# observes state and focus; it never sets a value, clicks a control, or submits a form.
+function R7-Focus([string]$label) {
+    $visible = Page-Eval "(() => { const e = document.activeElement, s = getComputedStyle(e); return e !== document.body && e.matches(':focus-visible') && e.getClientRects().length > 0 && s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0 })()"
+    Check "$label : keyboard focus visible" $visible (Focused)
+}
+function R7-Repo([string]$name, [string]$label) {
+    Check "$label : repository selector reachable" (Tab-To "e.id === 'repo'") (Focused)
+    R7-Focus "$label repository"
+    Key 'Home'
+    for ($i = 0; $i -lt 20 -and (Page-Eval "document.getElementById('repo').value") -ne $name; $i++) { Key 'ArrowDown' }
+    Check "$label : repository selected by keys" ((Page-Eval "document.getElementById('repo').value") -eq $name) (Focused)
+}
+function R7-Text([string]$text) { foreach ($ch in $text.ToCharArray()) { Key "$ch" } }
+function Test-R7Flow([string]$label) {
+    Page-Eval "window.__r7keys=[]; if(window.__r7keyListener) window.removeEventListener('keydown',window.__r7keyListener,true); window.__r7keyListener=e=>window.__r7keys.push({key:e.key,trusted:e.isTrusted}); window.addEventListener('keydown',window.__r7keyListener,true); true" | Out-Null
+    R7-Repo 'plain' "$label first repo"
+    R7-Repo 'code' "$label target repo"
+    Check "$label : code repository becomes ready" (Has "document.getElementById('repo').value === 'code' && /Index: fresh/.test(document.getElementById('index-status').innerText)" 40)
+    Check "$label : Code reachable" (Tab-To "e.id === 'nav-code'") (Focused)
+    R7-Focus "$label Code"
+    Key 'Enter'
+    Check "$label : search mode reachable" (Tab-To "e.id === 'query-mode'") (Focused)
+    R7-Focus "$label mode"
+    Key 'End'
+    Check "$label : Words selected by key" ((Page-Eval "document.getElementById('query-mode').value") -eq 'words')
+    Key 'Home'
+    Check "$label : Name selected by key" ((Page-Eval "document.getElementById('query-mode').value") -eq 'name')
+    Key 'k' 2
+    Check "$label : search has focus" ((Focused) -eq 'query') (Focused)
+    R7-Focus "$label query"
+    R7-Text 'load'
+    Key 'Enter'
+    Check "$label : search returns load" (Has "document.getElementById('result-0') && /for .load. \(name\)/.test(document.getElementById('search-state').innerText)" 40)
+    Check "$label : result reachable" (Tab-To "e.id === 'result-0'") (Focused)
+    R7-Focus "$label result"
+    Key 'Enter'
+    Check "$label : detail opens and takes focus" (Has "document.activeElement.id === 'detail-title' && document.getElementById('inspector')" 40) (Focused)
+    R7-Focus "$label detail"
+    Check "$label : impact reachable" (Tab-To "e.id === 'tab-impact'") (Focused)
+    R7-Focus "$label impact control"
+    Key 'Enter'
+    Check "$label : impact shown" (Has "document.getElementById('tab-impact')?.getAttribute('aria-pressed') === 'true' && document.getElementById('verdict') && /partial/.test(document.getElementById('impact').innerText)" 40)
+    Check "$label : source reachable" (Tab-To "e.id === 'tab-source'") (Focused)
+    R7-Focus "$label source control"
+    Key 'Enter'
+    Check "$label : source and evidence shown" (Has "document.getElementById('source') && document.getElementById('inspector')" 40)
+    Check "$label : copy anchor reachable" (Tab-To "e.id === 'copy-anchor'") (Focused)
+    R7-Focus "$label copy control"
+    $copied = Check-Copy "$label : anchor copied by keyboard" 'src/lib.rs:1:1'
+    Check "$label : clipboard was actually checked" ($copied -eq 'src/lib.rs:1:1')
+    Check "$label : exit detail to navigation" (Tab-To "e.id === 'nav-overview'") (Focused)
+    R7-Focus "$label exit"
+    Key 'Enter'
+    Check "$label : overview reached" (Has "document.getElementById('nav-overview')?.getAttribute('aria-current') === 'page'")
+    Key 'ArrowLeft' 1
+    Check "$label : Back restores Source" (Has "document.getElementById('nav-code')?.getAttribute('aria-current') === 'page' && document.getElementById('tab-source')?.getAttribute('aria-pressed') === 'true'")
+    R7-Focus "$label Back"
+    Key 'ArrowRight' 1
+    Check "$label : Forward restores Overview" (Has "document.getElementById('nav-overview')?.getAttribute('aria-current') === 'page'")
+    R7-Focus "$label Forward"
+    Check "$label : keyboard events are trusted" (Page-Eval "window.__r7keys.length > 0 && window.__r7keys.every(e => e.trusted) && window.__r7keys.some(e => e.key === 'Enter') && window.__r7keys.some(e => e.key === 'Tab')")
+}
+function Test-R7Long([string]$label) {
+    if (-not $env:RILTRA_R7_SCALE_HOME) { Note "$label : SKIPPED R7 long request: no scale fixture"; return }
+    R7-Repo 'scale' "$label scale"
+    $null = Tab-To "e.id === 'nav-overview'"
+    Key 'Enter'
+    Check "$label : long Overview is running" (Has "/Overview: Loading/.test(document.getElementById('map-state')?.innerText ?? '')" 20)
+    $start = [Diagnostics.Stopwatch]::StartNew()
+    Check "$label : navigation reachable while pending" (Tab-To "e.id === 'nav-code'") (Focused)
+    R7-Focus "$label pending navigation"
+    Key 'Enter'
+    Check "$label : panel changes while request is pending" ((Has "document.getElementById('nav-code')?.getAttribute('aria-current') === 'page'" 5) -and $start.Elapsed.TotalSeconds -lt 8) "$($start.ElapsedMilliseconds) ms"
+    Key 'k' 2
+    R7-Text 'aes'
+    Key 'Enter'
+    Check "$label : search waits while earlier request runs" (Has "/Search: (Queued|Loading)/.test(document.getElementById('search-state')?.innerText ?? '')" 5)
+    Page-Eval "window.__r7seen=[]; window.__r7watch?.disconnect(); window.__r7watch=new MutationObserver(() => { const r=document.getElementById('repo')?.value; if(r==='code') window.__r7seen.push([...document.querySelectorAll('#results .hit')].map(e=>e.innerText)); }); window.__r7watch.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true}); true" | Out-Null
+    R7-Repo 'code' "$label switch while pending"
+    Check "$label : new repo becomes ready" (Has "document.getElementById('repo').value === 'code' && /Index: fresh/.test(document.getElementById('index-status').innerText)" 40)
+    Start-Sleep -Seconds 12
+    Check "$label : no old search result after repo switch" (Page-Eval "window.__r7seen.every(rows => rows.length === 0) && !document.querySelector('#results .hit')")
+    R7-Repo 'scale' "$label timeout repo"
+    $null = Tab-To "e.id === 'nav-overview'"
+    Key 'Enter'
+    Check "$label : real timeout shown" (Has "document.getElementById('map-state')?.innerText === 'Overview: Timed out'" 45)
+    Check "$label : Retry reachable" (Tab-To "e.tagName === 'BUTTON' && e.textContent.trim() === 'Retry' && e.previousElementSibling?.id === 'map-state'") (Focused)
+    R7-Focus "$label Retry"
+    Key 'Enter'
+    Check "$label : Retry starts another request" (Has "/Overview: (Queued|Loading)/.test(document.getElementById('map-state')?.innerText ?? '')" 10)
+    R7-Repo 'code' "$label leave retry"
+    Check "$label : escaped after Retry" (Has "document.getElementById('repo').value === 'code' && /Index: fresh/.test(document.getElementById('index-status').innerText)" 40)
+}
+
+function Test-Ui($app) {
+    $script:noOutline = @()
+    Check 'ui : repository chosen' (Has "[...document.getElementById('repo').options].some(o => o.value === 'code')")
+    $r7Scale = [W.V]::GetDpiForWindow($app.MainWindowHandle) / 96
+    foreach ($r7 in @(@('r7-wide', 1400, 900), @('r7-medium', 1024, 720), @('r7-small', 800, 600))) {
+        $null = [W.V]::SetWindowPos($app.MainWindowHandle, [IntPtr]::Zero, 20, 20, [int]($r7[1] * $r7Scale), [int]($r7[2] * $r7Scale), 4)
+        Start-Sleep -Milliseconds 500
+        Check "$($r7[0]) : page zoom 100%" ([math]::Abs([double](Page-Eval 'devicePixelRatio') / $r7Scale - 1) -lt 0.05) (Size-Text)
+        Test-R7Flow $r7[0]
+        Test-R7Long $r7[0]
+    }
+    Page-Eval "(() => { const s = document.getElementById('repo'); s.value = 'code'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null
+    Check 'ui : index is fresh' (Has "/Index: fresh/.test(document.getElementById('index-status').innerText)")
+    $scale = [W.V]::GetDpiForWindow($app.MainWindowHandle) / 96
+    $size = { param($w, $h) $null = [W.V]::SetWindowPos($app.MainWindowHandle, [IntPtr]::Zero, 20, 20, [int]($w * $scale), [int]($h * $scale), 4); Start-Sleep -Milliseconds 500 }
+
+    & $size 1400 900
+    Note "wide: window 1400x900, display scale $scale, page $(Size-Text)"
+    Test-Flow 'wide' $false
+    Test-Overview 'wide' $false
+    Test-Knowledge 'wide' $false
+
+    & $size 1024 720
+    Note "1024x720: page $(Size-Text)"
+    Test-Flow '1024x720' $true
+    Test-Overview '1024x720' $true
+    Test-Knowledge '1024x720' $true
+
+    $before = [double](Page-Eval 'devicePixelRatio')
+    $width = [int](Page-Eval 'innerWidth')
+    $focused = Focus-App $app
+    $sent = $true
+    foreach ($step in 1..5) { $sent = (Press-Zoom $app 0xBB) -and $sent }
+    $zoomed = [double](Page-Eval 'devicePixelRatio')
+    Check 'zoom 200% : reached with Ctrl and plus' ($sent -and [math]::Abs($zoomed / $before - 2) -lt 0.05) "page $(Size-Text), from width $width; app in front $focused, keys sent $sent"
+    Test-Flow 'zoom200' $true
+    Test-Overview 'zoom200' $true
+    Test-Knowledge 'zoom200' $true
+    $null = Press-Zoom $app 0x30
+    Check 'zoom : Ctrl+0 restores 100%' ([math]::Abs([double](Page-Eval 'devicePixelRatio') - $before) -lt 0.01) (Size-Text)
+    Test-R4Report
+    if ($env:RILTRA_R7_METRICS_SCRIPT) {
+        & node $env:RILTRA_R7_METRICS_SCRIPT $app.Id $Work $uiHome $core $shimDir
+        Check 'R7 : installed measurements completed' ($LASTEXITCODE -eq 0) (Join-Path $Work 'r7-measurements.jsonl')
+    } else { Note 'SKIPPED R7 measurements: measurement script was not supplied' }
+    Check 'ui : every Tab stop showed a focus outline' ($script:noOutline.Count -eq 0) (($script:noOutline | Sort-Object -Unique) -join ', ')
+}

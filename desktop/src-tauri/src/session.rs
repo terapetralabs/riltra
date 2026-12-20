@@ -1,0 +1,1717 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The one owner of what the window shows (UI design, sections 3 and 4): one sidecar, one
+//! request in flight, one queue slot per panel, kill and restart on cancel, timeout, repo
+//! change or folder change. The window renders snapshots and keeps no results of its own,
+//! so a reply for an earlier selection has nowhere to appear.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rmcp::model::ServerResult;
+use rmcp::service::ServiceError;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::{JoinError, JoinHandle};
+use tokio::time::Instant;
+
+use crate::folder::{self, Origin};
+use crate::sidecar::{Launch, Sidecar, Startup};
+use crate::verdict::{self, IndexState, Repair};
+use crate::CORE_VERSION;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Target {
+    Folder,
+    Status,
+    Map,
+    Search,
+    Detail,
+    Callers,
+    Callees,
+    Impact,
+    Changes,
+    Checks,
+    Notes,
+    Note,
+    Outbound,
+    Inbound,
+}
+
+/// Which change `changes` and `checks` describe.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    All,
+    Unstaged,
+    Staged,
+    Compare,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Changeset {
+    pub scope: Scope,
+    /// Set for `compare` only.
+    pub base: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CodeTab {
+    Relations,
+    Impact,
+    Source,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Screen {
+    Overview,
+    Changes,
+    Code,
+    Knowledge,
+}
+
+#[derive(Clone)]
+struct Location {
+    screen: Screen,
+    query: Option<Query>,
+    selector: Option<Value>,
+    tab: CodeTab,
+    changeset: Option<Changeset>,
+    note_query: Option<NoteQuery>,
+    note_selector: Option<Value>,
+    binding: Option<u64>,
+    inspector: bool,
+    area: Option<String>,
+}
+
+/// Search by definition name, or by words (`riltra_code_query`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Name,
+    Words,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Query {
+    pub text: String,
+    pub mode: Mode,
+}
+
+/// Search notes by their text, or by an evidence path.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteBy {
+    Text,
+    Path,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct NoteQuery {
+    pub text: String,
+    pub by: NoteBy,
+    /// `decision`, `constraint` or `benchmark`; `None` is every kind.
+    pub kind: Option<String>,
+    pub archived: bool,
+    pub superseded: bool,
+    pub retracted: bool,
+}
+
+impl NoteQuery {
+    /// The query as it is sent, or `None` if it is not sent. A path is compared byte for
+    /// byte by the core, so it is not trimmed.
+    fn checked(mut self) -> Option<NoteQuery> {
+        if self.by == NoteBy::Text {
+            self.text = self.text.trim().to_string();
+        }
+        let fits = match self.by {
+            NoteBy::Text => self.text.chars().count() <= 200,
+            NoteBy::Path => self.text.len() <= 4096,
+        };
+        let kind = matches!(
+            self.kind.as_deref(),
+            None | Some("decision" | "constraint" | "benchmark")
+        );
+        let valid =
+            !self.text.is_empty() && !self.text.chars().any(char::is_control) && fits && kind;
+        valid.then_some(self)
+    }
+}
+
+/// Page sizes of a knowledge list, tried in turn while an answer is too large to read.
+const LADDER: [u64; 3] = [50, 8, 1];
+
+/// Which page of a knowledge list is asked for.
+#[derive(Default)]
+struct Page {
+    /// Index into `LADDER`.
+    rung: usize,
+    /// Offset and store generation of a later page; `None` is the first one.
+    from: Option<(u64, u64)>,
+}
+
+/// The list a definition was picked from. The window names a row; the selector is read
+/// here from the payload the backend sent.
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pick {
+    Results,
+    Candidates,
+    Callees,
+    /// A definition of the `changes` list, counted across its files.
+    Changes,
+}
+
+/// Where a note to open is named. As with `Pick`, the window names a row only: the id and
+/// revision are read here from the payload the backend sent.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteRef {
+    /// A row of the note search.
+    Hits,
+    /// A code binding of the open definition, at the bound revision.
+    Linked,
+    Outbound,
+    Inbound,
+    /// What superseded the open note (`index` 0).
+    Superseded,
+    /// The head revision of the open note (`index` 0).
+    Current,
+}
+
+/// The open note and its relations.
+const OF_NOTE: [Target; 3] = [Target::Note, Target::Outbound, Target::Inbound];
+
+/// Everything a new note search replaces.
+const OF_NOTES: [Target; 4] = [
+    Target::Notes,
+    Target::Note,
+    Target::Outbound,
+    Target::Inbound,
+];
+
+/// Everything that hangs on the open definition.
+const OF_DEFINITION: [Target; 4] = [
+    Target::Detail,
+    Target::Callers,
+    Target::Callees,
+    Target::Impact,
+];
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum FolderState {
+    Queued,
+    Checking,
+    Ready,
+    Empty,
+    Unavailable { cause: String },
+    Failed { error: String, message: String },
+    Cancelled,
+    TimedOut,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum Panel {
+    Idle,
+    Queued,
+    Loading,
+    /// `data` is the backend payload unchanged; absent when the index state is an error.
+    Done {
+        /// Changes with every answer; a click names the list it was made on.
+        list: u64,
+        /// When the answer arrived, in milliseconds since 1970.
+        at: u64,
+        index: IndexState,
+        data: Option<Value>,
+        /// The core's own repair guidance for the index state, copied as it came.
+        repair: Option<Repair>,
+    },
+    Failed {
+        error: String,
+        message: String,
+        /// The command the core named for this error, if it named one.
+        command: Option<String>,
+    },
+    Cancelled,
+    TimedOut,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Repo {
+    pub name: String,
+    pub root: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct View {
+    /// Grows with every snapshot; the window drops older ones.
+    pub seq: u64,
+    pub folder_path: String,
+    pub folder_origin: Origin,
+    pub folder: FolderState,
+    pub core_version: String,
+    pub repos: Vec<Repo>,
+    pub repo: Option<String>,
+    pub status: Panel,
+    pub map: Panel,
+    pub query: Option<Query>,
+    pub search: Panel,
+    pub detail: Panel,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub history_move: u64,
+    pub navigation_generation: u64,
+    pub location_generation: u64,
+    pub code_tab: CodeTab,
+    pub screen: Screen,
+    pub history_inspector: bool,
+    pub selected_area: Option<String>,
+    pub callers: Panel,
+    pub callees: Panel,
+    pub impact: Panel,
+    pub changeset: Option<Changeset>,
+    pub changes: Panel,
+    pub checks: Panel,
+    pub note_query: Option<NoteQuery>,
+    pub notes: Panel,
+    pub note: Panel,
+    pub outbound: Panel,
+    pub inbound: Panel,
+    /// The code binding the open note was reached through, if any.
+    pub note_binding: Option<u64>,
+}
+
+#[derive(Clone)]
+pub struct Config {
+    pub launch: Launch,
+    /// Inherited `RILTRA_HOME` and the base of the default folder.
+    pub env_home: Option<String>,
+    pub base: Option<String>,
+    pub timeout: Duration,
+}
+
+pub enum Cmd {
+    /// Use this saved folder (`None`: no saved choice). `Err` is an unreadable preference.
+    Folder(Result<Option<PathBuf>, String>),
+    Retry,
+    Select(String),
+    Reload,
+    Search {
+        text: String,
+        mode: Mode,
+    },
+    Open {
+        from: Pick,
+        list: u64,
+        index: usize,
+    },
+    UiSearch {
+        text: String,
+        mode: Mode,
+        screen: Screen,
+        repo: String,
+        folder: String,
+        generation: u64,
+    },
+    UiSearchNotes {
+        query: NoteQuery,
+        screen: Screen,
+        repo: String,
+        folder: String,
+        generation: u64,
+    },
+    UiChanges {
+        scope: Scope,
+        base: Option<String>,
+        screen: Screen,
+        repo: String,
+        folder: String,
+        generation: u64,
+    },
+    UiOpen {
+        from: Pick,
+        list: u64,
+        index: usize,
+    },
+    UiOpenNote {
+        from: NoteRef,
+        list: u64,
+        index: usize,
+    },
+    Back,
+    Forward,
+    Navigate(Screen),
+    ShowResults {
+        screen: Screen,
+        generation: u64,
+    },
+    LinkedDefinition {
+        note_list: u64,
+        detail_list: u64,
+    },
+    SelectArea {
+        list: u64,
+        index: usize,
+    },
+    SetCodeTab {
+        tab: CodeTab,
+        list: u64,
+    },
+    EnsureCodeTab {
+        tab: CodeTab,
+        list: u64,
+    },
+    /// The definitions a git change touches, then the test candidates for it.
+    Changes {
+        scope: Scope,
+        base: Option<String>,
+    },
+    /// Ask for callers and callees, or for impact, of the open definition.
+    Relations,
+    Impact,
+    SearchNotes(NoteQuery),
+    /// The page after the one shown; `list` names the list it was asked on.
+    MoreNotes {
+        list: u64,
+    },
+    /// Open the note a row names; `list` names the list the row is on.
+    OpenNote {
+        from: NoteRef,
+        list: u64,
+        index: usize,
+    },
+    /// Repeat the request of one knowledge panel that has no answer.
+    Again(Target),
+    Cancel(Target),
+    /// Replace the request timeout (tests).
+    Timeout(Duration),
+    Shutdown,
+}
+
+/// The request in flight. Dropping it with its sidecar is how a reply is discarded.
+struct Flight {
+    target: Target,
+    reply: oneshot::Receiver<Result<ServerResult, ServiceError>>,
+    deadline: Instant,
+}
+
+/// A sidecar on its way up. The request that needs it stays in the queue.
+struct Starting {
+    abort: oneshot::Sender<()>,
+    task: JoinHandle<Result<Sidecar, Startup>>,
+}
+
+enum Wake {
+    Cmd(Option<Cmd>),
+    Started(Result<Result<Sidecar, Startup>, JoinError>),
+    Reply(Target, Result<(bool, String), String>),
+    Timeout(Target),
+}
+
+async fn answer(flight: &mut Option<Flight>) -> Wake {
+    let Some(f) = flight else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        // A reply that arrives after the deadline is a timeout too.
+        got = &mut f.reply => if Instant::now() >= f.deadline {
+            Wake::Timeout(f.target)
+        } else {
+            Wake::Reply(f.target, match got {
+                Ok(Ok(result)) => text_of(result),
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(_) => Err("transport closed".into()),
+            })
+        },
+        _ = tokio::time::sleep_until(f.deadline) => Wake::Timeout(f.target),
+    }
+}
+
+async fn startup(starting: &mut Option<Starting>) -> Wake {
+    match starting {
+        Some(s) => Wake::Started((&mut s.task).await),
+        None => std::future::pending().await,
+    }
+}
+
+/// `(isError, text)` of a tool result.
+fn text_of(result: ServerResult) -> Result<(bool, String), String> {
+    let value = serde_json::to_value(&result).map_err(|e| e.to_string())?;
+    let text = value["content"][0]["text"]
+        .as_str()
+        .ok_or("unexpected result shape")?;
+    Ok((value["isError"].as_bool().unwrap_or(false), text.into()))
+}
+
+/// Backend or transport text, cut and stripped of control characters before display.
+fn clean(message: &str) -> String {
+    message
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(300)
+        .collect()
+}
+
+struct Session<E: Fn(View)> {
+    config: Config,
+    emit: E,
+    view: View,
+    saved: Result<Option<PathBuf>, String>,
+    /// The `RILTRA_HOME` of the sidecar; `None` leaves the inherited one in place.
+    home: Option<PathBuf>,
+    starting: Option<Starting>,
+    sidecar: Option<Sidecar>,
+    flight: Option<Flight>,
+    /// One entry per target at most; targets run in the order they were asked for.
+    queue: VecDeque<Target>,
+    /// What the detail panel was asked about.
+    selector: Option<Value>,
+    definition_history: Vec<Location>,
+    definition_position: Option<usize>,
+    notes_page: Page,
+    /// What the note panel was asked about: `id`, and `revision` unless it is the head.
+    note_selector: Option<Value>,
+    outbound_page: Page,
+    inbound_page: Page,
+}
+
+impl<E: Fn(View)> Session<E> {
+    fn publish(&mut self) {
+        self.view.seq += 1;
+        (self.emit)(self.view.clone());
+    }
+
+    fn remember(&mut self, screen: Screen, inspector: bool) {
+        let location = Location {
+            screen,
+            query: self.view.query.clone(),
+            selector: self.selector.clone(),
+            tab: self.view.code_tab,
+            changeset: self.view.changeset.clone(),
+            note_query: self.view.note_query.clone(),
+            note_selector: self.note_selector.clone(),
+            binding: self.view.note_binding,
+            inspector,
+            area: self.view.selected_area.clone(),
+        };
+        let keep = self.definition_position.map_or(0, |n| n + 1);
+        self.definition_history.truncate(keep);
+        self.definition_history.push(location);
+        if self.definition_history.len() > 100 {
+            self.definition_history.remove(0);
+        }
+        self.definition_position = Some(self.definition_history.len() - 1);
+        if self.view.screen != screen {
+            self.view.navigation_generation += 1;
+        }
+        self.view.location_generation += 1;
+        self.view.screen = screen;
+        self.view.history_inspector = inspector;
+        self.view.can_go_back = self.definition_history.len() > 1;
+        self.view.can_go_forward = false;
+    }
+
+    async fn restore(&mut self, position: usize) {
+        let location = self.definition_history[position].clone();
+        self.drop_panels(&[
+            Target::Status,
+            Target::Map,
+            Target::Search,
+            Target::Detail,
+            Target::Callers,
+            Target::Callees,
+            Target::Impact,
+            Target::Changes,
+            Target::Checks,
+            Target::Notes,
+            Target::Note,
+            Target::Outbound,
+            Target::Inbound,
+        ])
+        .await;
+        self.definition_position = Some(position);
+        self.view.history_move += 1;
+        self.view.navigation_generation += 1;
+        self.view.location_generation += 1;
+        self.view.screen = location.screen;
+        self.view.history_inspector = location.inspector;
+        self.view.selected_area = location.area;
+        self.view.query = location.query;
+        self.selector = location.selector;
+        self.view.code_tab = location.tab;
+        self.view.changeset = location.changeset;
+        self.view.note_query = location.note_query;
+        self.note_selector = location.note_selector;
+        self.view.note_binding = location.binding;
+        self.notes_page = Page::default();
+        self.outbound_page = Page::default();
+        self.inbound_page = Page::default();
+        self.enqueue(Target::Status);
+        match location.screen {
+            Screen::Overview => self.enqueue(Target::Map),
+            Screen::Changes => {
+                if self.view.changeset.is_some() {
+                    self.enqueue(Target::Changes);
+                    self.enqueue(Target::Checks);
+                }
+            }
+            Screen::Code => {
+                if self.view.query.is_some() {
+                    self.enqueue(Target::Search);
+                }
+                if self.selector.is_some() {
+                    self.enqueue(Target::Detail);
+                }
+            }
+            Screen::Knowledge => {
+                if self.view.note_query.is_some() {
+                    self.enqueue(Target::Notes);
+                }
+                if self.view.note_binding.is_some() && self.selector.is_some() {
+                    self.enqueue(Target::Detail);
+                }
+                if self.note_selector.is_some() {
+                    self.enqueue(Target::Note);
+                }
+            }
+        }
+        self.view.can_go_back = position > 0;
+        self.view.can_go_forward = position + 1 < self.definition_history.len();
+        self.publish();
+    }
+
+    fn panel(&mut self, target: Target) -> Option<&mut Panel> {
+        match target {
+            Target::Folder => None,
+            Target::Status => Some(&mut self.view.status),
+            Target::Map => Some(&mut self.view.map),
+            Target::Search => Some(&mut self.view.search),
+            Target::Detail => Some(&mut self.view.detail),
+            Target::Callers => Some(&mut self.view.callers),
+            Target::Callees => Some(&mut self.view.callees),
+            Target::Impact => Some(&mut self.view.impact),
+            Target::Changes => Some(&mut self.view.changes),
+            Target::Checks => Some(&mut self.view.checks),
+            Target::Notes => Some(&mut self.view.notes),
+            Target::Note => Some(&mut self.view.note),
+            Target::Outbound => Some(&mut self.view.outbound),
+            Target::Inbound => Some(&mut self.view.inbound),
+        }
+    }
+
+    /// The paging of a target that has pages.
+    fn page(&mut self, target: Target) -> Option<&mut Page> {
+        match target {
+            Target::Notes => Some(&mut self.notes_page),
+            Target::Outbound => Some(&mut self.outbound_page),
+            Target::Inbound => Some(&mut self.inbound_page),
+            _ => None,
+        }
+    }
+
+    /// The page after the one on screen, if that list is still shown and has one.
+    fn more_notes(&mut self, list: u64) {
+        let Panel::Done {
+            list: shown,
+            data: Some(data),
+            ..
+        } = &self.view.notes
+        else {
+            return;
+        };
+        let (Some(offset), Some(generation)) = (
+            data["pagination"]["next_offset"].as_u64(),
+            data["generation"].as_u64(),
+        ) else {
+            return;
+        };
+        if *shown != list {
+            return;
+        }
+        self.notes_page.from = Some((offset, generation));
+        self.enqueue(Target::Notes);
+        self.publish();
+    }
+
+    /// What a row of a note list or of the open note names, if that list is still shown:
+    /// the selector, and the code binding it was reached through.
+    fn noted(&self, from: NoteRef, list: u64, index: usize) -> Option<(Value, Option<u64>)> {
+        let panel = match from {
+            NoteRef::Hits => &self.view.notes,
+            NoteRef::Linked => &self.view.detail,
+            NoteRef::Outbound => &self.view.outbound,
+            NoteRef::Inbound => &self.view.inbound,
+            NoteRef::Superseded | NoteRef::Current => &self.view.note,
+        };
+        let Panel::Done {
+            list: shown,
+            data: Some(data),
+            ..
+        } = panel
+        else {
+            return None;
+        };
+        if *shown != list {
+            return None;
+        }
+        let result = &data["result"];
+        let one = (index == 0).then_some(result);
+        let (row, id, revision) = match from {
+            NoteRef::Hits => (result["hits"].get(index)?, "id", "revision"),
+            NoteRef::Linked => {
+                let linked = &data["anchors"][0]["context"]["data"]["knowledge"]["bindings"];
+                let row = linked["bindings"].get(index)?;
+                (row, "record_id", "record_revision")
+            }
+            NoteRef::Outbound => (result["relations"].get(index)?, "dst_id", "dst_revision"),
+            NoteRef::Inbound => (result["relations"].get(index)?, "src_id", "src_revision"),
+            NoteRef::Superseded => (one?.get("superseded_by")?, "id", "revision"),
+            NoteRef::Current => (one?, "id", "revision"),
+        };
+        let mut selector = json!({ "id": row[id].as_str()? });
+        if from != NoteRef::Current {
+            selector["revision"] = json!(row[revision].as_u64()?);
+        }
+        let binding = match from {
+            NoteRef::Linked => row["binding_id"].as_u64(),
+            _ => None,
+        };
+        Some((selector, binding))
+    }
+
+    /// `id` and `revision` of the note on screen: what its relations are asked about.
+    fn shown_note(&self) -> Option<Value> {
+        let Panel::Done {
+            data: Some(data), ..
+        } = &self.view.note
+        else {
+            return None;
+        };
+        let note = &data["result"];
+        Some(json!({ "id": note["id"], "revision": note["revision"] }))
+    }
+
+    fn again(&mut self, target: Target) {
+        if !OF_NOTES.contains(&target) {
+            return;
+        }
+        match self.panel(target) {
+            // The store moved on: its later pages are of another list.
+            Some(Panel::Failed { error, .. }) if error == "conflict" => {
+                if let Some(page) = self.page(target) {
+                    page.from = None;
+                }
+            }
+            Some(Panel::Failed { .. } | Panel::Cancelled | Panel::TimedOut) => {}
+            _ => return,
+        }
+        self.enqueue(target);
+        self.publish();
+    }
+
+    /// The selection behind these panels changed: their requests are not waited for.
+    async fn drop_panels(&mut self, targets: &[Target]) {
+        self.queue.retain(|t| !targets.contains(t));
+        if self
+            .flight
+            .as_ref()
+            .is_some_and(|f| targets.contains(&f.target))
+        {
+            self.stop().await;
+        }
+        for target in targets {
+            self.set(*target, Panel::Idle);
+        }
+    }
+
+    /// The selector behind a row of a list that is still shown.
+    fn picked(&self, from: Pick, list: u64, index: usize) -> Option<Value> {
+        let panel = match from {
+            Pick::Results => &self.view.search,
+            Pick::Candidates => &self.view.detail,
+            Pick::Callees => &self.view.callees,
+            Pick::Changes => &self.view.changes,
+        };
+        let Panel::Done {
+            list: shown,
+            data: Some(data),
+            ..
+        } = panel
+        else {
+            return None;
+        };
+        if *shown != list {
+            return None;
+        }
+        let selector = match from {
+            Pick::Results => {
+                let row = data["results"].get(index)?;
+                match self.view.query.as_ref()?.mode {
+                    Mode::Name => json!({ "path": row["path"],
+                        "line": row["span"]["start_line"], "col": row["span"]["start_col"] }),
+                    // No column in this list: ambiguity is for the backend to report.
+                    Mode::Words => json!({ "target": row["name"],
+                        "in": row["path"], "kind": row["kind"] }),
+                }
+            }
+            Pick::Candidates => {
+                let row = data["anchors"][0]["candidates"].get(index)?;
+                json!({ "path": row["path"], "line": row["line"], "col": row["col"] })
+            }
+            // Only a name as written: the backend resolves it or lists candidates.
+            Pick::Callees => json!({ "target": data["edges"].get(index)?["callee_name"] }),
+            // No column here either.
+            Pick::Changes => {
+                let (file, row) = data["files"]
+                    .as_array()?
+                    .iter()
+                    .flat_map(|f| {
+                        let rows = f["definitions"].as_array().into_iter().flatten();
+                        rows.map(move |d| (f, d))
+                    })
+                    .nth(index)?;
+                json!({ "target": row["name"], "in": file["path"], "kind": row["kind"] })
+            }
+        };
+        Some(selector)
+    }
+
+    /// `path`, `line` and `col` of the definition on screen, if the backend resolved one.
+    fn anchor(&self) -> Option<Value> {
+        let Panel::Done {
+            data: Some(data), ..
+        } = &self.view.detail
+        else {
+            return None;
+        };
+        let at = &data["anchors"][0]["resolved"];
+        at.is_object()
+            .then(|| json!({ "path": at["path"], "line": at["line"], "col": at["col"] }))
+    }
+
+    fn relate(&mut self, targets: &[Target]) {
+        if self.anchor().is_none() {
+            return;
+        }
+        let mut asked = false;
+        for target in targets {
+            if self.panel(*target).is_some_and(|p| *p == Panel::Idle) {
+                self.enqueue(*target);
+                asked = true;
+            }
+        }
+        if asked {
+            self.publish();
+        }
+    }
+
+    fn set(&mut self, target: Target, panel: Panel) {
+        if let Some(slot) = self.panel(target) {
+            *slot = panel;
+        }
+    }
+
+    async fn stop(&mut self) {
+        self.flight = None;
+        if let Some(starting) = self.starting.take() {
+            drop(starting.abort);
+            // Waited for, so its process and temp folder are gone on return.
+            if let Ok(Ok(sidecar)) = starting.task.await {
+                sidecar.kill().await;
+            }
+        }
+        if let Some(sidecar) = self.sidecar.take() {
+            sidecar.kill().await;
+        }
+    }
+
+    fn enqueue(&mut self, target: Target) {
+        self.queue.retain(|t| *t != target);
+        self.queue.push_back(target);
+        if self.flight.as_ref().is_none_or(|f| f.target != target) {
+            match target {
+                Target::Folder => self.view.folder = FolderState::Queued,
+                _ => self.set(target, Panel::Queued),
+            }
+        }
+    }
+
+    /// Forget everything that belongs to the repository on screen.
+    async fn leave_repo(&mut self) {
+        self.queue.retain(|t| *t == Target::Folder);
+        if self
+            .flight
+            .as_ref()
+            .is_some_and(|f| f.target != Target::Folder)
+        {
+            self.stop().await;
+        }
+        self.forget();
+    }
+
+    fn forget(&mut self) {
+        self.view.navigation_generation += 1;
+        self.view.location_generation += 1;
+        self.view.status = Panel::Idle;
+        self.view.map = Panel::Idle;
+        self.view.query = None;
+        self.view.search = Panel::Idle;
+        self.view.detail = Panel::Idle;
+        self.view.callers = Panel::Idle;
+        self.view.callees = Panel::Idle;
+        self.view.impact = Panel::Idle;
+        self.view.changeset = None;
+        self.view.changes = Panel::Idle;
+        self.view.checks = Panel::Idle;
+        self.view.note_query = None;
+        self.view.notes = Panel::Idle;
+        self.view.note = Panel::Idle;
+        self.view.outbound = Panel::Idle;
+        self.view.inbound = Panel::Idle;
+        self.view.note_binding = None;
+        self.selector = None;
+        self.definition_history.clear();
+        self.definition_position = None;
+        self.view.can_go_back = false;
+        self.view.can_go_forward = false;
+        self.view.code_tab = CodeTab::Relations;
+        self.view.history_inspector = false;
+        self.view.selected_area = None;
+        self.notes_page = Page::default();
+        self.note_selector = None;
+        self.outbound_page = Page::default();
+        self.inbound_page = Page::default();
+    }
+
+    async fn open_folder(&mut self) {
+        // Old results go first, so no snapshot pairs them with the new folder.
+        self.queue.clear();
+        self.stop().await;
+        self.view.repos.clear();
+        self.view.repo = None;
+        self.forget();
+
+        let saved = self.saved.clone();
+        let choice = folder::resolve(
+            saved.as_ref().ok().and_then(|s| s.as_deref()),
+            self.config.env_home.as_deref(),
+            self.config.base.as_deref(),
+        );
+        self.view.folder_path = choice.path.display().to_string();
+        self.view.folder_origin = choice.origin;
+        // The default is passed too: the sidecar's own TMP/TEMP would move the core's
+        // fallback away from the folder shown.
+        self.home = (choice.origin != Origin::Inherited).then(|| choice.path.clone());
+        match saved.map(|_| folder::check(&choice)).and_then(|r| r) {
+            Ok(()) => self.enqueue(Target::Folder),
+            Err(cause) => self.view.folder = FolderState::Unavailable { cause },
+        }
+        self.publish();
+    }
+
+    async fn command(&mut self, cmd: Cmd) {
+        // UI requests carry the state they were made on. Normalize accepted requests
+        // before running the same operation used by the adapter's other callers.
+        let cmd = match cmd {
+            Cmd::UiSearch {
+                text,
+                mode,
+                screen,
+                repo,
+                folder,
+                generation,
+            } => {
+                if self.view.navigation_generation != generation
+                    || self.view.screen != screen
+                    || self.view.repo.as_deref() != Some(&repo)
+                    || self.view.folder_path != folder
+                {
+                    return;
+                }
+                Cmd::Search { text, mode }
+            }
+            Cmd::UiSearchNotes {
+                query,
+                screen,
+                repo,
+                folder,
+                generation,
+            } => {
+                if screen != Screen::Knowledge
+                    || self.view.navigation_generation != generation
+                    || self.view.screen != screen
+                    || self.view.repo.as_deref() != Some(&repo)
+                    || self.view.folder_path != folder
+                {
+                    return;
+                }
+                Cmd::SearchNotes(query)
+            }
+            Cmd::UiChanges {
+                scope,
+                base,
+                screen,
+                repo,
+                folder,
+                generation,
+            } => {
+                if screen != Screen::Changes
+                    || self.view.navigation_generation != generation
+                    || self.view.screen != screen
+                    || self.view.repo.as_deref() != Some(&repo)
+                    || self.view.folder_path != folder
+                {
+                    return;
+                }
+                Cmd::Changes { scope, base }
+            }
+            Cmd::UiOpen { from, list, index } => {
+                let source = if matches!(from, Pick::Changes) {
+                    Screen::Changes
+                } else {
+                    Screen::Code
+                };
+                if self.view.screen != source {
+                    return;
+                }
+                Cmd::Open { from, list, index }
+            }
+            Cmd::UiOpenNote { from, list, index } => {
+                let source = if from == NoteRef::Linked {
+                    Screen::Code
+                } else {
+                    Screen::Knowledge
+                };
+                if self.view.screen != source {
+                    return;
+                }
+                Cmd::OpenNote { from, list, index }
+            }
+            other => other,
+        };
+        match cmd {
+            Cmd::Folder(saved) => {
+                self.saved = saved;
+                self.open_folder().await;
+            }
+            Cmd::Retry => self.open_folder().await,
+            Cmd::Select(name) => {
+                if !self.view.repos.iter().any(|r| r.name == name) {
+                    return;
+                }
+                self.leave_repo().await;
+                self.view.repo = Some(name);
+                self.enqueue(Target::Status);
+                self.enqueue(Target::Map);
+                if self.view.screen == Screen::Changes {
+                    self.view.changeset = Some(Changeset {
+                        scope: Scope::All,
+                        base: None,
+                    });
+                    self.enqueue(Target::Changes);
+                    self.enqueue(Target::Checks);
+                }
+                self.remember(self.view.screen, false);
+                self.publish();
+            }
+            Cmd::Reload => {
+                if self.view.repo.is_some() {
+                    self.enqueue(Target::Status);
+                    self.enqueue(Target::Map);
+                    if self.view.query.is_some() {
+                        self.enqueue(Target::Search);
+                    }
+                    if self.selector.is_some() {
+                        // Relations are asked for again once the definition is back.
+                        self.drop_panels(&OF_DEFINITION).await;
+                        self.enqueue(Target::Detail);
+                    }
+                    if self.view.changeset.is_some() {
+                        self.enqueue(Target::Changes);
+                        self.enqueue(Target::Checks);
+                    }
+                    if self.view.note_query.is_some() {
+                        // A running request for a later page is not waited for.
+                        self.drop_panels(&[Target::Notes]).await;
+                        self.notes_page = Page::default();
+                        self.enqueue(Target::Notes);
+                    }
+                    if self.note_selector.is_some() {
+                        // Relations are asked for again once the note is back.
+                        self.drop_panels(&OF_NOTE).await;
+                        self.enqueue(Target::Note);
+                    }
+                    self.publish();
+                }
+            }
+            Cmd::SearchNotes(query) => {
+                if let Some(query) = query.checked().filter(|_| self.view.repo.is_some()) {
+                    self.drop_panels(&OF_NOTES).await;
+                    self.view.note_binding = None;
+                    self.note_selector = None;
+                    self.notes_page = Page::default();
+                    self.view.note_query = Some(query);
+                    self.remember(Screen::Knowledge, false);
+                    self.enqueue(Target::Notes);
+                    self.publish();
+                }
+            }
+            Cmd::MoreNotes { list } => self.more_notes(list),
+            Cmd::OpenNote { from, list, index } => {
+                // Read first: the row may be on a panel that is dropped next.
+                if let Some((selector, binding)) = self.noted(from, list, index) {
+                    self.drop_panels(&OF_NOTE).await;
+                    self.note_selector = Some(selector);
+                    self.view.note_binding = binding;
+                    self.remember(Screen::Knowledge, true);
+                    self.enqueue(Target::Note);
+                    self.publish();
+                }
+            }
+            Cmd::Again(target) => self.again(target),
+            Cmd::Search { text, mode } => {
+                let text = text.trim().to_string();
+                let valid = !text.is_empty()
+                    && text.chars().count() <= 200
+                    && !text.chars().any(char::is_control);
+                if valid && self.view.repo.is_some() {
+                    self.drop_panels(&OF_DEFINITION).await;
+                    self.drop_panels(&[Target::Search]).await;
+                    self.selector = None;
+                    if self.view.screen != Screen::Code {
+                        self.view.code_tab = CodeTab::Relations;
+                    }
+                    self.view.query = Some(Query { text, mode });
+                    self.remember(Screen::Code, false);
+                    self.enqueue(Target::Search);
+                    self.publish();
+                }
+            }
+            Cmd::Changes { scope, base } => {
+                let base = base.map(|b| b.trim().to_string());
+                let valid = match (scope, &base) {
+                    (Scope::Compare, Some(b)) => {
+                        !b.is_empty()
+                            && !b.starts_with('-')
+                            && b.chars().count() <= 200
+                            && !b.chars().any(char::is_control)
+                    }
+                    (Scope::Compare, None) => false,
+                    (_, base) => base.is_none(),
+                };
+                if valid && self.view.repo.is_some() {
+                    self.drop_panels(&[Target::Changes, Target::Checks]).await;
+                    self.view.changeset = Some(Changeset { scope, base });
+                    self.remember(Screen::Changes, false);
+                    // `changes` first: `checks` takes longer.
+                    self.enqueue(Target::Changes);
+                    self.enqueue(Target::Checks);
+                    self.publish();
+                }
+            }
+            Cmd::UiSearch { .. }
+            | Cmd::UiSearchNotes { .. }
+            | Cmd::UiChanges { .. }
+            | Cmd::UiOpen { .. }
+            | Cmd::UiOpenNote { .. } => unreachable!("UI commands are normalized"),
+            Cmd::Open { from, list, index } => {
+                if let Some(selector) = self.picked(from, list, index) {
+                    self.drop_panels(&OF_DEFINITION).await;
+                    if self.view.screen != Screen::Code {
+                        self.view.code_tab = CodeTab::Relations;
+                    }
+                    self.selector = Some(selector);
+                    self.remember(Screen::Code, true);
+                    self.enqueue(Target::Detail);
+                    self.publish();
+                }
+            }
+            Cmd::Back | Cmd::Forward => {
+                let position = match (cmd, self.definition_position) {
+                    (Cmd::Back, Some(n)) if n > 0 => Some(n - 1),
+                    (Cmd::Forward, Some(n)) if n + 1 < self.definition_history.len() => Some(n + 1),
+                    _ => None,
+                };
+                if let Some(position) = position {
+                    self.restore(position).await;
+                }
+            }
+            Cmd::SelectArea { list, index } => {
+                let area = match &self.view.map {
+                    Panel::Done {
+                        list: shown,
+                        data: Some(data),
+                        ..
+                    } if *shown == list => data["areas"]
+                        .get(index)
+                        .and_then(|a| a["area"].as_str())
+                        .map(str::to_owned),
+                    _ => None,
+                };
+                if self.view.screen == Screen::Overview {
+                    if let Some(area) =
+                        area.filter(|area| self.view.selected_area.as_ref() != Some(area))
+                    {
+                        self.view.selected_area = Some(area);
+                        self.remember(Screen::Overview, true);
+                        self.publish();
+                    }
+                }
+            }
+            Cmd::ShowResults { screen, generation } => {
+                if self.view.screen == screen
+                    && self.view.location_generation == generation
+                    && matches!(screen, Screen::Code | Screen::Knowledge)
+                {
+                    self.view.history_inspector = false;
+                    if let Some(position) = self.definition_position {
+                        self.definition_history[position].inspector = false;
+                    }
+                    self.publish();
+                }
+            }
+            Cmd::LinkedDefinition {
+                note_list,
+                detail_list,
+            } => {
+                let note_is_current =
+                    matches!(&self.view.note, Panel::Done { list, .. } if *list == note_list);
+                let binding_is_current = match (&self.view.detail, self.view.note_binding) {
+                    (
+                        Panel::Done {
+                            list,
+                            data: Some(data),
+                            ..
+                        },
+                        Some(binding),
+                    ) if *list == detail_list => data["anchors"][0]["context"]["data"]["knowledge"]
+                        ["bindings"]["bindings"]
+                        .as_array()
+                        .is_some_and(|rows| {
+                            rows.iter()
+                                .any(|row| row["binding_id"].as_u64() == Some(binding))
+                        }),
+                    _ => false,
+                };
+                if self.view.screen == Screen::Knowledge
+                    && note_is_current
+                    && binding_is_current
+                    && self.selector.is_some()
+                {
+                    self.view.code_tab = CodeTab::Relations;
+                    self.remember(Screen::Code, true);
+                    self.publish();
+                }
+            }
+            Cmd::Navigate(screen) => {
+                if self.view.repo.is_none() || self.view.screen == screen {
+                    return;
+                }
+                match screen {
+                    Screen::Overview => {
+                        if self.view.map == Panel::Idle {
+                            self.enqueue(Target::Map);
+                        }
+                    }
+                    Screen::Changes => {
+                        if self.view.changeset.is_none() {
+                            self.view.changeset = Some(Changeset {
+                                scope: Scope::All,
+                                base: None,
+                            });
+                        }
+                        if self.view.changes == Panel::Idle {
+                            self.enqueue(Target::Changes);
+                        }
+                        if self.view.checks == Panel::Idle {
+                            self.enqueue(Target::Checks);
+                        }
+                    }
+                    Screen::Code => {
+                        if matches!(self.view.impact, Panel::Queued | Panel::Loading) {
+                            self.drop_panels(&[Target::Impact]).await;
+                        }
+                        self.view.code_tab = CodeTab::Relations;
+                        if self.view.query.is_some() && self.view.search == Panel::Idle {
+                            self.enqueue(Target::Search);
+                        }
+                        if self.selector.is_some() && self.view.detail == Panel::Idle {
+                            self.enqueue(Target::Detail);
+                        }
+                    }
+                    Screen::Knowledge => {
+                        if self.view.note_query.is_some() && self.view.notes == Panel::Idle {
+                            self.enqueue(Target::Notes);
+                        }
+                        if self.view.note_binding.is_some()
+                            && self.selector.is_some()
+                            && self.view.detail == Panel::Idle
+                        {
+                            self.enqueue(Target::Detail);
+                        }
+                        if self.note_selector.is_some() && self.view.note == Panel::Idle {
+                            self.enqueue(Target::Note);
+                        }
+                    }
+                }
+                self.remember(screen, false);
+                self.publish();
+            }
+            Cmd::SetCodeTab { tab, list } => {
+                if self.view.screen != Screen::Code
+                    || !matches!(&self.view.detail, Panel::Done { list: shown, .. } if *shown == list)
+                    || self.anchor().is_none()
+                {
+                    return;
+                }
+                self.view.code_tab = tab;
+                if let Some(position) = self.definition_position {
+                    self.definition_history[position].tab = tab;
+                }
+                self.publish();
+            }
+            Cmd::EnsureCodeTab { tab, list } => {
+                if self.view.screen == Screen::Code
+                    && self.view.code_tab == tab
+                    && matches!(&self.view.detail, Panel::Done { list: shown, .. } if *shown == list)
+                {
+                    match tab {
+                        CodeTab::Relations => self.relate(&[Target::Callers, Target::Callees]),
+                        CodeTab::Impact => self.relate(&[Target::Impact]),
+                        CodeTab::Source => {}
+                    }
+                }
+            }
+            Cmd::Relations => self.relate(&[Target::Callers, Target::Callees]),
+            Cmd::Impact => self.relate(&[Target::Impact]),
+            Cmd::Cancel(target) => {
+                let running = self.flight.as_ref().is_some_and(|f| f.target == target);
+                if !running && !self.queue.contains(&target) {
+                    return;
+                }
+                self.queue.retain(|t| *t != target);
+                // A start that nothing waits for any more is given up as well.
+                if running || (self.starting.is_some() && self.queue.is_empty()) {
+                    self.stop().await;
+                }
+                match target {
+                    Target::Folder => self.view.folder = FolderState::Cancelled,
+                    _ => self.set(target, Panel::Cancelled),
+                }
+                self.publish();
+            }
+            Cmd::Timeout(timeout) => self.config.timeout = timeout,
+            Cmd::Shutdown => unreachable!("handled by the loop"),
+        }
+    }
+
+    fn fail(&mut self, target: Target, error: &str, message: &str) {
+        let (error, message) = (error.to_string(), clean(message));
+        match target {
+            Target::Folder => self.view.folder = FolderState::Failed { error, message },
+            _ => self.set(
+                target,
+                Panel::Failed {
+                    error,
+                    message,
+                    command: None,
+                },
+            ),
+        }
+    }
+
+    /// A failure whose error payload named a command: kept beside the message, unchanged.
+    fn fail_with_command(
+        &mut self,
+        target: Target,
+        error: &str,
+        message: &str,
+        command: Option<String>,
+    ) {
+        self.fail(target, error, message);
+        if let Some(Panel::Failed { command: slot, .. }) = self.panel(target) {
+            *slot = command;
+        }
+    }
+
+    /// Start the next queued request. A sidecar is started when there is none.
+    async fn start_next(&mut self) {
+        if self.sidecar.is_none() {
+            let (abort, aborted) = oneshot::channel();
+            let launch = self.config.launch.clone();
+            let (home, limit) = (self.home.clone(), self.config.timeout);
+            let task = tokio::spawn(async move {
+                Sidecar::spawn(&launch, home.as_deref(), limit, aborted).await
+            });
+            self.starting = Some(Starting { abort, task });
+            return;
+        }
+        let Some(target) = self.queue.pop_front() else {
+            return;
+        };
+        let repo = self.view.repo.clone().unwrap_or_default();
+        let (tool, args) = match target {
+            Target::Folder => ("riltra_repo_list", json!({})),
+            Target::Status => ("riltra_repo_status", json!({ "repo": repo })),
+            Target::Map => ("riltra_project_map", json!({ "repo": repo })),
+            Target::Search => match &self.view.query {
+                Some(Query {
+                    text,
+                    mode: Mode::Words,
+                }) => ("riltra_code_query", json!({ "repo": repo, "text": text })),
+                query => (
+                    "riltra_code_search",
+                    json!({ "repo": repo, "query": query.as_ref().map(|q| &q.text) }),
+                ),
+            },
+            Target::Detail => (
+                "riltra_code_packet",
+                json!({ "repo": repo, "anchors": [self.selector] }),
+            ),
+            Target::Callers | Target::Callees | Target::Impact => {
+                let mut args = self.anchor().unwrap_or_else(|| json!({}));
+                args["repo"] = json!(repo);
+                let tool = match target {
+                    Target::Callers => "riltra_code_callers",
+                    Target::Callees => "riltra_code_callees",
+                    _ => "riltra_code_impact",
+                };
+                (tool, args)
+            }
+            Target::Changes | Target::Checks => {
+                let mut args = json!({ "repo": repo });
+                if let Some(set) = &self.view.changeset {
+                    args["scope"] = json!(set.scope);
+                    if let Some(base) = &set.base {
+                        args["base"] = json!(base);
+                    }
+                }
+                let tool = match target {
+                    Target::Changes => "riltra_code_changes",
+                    _ => "riltra_change_checks",
+                };
+                (tool, args)
+            }
+            Target::Notes => {
+                let Some(query) = &self.view.note_query else {
+                    return;
+                };
+                let mut args = json!({
+                    "repo": repo,
+                    "include_archived": query.archived,
+                    "include_superseded": query.superseded,
+                    "include_retracted": query.retracted,
+                    "limit": LADDER[self.notes_page.rung],
+                });
+                let by = match query.by {
+                    NoteBy::Text => "query",
+                    NoteBy::Path => "path",
+                };
+                args[by] = json!(query.text);
+                if let Some(kind) = &query.kind {
+                    args["kind"] = json!(kind);
+                }
+                if let Some((offset, generation)) = self.notes_page.from {
+                    args["offset"] = json!(offset);
+                    args["generation"] = json!(generation);
+                }
+                ("riltra_knowledge_search", args)
+            }
+            Target::Note => {
+                let Some(mut args) = self.note_selector.clone() else {
+                    return;
+                };
+                args["repo"] = json!(repo);
+                ("riltra_knowledge_show", args)
+            }
+            Target::Outbound | Target::Inbound => {
+                let Some(mut args) = self.shown_note() else {
+                    return;
+                };
+                let (direction, rung) = match target {
+                    Target::Outbound => ("outbound", self.outbound_page.rung),
+                    _ => ("inbound", self.inbound_page.rung),
+                };
+                args["repo"] = json!(repo);
+                args["direction"] = json!(direction);
+                args["limit"] = json!(LADDER[rung]);
+                ("riltra_knowledge_related", args)
+            }
+        };
+        let sent = match &self.sidecar {
+            Some(sidecar) => sidecar.send(tool, args).await,
+            None => Err("no sidecar".into()),
+        };
+        match sent {
+            Ok(handle) => {
+                self.flight = Some(Flight {
+                    target,
+                    reply: handle.rx,
+                    deadline: Instant::now() + self.limit(target),
+                });
+                match target {
+                    Target::Folder => self.view.folder = FolderState::Checking,
+                    _ => self.set(target, Panel::Loading),
+                }
+            }
+            Err(e) => {
+                self.stop().await;
+                self.fail(target, "sidecar_lost", &e);
+            }
+        }
+        self.publish();
+    }
+
+    /// `changes` and `checks` run Git over the whole change: 60 s where others get 10 s.
+    fn limit(&self, target: Target) -> Duration {
+        match target {
+            Target::Changes | Target::Checks => self.config.timeout * 6,
+            _ => self.config.timeout,
+        }
+    }
+
+    /// A start ended on its own. A failure belongs to the request that waits first.
+    fn started(&mut self, got: Result<Result<Sidecar, Startup>, JoinError>) {
+        self.starting = None;
+        let failed = match got {
+            Ok(Ok(sidecar)) => {
+                self.view.core_version = sidecar.version.clone();
+                self.sidecar = Some(sidecar);
+                return;
+            }
+            Ok(Err(failed)) => failed,
+            Err(e) => Startup::Failed(e.to_string()),
+        };
+        let Some(target) = self.queue.pop_front() else {
+            return;
+        };
+        match failed {
+            Startup::TimedOut => self.timed_out(target),
+            Startup::Failed(e) => self.fail(target, "sidecar_start", &e),
+        }
+        self.publish();
+    }
+
+    async fn finish(&mut self, target: Target, outcome: Result<(bool, String), String>) {
+        self.flight = None;
+        let (is_error, text) = match outcome {
+            Ok(reply) => reply,
+            Err(e) => {
+                // A sidecar that died is replaced before the next request.
+                let too_long = self.sidecar.as_ref().is_some_and(Sidecar::overflowed);
+                self.stop().await;
+                if too_long {
+                    // A smaller page of the same list may still fit.
+                    if let Some(page) = self.page(target).filter(|p| p.rung + 1 < LADDER.len()) {
+                        page.rung += 1;
+                        self.enqueue(target);
+                        return self.publish();
+                    }
+                    let message = "the answer is larger than this viewer reads";
+                    self.fail(target, "payload_too_large", message);
+                } else {
+                    self.fail(target, "sidecar_lost", &e);
+                }
+                return self.publish();
+            }
+        };
+        let payload: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if is_error {
+            let kind = payload["kind"].as_str().unwrap_or("error");
+            match verdict::from_error(kind) {
+                Some(index) if target != Target::Folder => {
+                    self.accept(target, index, None, verdict::repair_of_error(&payload));
+                }
+                _ => self.fail_with_command(
+                    target,
+                    kind,
+                    payload["message"].as_str().unwrap_or(&text),
+                    payload["command"].as_str().map(String::from),
+                ),
+            }
+        } else if !payload.is_object() {
+            self.fail(
+                target,
+                "invalid_response",
+                "the core did not answer with JSON",
+            );
+        } else {
+            let index = match target {
+                Target::Folder => None,
+                Target::Status => Some(verdict::from_status(&payload)),
+                Target::Map => Some(verdict::from_map(&payload)),
+                Target::Search
+                | Target::Detail
+                | Target::Callers
+                | Target::Callees
+                | Target::Impact => Some(verdict::from_code(&payload)),
+                Target::Changes | Target::Checks => Some(verdict::from_change(&payload)),
+                Target::Notes | Target::Note | Target::Outbound | Target::Inbound => {
+                    Some(IndexState::NotApplicable)
+                }
+            };
+            let repair = match target {
+                Target::Status => verdict::repair_of_status(&payload),
+                Target::Map => verdict::repair_of_map(&payload),
+                _ => None,
+            };
+            match index {
+                Some(index) => self.accept(target, index, Some(payload), repair),
+                None => self.accept_repos(&payload),
+            }
+            if target == Target::Note {
+                // Asked for at the id and revision this answer names.
+                self.outbound_page = Page::default();
+                self.inbound_page = Page::default();
+                self.enqueue(Target::Outbound);
+                self.enqueue(Target::Inbound);
+            }
+        }
+        self.publish();
+    }
+
+    fn accept(
+        &mut self,
+        target: Target,
+        index: IndexState,
+        data: Option<Value>,
+        repair: Option<Repair>,
+    ) {
+        // The sequence number of the snapshot that first shows this answer.
+        let list = self.view.seq + 1;
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let done = Panel::Done {
+            list,
+            at,
+            index,
+            data,
+            repair,
+        };
+        self.set(target, done);
+    }
+
+    fn accept_repos(&mut self, payload: &Value) {
+        let Some(list) = payload["repos"].as_array() else {
+            return self.fail(Target::Folder, "invalid_response", "no repository list");
+        };
+        self.view.repos = list
+            .iter()
+            .filter_map(|r| {
+                Some(Repo {
+                    name: r["name"].as_str()?.into(),
+                    root: r["root"].as_str().unwrap_or_default().into(),
+                })
+            })
+            .collect();
+        self.view.folder = if self.view.repos.is_empty() {
+            FolderState::Empty
+        } else {
+            FolderState::Ready
+        };
+    }
+
+    async fn time_out(&mut self, target: Target) {
+        self.stop().await;
+        self.timed_out(target);
+        self.publish();
+    }
+
+    fn timed_out(&mut self, target: Target) {
+        match target {
+            Target::Folder => self.view.folder = FolderState::TimedOut,
+            _ => self.set(target, Panel::TimedOut),
+        }
+    }
+}
+
+/// Run until `Shutdown` or until the sender is dropped; the sidecar is gone on return.
+/// The first command should be `Cmd::Folder`.
+pub async fn run(
+    config: Config,
+    mut cmds: mpsc::UnboundedReceiver<Cmd>,
+    emit: impl Fn(View) + Send + 'static,
+) {
+    let view = View {
+        seq: 0,
+        folder_path: String::new(),
+        folder_origin: Origin::Default,
+        folder: FolderState::Queued,
+        core_version: CORE_VERSION.into(),
+        repos: Vec::new(),
+        repo: None,
+        status: Panel::Idle,
+        map: Panel::Idle,
+        query: None,
+        search: Panel::Idle,
+        detail: Panel::Idle,
+        can_go_back: false,
+        can_go_forward: false,
+        history_move: 0,
+        navigation_generation: 0,
+        location_generation: 0,
+        code_tab: CodeTab::Relations,
+        screen: Screen::Overview,
+        history_inspector: false,
+        selected_area: None,
+        callers: Panel::Idle,
+        callees: Panel::Idle,
+        impact: Panel::Idle,
+        changeset: None,
+        changes: Panel::Idle,
+        checks: Panel::Idle,
+        note_query: None,
+        notes: Panel::Idle,
+        note: Panel::Idle,
+        outbound: Panel::Idle,
+        inbound: Panel::Idle,
+        note_binding: None,
+    };
+    let mut session = Session {
+        config,
+        emit,
+        view,
+        saved: Ok(None),
+        home: None,
+        starting: None,
+        sidecar: None,
+        flight: None,
+        queue: VecDeque::new(),
+        selector: None,
+        definition_history: Vec::new(),
+        definition_position: None,
+        notes_page: Page::default(),
+        note_selector: None,
+        outbound_page: Page::default(),
+        inbound_page: Page::default(),
+    };
+    loop {
+        // Take every waiting command before starting the next request.
+        let idle = session.flight.is_none() && session.starting.is_none();
+        if idle && cmds.is_empty() && !session.queue.is_empty() {
+            session.start_next().await;
+            continue;
+        }
+        let wake = tokio::select! {
+            biased;
+            cmd = cmds.recv() => Wake::Cmd(cmd),
+            wake = answer(&mut session.flight) => wake,
+            wake = startup(&mut session.starting) => wake,
+        };
+        match wake {
+            Wake::Cmd(None | Some(Cmd::Shutdown)) => break,
+            Wake::Cmd(Some(cmd)) => session.command(cmd).await,
+            Wake::Started(got) => session.started(got),
+            Wake::Reply(target, outcome) => session.finish(target, outcome).await,
+            Wake::Timeout(target) => session.time_out(target).await,
+        }
+    }
+    session.stop().await;
+}

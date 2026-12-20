@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# A slow `git` for tests only; never bundled.
+[package]
+name = "git"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[workspace]

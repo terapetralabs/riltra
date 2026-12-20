@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build and tests of the desktop viewer (desktop/), Windows x64 only. Not a
+# required status check, and it does not touch the `check (...)` jobs of ci.yml.
+#
+# Not covered here; these stay local:
+# - desktop/e2e/installed.ps1 and the other e2e/*.ps1 (they drive a real window
+#   with a real mouse and keyboard);
+# - the installer build (build-release.mjs) and notices.mjs --release;
+# - Linux and macOS.
+name: desktop
+
+on:
+  push:
+    branches: [master, feat/desktop]
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+  pull_request:
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('desktop-pr-{0}', github.event.pull_request.number) || format('desktop-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: desktop (windows-x64)
+    runs-on: windows-2025
+    # Not measured yet: a cold Tauri build on Windows is slow.
+    timeout-minutes: 60
+    env:
+      # rust-toolchain sets `always` when unset; notices.mjs parses `cargo tree`
+      # output and reads colour codes as part of the licence name.
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Fetch the released core
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The version is the one prepare-core.mjs pins; it checks the digest of
+        # riltra.exe itself, so a stale tag here fails the step.
+        run: |
+          set -euo pipefail
+          asset=riltra-0.4.7-windows-x64.zip
+          dir="$(cygpath -u "$RUNNER_TEMP")/core"
+          gh release download v0.4.7 --repo terapetralabs/riltra -p "$asset" -p "$asset.sha256" -D "$dir"
+          # 7z, not unzip: the archive names its entries with backslashes, for
+          # which unzip warns and exits 1.
+          (cd "$dir" && sha256sum -c "$asset.sha256" && 7z x -y -bso0 "$asset")
+          echo "CORE_EXE=$dir/${asset%.zip}/riltra.exe" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: node prepare-core.mjs "$CORE_EXE"
+      - run: npm run check
+      - run: npm run build
+      - name: Licence notices and dependency inventory
+        # Without --release notices.mjs always exits 0, so the gate is here. The
+        # runner has built no installer, so the NSIS line is expected, and it
+        # must be there: without it this filter saw nothing.
+        run: |
+          set -euo pipefail
+          node notices.mjs | tee notices.log
+          grep -q '^OPEN: NSIS licences not found' notices.log
+          if grep '^OPEN:' notices.log | grep -v '^OPEN: NSIS licences not found'; then
+            echo "unresolved licence notices" >&2
+            exit 1
+          fi
+          git diff --exit-code -- inventory-windows.txt
+          rm notices.log
+      - run: node --test notices.test.mjs notes.test.mjs coverage.test.mjs
+      - run: python -B e2e/test_scan_paths.py
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings

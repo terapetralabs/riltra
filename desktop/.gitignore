@@ -1,0 +1,7 @@
+/node_modules/
+/dist/
+/src-tauri/binaries/
+/src-tauri/gen/
+/src-tauri/target/
+/testkit/gitshim/target/
+src-tauri/notices/

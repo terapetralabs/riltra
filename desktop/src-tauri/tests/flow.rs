@@ -1,0 +1,2624 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The first flow against the real bundled core: `desktop/prepare-core.mjs` must have put
+//! it in `binaries/`, or `RILTRA_TEST_CORE` names it. Everything is written under temp.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use riltra_desktop::session::{
+    self, Cmd, CodeTab, Config, FolderState, Mode, NoteBy, NoteQuery, NoteRef, Panel, Pick, Scope,
+    Screen, Target, View,
+};
+use riltra_desktop::sidecar::Launch;
+use riltra_desktop::verdict::{IndexState, Repair};
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+
+fn core() -> PathBuf {
+    let path = std::env::var_os("RILTRA_TEST_CORE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("binaries/riltra-core-x86_64-pc-windows-msvc.exe")
+        });
+    assert!(path.is_file(), "no core at {}", path.display());
+    path
+}
+
+fn ok(command: &mut Command) -> String {
+    let out = command.output().expect("run");
+    assert!(
+        out.status.success(),
+        "{command:?}: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn real_git() -> PathBuf {
+    let exe = if cfg!(windows) { "git.exe" } else { "git" };
+    std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|d| d.join(exe))
+        .find(|p| p.is_file())
+        .expect("git on PATH")
+}
+
+struct Fixture {
+    root: PathBuf,
+    max_line: std::cell::Cell<usize>,
+}
+
+impl Fixture {
+    /// `home` registers `one` and `two` (indexed) and `bare` (never indexed); `other` is a
+    /// second data folder that registers only `three`.
+    fn new(name: &str) -> Fixture {
+        let root = std::env::temp_dir().join(format!("riltra-flow-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let fx = Fixture {
+            root,
+            max_line: riltra_desktop::sidecar::MAX_LINE.into(),
+        };
+        for dir in ["home", "other", "empty", "temp", "shim"] {
+            std::fs::create_dir_all(fx.path(dir)).unwrap();
+        }
+        for (repo, home, index) in [
+            ("one", "home", true),
+            ("two", "home", true),
+            ("bare", "home", false),
+            ("three", "other", true),
+        ] {
+            fx.repo(repo);
+            fx.riltra(
+                home,
+                &[
+                    "init",
+                    "--repo",
+                    fx.path(repo).to_str().unwrap(),
+                    "--name",
+                    repo,
+                ],
+            );
+            if index {
+                fx.riltra(home, &["index", "--repo", repo]);
+            }
+        }
+        let shim_crate = Path::new(env!("CARGO_MANIFEST_DIR")).join("../testkit/gitshim");
+        let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("gitshim");
+        ok(Command::new(env!("CARGO"))
+            .args(["build", "--release", "--offline", "--manifest-path"])
+            .arg(shim_crate.join("Cargo.toml"))
+            .arg("--target-dir")
+            .arg(&target));
+        let built = target
+            .join("release")
+            .join(if cfg!(windows) { "git.exe" } else { "git" });
+        std::fs::copy(&built, fx.path("shim").join(built.file_name().unwrap())).unwrap();
+        std::fs::write(fx.path("shim/real_git.txt"), real_git().to_str().unwrap()).unwrap();
+        fx.hold(0);
+        fx
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    fn hold(&self, ms: u64) {
+        std::fs::write(self.path("shim/hold_ms.txt"), ms.to_string()).unwrap();
+    }
+
+    fn repo(&self, name: &str) {
+        let dir = self.path(name);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/main.rs"),
+            format!("fn main() {{ {name}(); }}\nfn {name}() {{}}\n"),
+        )
+        .unwrap();
+        // Indexed with the repository, so `checks` can suggest it for `main.rs`.
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(dir.join("tests/main_test.rs"), "#[test]\nfn t() {}\n").unwrap();
+        // Two definitions of one name in one file: a selector without a column is ambiguous.
+        std::fs::write(
+            dir.join("src/two.rs"),
+            "struct A; struct B;\nimpl A { fn new() -> A { A } }\nimpl B { fn new() -> B { B } }\n",
+        )
+        .unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        ] {
+            ok(Command::new(real_git()).arg("-C").arg(&dir).args(args));
+        }
+    }
+
+    fn riltra(&self, home: &str, args: &[&str]) {
+        ok(Command::new(core())
+            .args(args)
+            .env("RILTRA_HOME", self.path(home)));
+    }
+
+    fn app(&self, saved: Option<&str>) -> App {
+        self.app_with(core(), saved)
+    }
+
+    /// A core that stays silent for `hold_ms` before it answers the handshake: the slow
+    /// shim, told that the core is the program to run.
+    fn slow_core(&self, hold_ms: u64) -> PathBuf {
+        let dir = self.path("slow");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("core.exe");
+        if !bin.is_file() {
+            let shim = if cfg!(windows) {
+                "shim/git.exe"
+            } else {
+                "shim/git"
+            };
+            std::fs::copy(self.path(shim), &bin).unwrap();
+            std::fs::write(dir.join("real_git.txt"), core().to_str().unwrap()).unwrap();
+        }
+        std::fs::write(dir.join("hold_ms.txt"), hold_ms.to_string()).unwrap();
+        bin
+    }
+
+    fn app_with(&self, bin: PathBuf, saved: Option<&str>) -> App {
+        self.app_with_path(bin, saved, None)
+    }
+
+    fn app_with_path(
+        &self,
+        bin: PathBuf,
+        saved: Option<&str>,
+        isolated_path: Option<PathBuf>,
+    ) -> App {
+        let path = std::env::join_paths(
+            std::iter::once(self.path("shim"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let path = isolated_path.map(Into::into).unwrap_or(path);
+        let config = Config {
+            launch: Launch {
+                bin,
+                temp_root: self.path("temp"),
+                max_line: self.max_line.get(),
+                env: vec![("PATH".into(), path.into_string().unwrap())],
+            },
+            env_home: None,
+            base: Some(self.path("no-appdata").to_str().unwrap().into()),
+            timeout: Duration::from_secs(30),
+        };
+        let (cmds, rx) = mpsc::unbounded_channel();
+        let (tx, views) = mpsc::unbounded_channel();
+        let task = tokio::spawn(session::run(config, rx, move |v| {
+            let _ = tx.send(v);
+        }));
+        cmds.send(Cmd::Folder(Ok(saved.map(|s| self.path(s))))).ok();
+        App {
+            cmds,
+            views,
+            task,
+            seen: Vec::new(),
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+struct App {
+    cmds: mpsc::UnboundedSender<Cmd>,
+    views: mpsc::UnboundedReceiver<View>,
+    task: tokio::task::JoinHandle<()>,
+    seen: Vec<View>,
+}
+
+impl App {
+    fn send(&self, cmd: Cmd) {
+        assert!(self.cmds.send(cmd).is_ok(), "session is running");
+    }
+
+    async fn until(&mut self, what: &str, test: impl Fn(&View) -> bool) -> View {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            let view = tokio::time::timeout_at(deadline.into(), self.views.recv())
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for {what}: {:?}", self.seen.last()))
+                .expect("session ended");
+            self.seen.push(view.clone());
+            if test(&view) {
+                return view;
+            }
+        }
+    }
+
+    /// Both panels of the selected repository have an answer.
+    async fn loaded(&mut self, repo: &str) -> View {
+        let done = |p: &Panel| matches!(p, Panel::Done { .. });
+        self.until(repo, |v| {
+            v.repo.as_deref() == Some(repo) && done(&v.status) && done(&v.map)
+        })
+        .await
+    }
+
+    async fn stop(self) {
+        self.cmds.send(Cmd::Shutdown).ok();
+        tokio::time::timeout(Duration::from_secs(20), self.task)
+            .await
+            .expect("shutdown")
+            .unwrap();
+    }
+
+    /// No snapshot ever showed a payload that belongs to another repository, or relations
+    /// of another note than the one shown.
+    fn assert_no_foreign_payload(&self) {
+        for view in &self.seen {
+            for panel in [&view.outbound, &view.inbound] {
+                if let Panel::Done {
+                    data: Some(data), ..
+                } = panel
+                {
+                    let note = &done(&view.note).1["result"];
+                    assert_eq!(
+                        (&data["result"]["id"], &data["result"]["revision"]),
+                        (&note["id"], &note["revision"]),
+                        "relations of another note in {view:?}"
+                    );
+                }
+            }
+            for panel in [
+                &view.status,
+                &view.map,
+                &view.search,
+                &view.detail,
+                &view.callers,
+                &view.callees,
+                &view.impact,
+                &view.changes,
+                &view.checks,
+                &view.notes,
+                &view.note,
+                &view.outbound,
+                &view.inbound,
+            ] {
+                if let Panel::Done {
+                    data: Some(data), ..
+                } = panel
+                {
+                    let from = data["repo"].as_str().or(data["name"].as_str());
+                    assert_eq!(from, view.repo.as_deref(), "stale payload in {view:?}");
+                }
+            }
+        }
+    }
+}
+
+fn index_of(panel: &Panel) -> &IndexState {
+    match panel {
+        Panel::Done { index, .. } => index,
+        other => panic!("not done: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_folder_empty_registry_and_broken_registry_differ() {
+    let fx = Fixture::new("folders");
+    let mut app = fx.app(Some("nowhere"));
+    let v = app
+        .until("unavailable", |v| {
+            !matches!(v.folder, FolderState::Queued | FolderState::Checking)
+        })
+        .await;
+    assert_eq!(
+        v.folder,
+        FolderState::Unavailable {
+            cause: "folder does not exist".into()
+        }
+    );
+    assert!(!fx.path("nowhere").exists(), "the check must not create it");
+
+    app.send(Cmd::Folder(Ok(Some(fx.path("empty")))));
+    let v = app.until("empty", |v| v.folder == FolderState::Empty).await;
+    assert!(v.repos.is_empty());
+    assert_eq!(v.core_version, "0.4.7");
+
+    std::fs::write(fx.path("empty/registry.json"), "{not json").unwrap();
+    app.send(Cmd::Retry);
+    app.until(
+        "failed",
+        |v| matches!(&v.folder, FolderState::Failed { error, .. } if error == "store_error"),
+    )
+    .await;
+
+    // The default folder may be absent: an empty registry, and still absent afterwards.
+    app.send(Cmd::Folder(Ok(None)));
+    app.until("default empty", |v| v.folder == FolderState::Empty)
+        .await;
+    assert!(!fx.path("no-appdata").exists());
+
+    app.send(Cmd::Folder(Err("unreadable".into())));
+    app.until("preference", |v| {
+        matches!(v.folder, FolderState::Unavailable { .. })
+    })
+    .await;
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn indexed_repository_when_git_is_missing() {
+    let fx = Fixture::new("missing-git");
+    let empty = fx.path("no-git");
+    std::fs::create_dir_all(&empty).unwrap();
+    let isolated_core = empty.join(if cfg!(windows) { "core.exe" } else { "core" });
+    std::fs::copy(core(), &isolated_core).unwrap();
+    if cfg!(windows) {
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"));
+        for dir in [windows.join("System32"), windows] {
+            assert!(
+                !dir.join("git.exe").is_file(),
+                "Git is discoverable outside PATH in {}",
+                dir.display()
+            );
+        }
+    }
+    let mut app = fx.app_with_path(isolated_core, Some("home"), Some(empty));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app
+        .until("status and map finished", |v| {
+            !pending(&v.status)
+                && !pending(&v.map)
+                && v.status != Panel::Idle
+                && v.map != Panel::Idle
+        })
+        .await;
+    let (_, status) = done(&v.status);
+    assert_eq!(status["git"]["present"], true);
+    assert_eq!(status["git"]["valid"], false);
+    assert!(matches!(
+        index_of(&v.status),
+        IndexState::Stale { .. } | IndexState::Unknown { .. }
+    ));
+    assert!(matches!(
+        index_of(&v.map),
+        IndexState::Stale { .. } | IndexState::Unknown { .. }
+    ));
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_index_stale_and_schema_mismatch_are_distinct_states() {
+    let fx = Fixture::new("states");
+    let mut app = fx.app(Some("home"));
+    let v = app.until("ready", |v| v.folder == FolderState::Ready).await;
+    assert_eq!(
+        v.repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        ["bare", "one", "two"]
+    );
+    assert_eq!(v.repo, None, "no repository is chosen for the user");
+
+    app.send(Cmd::Select("bare".into()));
+    let v = app.loaded("bare").await;
+    assert_eq!(index_of(&v.status), &IndexState::NoIndex);
+    assert_eq!(index_of(&v.map), &IndexState::NoIndex);
+
+    std::fs::write(fx.path("one/src/new.rs"), "fn n() {}\n").unwrap();
+    for args in [
+        &["add", "-A"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-qm",
+            "next",
+        ],
+    ] {
+        ok(Command::new(real_git())
+            .arg("-C")
+            .arg(fx.path("one"))
+            .args(args));
+    }
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    assert!(
+        matches!(index_of(&v.status), IndexState::Stale { reasons } if reasons.iter().any(|r| r == "head-changed"))
+    );
+
+    // Only the version number in the SQLite header (bytes 60..64) is changed.
+    let db = fx.path("home/index/two.db");
+    for (version, expected) in [
+        (5u32, IndexState::SchemaOlder),
+        (7, IndexState::SchemaNewer),
+    ] {
+        let mut bytes = std::fs::read(&db).unwrap();
+        bytes[60..64].copy_from_slice(&version.to_be_bytes());
+        std::fs::write(&db, bytes).unwrap();
+        app.send(Cmd::Select("bare".into()));
+        app.loaded("bare").await;
+        app.send(Cmd::Select("two".into()));
+        let v = app.loaded("two").await;
+        assert_eq!(index_of(&v.status), &expected);
+        assert_eq!(index_of(&v.map), &expected);
+    }
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+fn repair_of(panel: &Panel) -> Option<&Repair> {
+    match panel {
+        Panel::Done { repair, .. } => repair.as_ref(),
+        _ => None,
+    }
+}
+
+/// What the core itself put in `index_status.repair`, read from the payload kept unchanged.
+fn core_repair(panel: &Panel) -> Option<Repair> {
+    let Panel::Done {
+        data: Some(data), ..
+    } = panel
+    else {
+        return None;
+    };
+    let repair = &data["index_status"]["repair"];
+    Some(Repair {
+        condition: repair["condition"].as_str()?.to_string(),
+        message: repair["message"].as_str().map(String::from),
+        command: repair["command"].as_str().map(String::from),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn index_repair_guidance_is_only_what_the_core_sent() {
+    let fx = Fixture::new("repair-guidance");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("bare".into()));
+    let v = app.loaded("bare").await;
+    // Whatever core is bundled, the panel holds the core's guidance and nothing of its own.
+    assert_eq!(repair_of(&v.status), core_repair(&v.status).as_ref());
+    // A core that has the repair contract names the command; the check runs when one is given.
+    if std::env::var_os("RILTRA_TEST_CORE_REPAIR").is_some() {
+        let repair = repair_of(&v.status).expect("a repair for a repository with no index");
+        assert_eq!(repair.condition, "no_index");
+        assert_eq!(repair.command.as_deref(), Some("riltra index --repo bare"));
+    }
+    // A healthy index has none.
+    app.send(Cmd::Select("two".into()));
+    let v = app.loaded("two").await;
+    assert_eq!(repair_of(&v.status), None);
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_for_the_previous_repository_or_folder_never_appears() {
+    let fx = Fixture::new("stale");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+
+    // Control: left alone, a slow request does arrive. One query calls git many times.
+    fx.hold(300);
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    fx.hold(20_000);
+    app.send(Cmd::Select("two".into()));
+    app.until("running", |v| {
+        v.status == Panel::Loading && v.map == Panel::Queued
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    fx.hold(0);
+    let started = Instant::now();
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "waited for the old request"
+    );
+
+    fx.hold(20_000);
+    app.send(Cmd::Select("two".into()));
+    app.until("running", |v| v.status == Panel::Loading).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    fx.hold(0);
+    app.send(Cmd::Folder(Ok(Some(fx.path("other")))));
+    let switched = app.seen.len();
+    let v = app
+        .until("new folder", |v| {
+            v.folder == FolderState::Ready && v.folder_path.ends_with("other")
+        })
+        .await;
+    assert_eq!(v.repo, None);
+    assert_eq!((&v.status, &v.map), (&Panel::Idle, &Panel::Idle));
+    assert_eq!(
+        v.repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        ["three"]
+    );
+    app.send(Cmd::Select("three".into()));
+    app.loaded("three").await;
+    // Nothing from the old folder turns up later either.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), app.views.recv())
+            .await
+            .is_err()
+    );
+    assert!(app.seen[switched..]
+        .iter()
+        .all(|v| v.repo.as_deref() != Some("two")));
+    app.assert_no_foreign_payload();
+    app.stop().await;
+    assert_eq!(
+        std::fs::read_dir(fx.path("temp")).unwrap().count(),
+        0,
+        "temp folders left"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_and_timeout_end_the_request_and_the_next_one_works() {
+    let fx = Fixture::new("cancel");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+
+    fx.hold(20_000);
+    app.send(Cmd::Select("one".into()));
+    app.until("running", |v| v.status == Panel::Loading).await;
+    app.send(Cmd::Cancel(Target::Map));
+    app.until("queued one cancelled", |v| {
+        v.map == Panel::Cancelled && v.status == Panel::Loading
+    })
+    .await;
+    app.send(Cmd::Cancel(Target::Status));
+    app.until("running one cancelled", |v| v.status == Panel::Cancelled)
+        .await;
+
+    app.send(Cmd::Timeout(Duration::from_secs(2)));
+    app.send(Cmd::Reload);
+    app.until("timeout", |v| v.status == Panel::TimedOut).await;
+
+    fx.hold(0);
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    app.send(Cmd::Reload);
+    app.loaded("one").await;
+
+    app.send(Cmd::Timeout(Duration::ZERO));
+    app.send(Cmd::Retry);
+    app.until("folder timeout", |v| {
+        v.folder == FolderState::TimedOut && v.repos.is_empty()
+    })
+    .await;
+    app.stop().await;
+    assert_eq!(
+        std::fs::read_dir(fx.path("temp")).unwrap().count(),
+        0,
+        "temp folders left"
+    );
+}
+
+/// The payload and list id of a finished panel.
+fn done(panel: &Panel) -> (u64, &serde_json::Value) {
+    match panel {
+        Panel::Done {
+            list,
+            data: Some(data),
+            ..
+        } => (*list, data),
+        other => panic!("not done with data: {other:?}"),
+    }
+}
+
+impl App {
+    async fn searched(&mut self, text: &str, mode: Mode) -> View {
+        self.send(Cmd::Search {
+            text: text.into(),
+            mode,
+        });
+        self.until(text, |v| {
+            v.query.as_ref().is_some_and(|q| q.text == text.trim())
+                && matches!(v.search, Panel::Done { .. })
+        })
+        .await
+    }
+
+    async fn opened(&mut self, from: Pick, list: u64, index: usize) -> View {
+        self.send(Cmd::Open { from, list, index });
+        self.until("detail running", |v| {
+            matches!(v.detail, Panel::Queued | Panel::Loading)
+        })
+        .await;
+        self.until("detail", |v| matches!(v.detail, Panel::Done { .. }))
+            .await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn definition_history_reloads_and_is_cleared_on_repo_change() {
+    let fx = Fixture::new("definition-history");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    let v = app.searched("n", Mode::Name).await;
+    let (search_list, found) = done(&v.search);
+    let rows = found["results"].as_array().unwrap();
+    let main = rows.iter().position(|r| r["name"] == "main").unwrap();
+    let one = rows.iter().position(|r| r["name"] == "one").unwrap();
+    let v = app.opened(Pick::Results, search_list, main).await;
+    let stale_location = v.location_generation;
+    let main_list = done(&v.detail).0;
+    let main_anchor = done(&v.detail).1["anchors"][0]["resolved"].clone();
+    app.send(Cmd::SetCodeTab {
+        tab: CodeTab::Source,
+        list: main_list,
+    });
+    app.until("source tab", |v| v.code_tab == CodeTab::Source)
+        .await;
+    let v = app.opened(Pick::Results, search_list, one).await;
+    let one_list = done(&v.detail).0;
+    app.send(Cmd::ShowResults {
+        screen: Screen::Code,
+        generation: stale_location,
+    });
+    let one_anchor = done(&v.detail).1["anchors"][0]["resolved"].clone();
+    app.send(Cmd::SetCodeTab {
+        tab: CodeTab::Impact,
+        list: one_list,
+    });
+    let v = app
+        .until("impact tab", |v| v.code_tab == CodeTab::Impact)
+        .await;
+    assert!(v.can_go_back);
+    assert!(
+        v.history_inspector,
+        "stale pane action must not hide the new definition"
+    );
+    let first_move = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("back", |v| {
+            v.history_move > first_move && matches!(v.detail, Panel::Done { .. })
+        })
+        .await;
+    assert_ne!(done(&v.detail).0, main_list);
+    assert_eq!(done(&v.detail).1["anchors"][0]["resolved"], main_anchor);
+    assert_eq!(v.code_tab, CodeTab::Source);
+    assert_eq!(v.impact, Panel::Idle);
+    assert!(v.can_go_forward);
+    let back_move = v.history_move;
+    app.send(Cmd::SetCodeTab {
+        tab: CodeTab::Relations,
+        list: one_list,
+    });
+    app.send(Cmd::Forward);
+    let v = app
+        .until("forward", |v| {
+            v.history_move > back_move && matches!(v.detail, Panel::Done { .. })
+        })
+        .await;
+    assert_ne!(done(&v.detail).0, one_list);
+    assert_eq!(done(&v.detail).1["anchors"][0]["resolved"], one_anchor);
+    assert_eq!(v.code_tab, CodeTab::Impact);
+    assert!(v.can_go_back);
+    let forward_move = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("back again", |v| {
+            v.history_move > forward_move && matches!(v.detail, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.code_tab, CodeTab::Source);
+    assert_eq!(done(&v.detail).1["anchors"][0]["resolved"], main_anchor);
+
+    app.send(Cmd::Select("two".into()));
+    let v = app.loaded("two").await;
+    assert!(!v.can_go_back && !v.can_go_forward);
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn history_restores_views_and_reloads_inactive_panels() {
+    let fx = Fixture::new("view-history");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.send(Cmd::Navigate(Screen::Changes));
+    let v = app
+        .until("changes", |v| {
+            v.screen == Screen::Changes
+                && matches!(v.changes, Panel::Done { .. })
+                && matches!(v.checks, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.changeset.as_ref().unwrap().scope, Scope::All);
+    app.send(Cmd::Changes {
+        scope: Scope::Staged,
+        base: None,
+    });
+    let v = app
+        .until("staged", |v| {
+            v.changeset
+                .as_ref()
+                .is_some_and(|c| c.scope == Scope::Staged)
+                && matches!(v.changes, Panel::Done { .. })
+                && matches!(v.checks, Panel::Done { .. })
+        })
+        .await;
+    let stale_generation = v.navigation_generation;
+    let folder = v.folder_path.clone();
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("back to all", |v| {
+            v.history_move > before
+                && v.changeset.as_ref().is_some_and(|c| c.scope == Scope::All)
+                && matches!(v.changes, Panel::Done { .. })
+                && matches!(v.checks, Panel::Done { .. })
+        })
+        .await;
+    assert!(v.can_go_forward);
+    app.send(Cmd::UiChanges {
+        scope: Scope::Staged,
+        base: None,
+        screen: Screen::Changes,
+        repo: "one".into(),
+        folder,
+        generation: stale_generation,
+    });
+    app.quiet().await;
+    let change_list = done(&v.changes).0;
+    let v = app.searched("one", Mode::Name).await;
+    assert_eq!(v.screen, Screen::Code);
+    app.send(Cmd::UiChanges {
+        scope: Scope::Staged,
+        base: None,
+        screen: Screen::Changes,
+        repo: "one".into(),
+        folder: v.folder_path.clone(),
+        generation: v.navigation_generation,
+    });
+    app.quiet().await;
+    let code_list = done(&v.search).0;
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("back to changes", |v| {
+            v.history_move > before
+                && v.screen == Screen::Changes
+                && matches!(v.changes, Panel::Done { .. })
+                && matches!(v.checks, Panel::Done { .. })
+        })
+        .await;
+    assert_ne!(done(&v.changes).0, change_list);
+    let before = v.history_move;
+    app.send(Cmd::Forward);
+    let v = app
+        .until("forward to code", |v| {
+            v.history_move > before
+                && v.screen == Screen::Code
+                && matches!(v.search, Panel::Done { .. })
+        })
+        .await;
+    assert_ne!(done(&v.search).0, code_list);
+    app.send(Cmd::Navigate(Screen::Changes));
+    let v = app
+        .until("changes reloaded", |v| {
+            v.screen == Screen::Changes
+                && matches!(v.changes, Panel::Done { .. })
+                && matches!(v.checks, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.changeset.as_ref().unwrap().scope, Scope::All);
+    app.send(Cmd::Select("two".into()));
+    let v = app.loaded("two").await;
+    assert!(!v.can_go_back && !v.can_go_forward);
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn history_refreshes_index_status_and_preserves_results_pane() {
+    let fx = Fixture::new("history-freshness");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    assert_eq!(index_of(&v.status), &IndexState::Fresh);
+    let v = app.searched("one", Mode::Name).await;
+    let v = app.opened(Pick::Results, done(&v.search).0, 0).await;
+    assert!(v.history_inspector);
+    app.send(Cmd::ShowResults {
+        screen: Screen::Code,
+        generation: v.location_generation,
+    });
+    app.until("results pane", |v| !v.history_inspector).await;
+    app.send(Cmd::Navigate(Screen::Overview));
+    let v = app
+        .until("overview", |v| v.screen == Screen::Overview)
+        .await;
+    std::fs::write(
+        fx.path("one/src/main.rs"),
+        "fn main() {}\nfn one() { changed(); }\n",
+    )
+    .unwrap();
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("refreshed code", |v| {
+            v.screen == Screen::Code
+                && v.history_move > before
+                && matches!(v.status, Panel::Done { .. })
+                && matches!(v.detail, Panel::Done { .. })
+        })
+        .await;
+    assert!(!v.history_inspector);
+    assert!(matches!(index_of(&v.status), IndexState::Stale { .. }));
+    assert_ne!(
+        done(&v.detail).1["anchors"][0]["source_reason"],
+        Value::Null
+    );
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn consecutive_note_filters_from_one_view_are_both_applied() {
+    let fx = Fixture::new("history-filters");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.send(Cmd::Navigate(Screen::Knowledge));
+    let v = app
+        .until("knowledge", |v| v.screen == Screen::Knowledge)
+        .await;
+    let mut first = query("note", NoteBy::Text);
+    first.archived = true;
+    let mut second = first.clone();
+    second.superseded = true;
+    for query in [first, second] {
+        app.send(Cmd::UiSearchNotes {
+            query,
+            screen: Screen::Knowledge,
+            repo: "one".into(),
+            folder: v.folder_path.clone(),
+            generation: v.navigation_generation,
+        });
+    }
+    let v = app
+        .until("both filters", |v| {
+            v.note_query
+                .as_ref()
+                .is_some_and(|q| q.archived && q.superseded)
+                && matches!(v.notes, Panel::Done { .. })
+        })
+        .await;
+    assert!(v.note_query.unwrap().archived);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_candidates_detail_and_source() {
+    let fx = Fixture::new("code");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    // A name result has a column, so it opens directly, with its source.
+    let v = app.searched("  one ", Mode::Name).await;
+    let (list, found) = done(&v.search);
+    assert_eq!(found["results"][0]["name"], "one");
+    let v = app.opened(Pick::Results, list, 0).await;
+    let (_, packet) = done(&v.detail);
+    assert_eq!(packet["anchors"][0]["status"], "resolved");
+    assert_eq!(packet["snippets"][0]["text"], "fn one() {}");
+    assert_eq!(packet["snippets"][0]["check"], "index-digest-match");
+
+    // A words result has no column: the backend answers with candidates, none is chosen.
+    let v = app.searched("new", Mode::Words).await;
+    assert_eq!(v.detail, Panel::Idle, "a new search drops the old detail");
+    let (list, found) = done(&v.search);
+    assert_eq!(found["total"], 2);
+    let v = app.opened(Pick::Results, list, 0).await;
+    let (candidates, packet) = done(&v.detail);
+    assert_eq!(packet["anchors"][0]["status"], "ambiguous");
+    assert_eq!(packet["anchors"][0]["total"], 2);
+    let v = app.opened(Pick::Candidates, candidates, 1).await;
+    let (_, packet) = done(&v.detail);
+    assert_eq!(packet["anchors"][0]["resolved"]["line"], 3);
+
+    // A click on a list that is no longer shown does nothing.
+    app.send(Cmd::Open {
+        from: Pick::Candidates,
+        list: candidates,
+        index: 0,
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), app.views.recv())
+            .await
+            .is_err()
+    );
+
+    // Source edited after indexing is not shown as the indexed code.
+    std::fs::write(
+        fx.path("one/src/main.rs"),
+        "fn main() {}\nfn one() { edited() }\n",
+    )
+    .unwrap();
+    let v = app.searched("one", Mode::Name).await;
+    let (list, _) = done(&v.search);
+    let v = app.opened(Pick::Results, list, 0).await;
+    let (_, packet) = done(&v.detail);
+    assert_eq!(packet["anchors"][0]["source_included"], false);
+    assert_eq!(packet["anchors"][0]["source_reason"], "source-changed");
+
+    // No index is a state, not an empty result.
+    app.send(Cmd::Select("bare".into()));
+    app.loaded("bare").await;
+    let v = app.searched("one", Mode::Name).await;
+    assert_eq!(index_of(&v.search), &IndexState::NoIndex);
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_for_an_earlier_search_or_selection_never_appears() {
+    let fx = Fixture::new("search-stale");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    // Control: left alone, a slow search does arrive.
+    fx.hold(300);
+    app.searched("main", Mode::Name).await;
+
+    // A newer search replaces the running one without waiting for it.
+    fx.hold(20_000);
+    app.send(Cmd::Search {
+        text: "main".into(),
+        mode: Mode::Name,
+    });
+    app.until("running", |v| v.search == Panel::Loading).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    fx.hold(0);
+    let started = Instant::now();
+    let from = app.seen.len();
+    app.searched("one", Mode::Name).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "waited for the old search"
+    );
+    for view in &app.seen[from..] {
+        if let Panel::Done {
+            data: Some(data), ..
+        } = &view.search
+        {
+            assert_eq!(data["query"]["symbol"], "one", "an earlier search appeared");
+        }
+    }
+
+    // Changing the repository drops the running search with everything of the old one.
+    fx.hold(20_000);
+    app.send(Cmd::Search {
+        text: "main".into(),
+        mode: Mode::Name,
+    });
+    app.until("running", |v| v.search == Panel::Loading).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    fx.hold(0);
+    app.send(Cmd::Select("two".into()));
+    let v = app.loaded("two").await;
+    assert_eq!(
+        (&v.query, &v.search, &v.detail),
+        (&None, &Panel::Idle, &Panel::Idle)
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), app.views.recv())
+            .await
+            .is_err()
+    );
+    app.assert_no_foreign_payload();
+
+    // Blank, over-long and control-character queries are not sent.
+    for text in ["   ".to_string(), "x".repeat(201), "a\u{7}b".to_string()] {
+        app.send(Cmd::Search {
+            text,
+            mode: Mode::Name,
+        });
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), app.views.recv())
+            .await
+            .is_err()
+    );
+    app.stop().await;
+}
+
+fn varint(mut v: u64, out: &mut Vec<u8>) {
+    loop {
+        let mut b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn tag(field: u32, wire: u32, out: &mut Vec<u8>) {
+    varint(((field << 3) | wire) as u64, out);
+}
+
+fn len_field(field: u32, bytes: &[u8], out: &mut Vec<u8>) {
+    tag(field, 2, out);
+    varint(bytes.len() as u64, out);
+    out.extend_from_slice(bytes);
+}
+
+fn str_field(field: u32, value: &str, out: &mut Vec<u8>) {
+    len_field(field, value.as_bytes(), out);
+}
+
+fn varint_field(field: u32, value: u64, out: &mut Vec<u8>) {
+    tag(field, 0, out);
+    varint(value, out);
+}
+
+fn single_range(line: i64, start: i64, end: i64) -> Vec<u8> {
+    let mut r = Vec::new();
+    varint_field(1, line as u64, &mut r);
+    varint_field(2, start as u64, &mut r);
+    varint_field(3, end as u64, &mut r);
+    r
+}
+
+fn occurrence(symbol: &str, roles: u64, line: i64, start: i64, end: i64) -> Vec<u8> {
+    let mut o = Vec::new();
+    if !symbol.is_empty() {
+        str_field(2, symbol, &mut o);
+    }
+    varint_field(3, roles, &mut o);
+    len_field(8, &single_range(line, start, end), &mut o);
+    o
+}
+
+fn symbol_info(symbol: &str, display: &str) -> Vec<u8> {
+    let mut s = Vec::new();
+    str_field(1, symbol, &mut s);
+    str_field(6, display, &mut s);
+    s
+}
+
+fn document(rel: &str, occs: &[Vec<u8>], symbols: &[Vec<u8>]) -> Vec<u8> {
+    let mut d = Vec::new();
+    str_field(1, rel, &mut d);
+    for o in occs {
+        len_field(2, o, &mut d);
+    }
+    for s in symbols {
+        len_field(3, s, &mut d);
+    }
+    varint_field(6, 1, &mut d);
+    d
+}
+
+/// Full SCIP index payload with UTF-8 positions and the given documents.
+fn index_bytes(root: &Path, docs: &[Vec<u8>]) -> Vec<u8> {
+    let mut tool = Vec::new();
+    str_field(1, "scip-test-cli", &mut tool);
+    str_field(2, "1.0", &mut tool);
+    let mut md = Vec::new();
+    len_field(2, &tool, &mut md);
+    str_field(
+        3,
+        &format!("file://{}", root.to_string_lossy().replace('\\', "/")),
+        &mut md,
+    );
+    varint_field(4, 1, &mut md);
+    let mut out = Vec::new();
+    len_field(1, &md, &mut out);
+    for d in docs {
+        len_field(2, d, &mut out);
+    }
+    out
+}
+
+fn module_occurrence(symbol: &str) -> Vec<u8> {
+    let mut range = Vec::new();
+    varint_field(1, 0, &mut range);
+    varint_field(2, 0, &mut range);
+    varint_field(3, 1, &mut range);
+    varint_field(4, 11, &mut range);
+    let mut occurrence = Vec::new();
+    str_field(2, symbol, &mut occurrence);
+    varint_field(3, 1, &mut occurrence);
+    len_field(9, &range, &mut occurrence);
+    occurrence
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn semantic_import_with_enclosing_occurrence_exposes_proven_relations_and_map_hubs() {
+    let fx = Fixture::new("semantic-map");
+    let symbol = "scip-test test pkg 1.0.0 crate/one().";
+    let doc = document(
+        "src/main.rs",
+        &[
+            module_occurrence("scip-test test pkg 1.0.0 crate/"),
+            occurrence(symbol, 1, 1, 3, 6),
+            occurrence(symbol, 0, 0, 12, 15),
+        ],
+        &[symbol_info(symbol, "one")],
+    );
+    let scip = fx.path("semantic.scip");
+    std::fs::write(&scip, index_bytes(&fx.path("one"), &[doc])).unwrap();
+    fx.riltra(
+        "home",
+        &[
+            "semantic",
+            "import",
+            "--repo",
+            "one",
+            "--scip",
+            scip.to_str().unwrap(),
+        ],
+    );
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    let map = done(&v.map).1;
+    let area = map["areas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["area"] == "src")
+        .unwrap();
+    assert!(
+        area["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hub| hub["name"] == "one" && hub["inbound_proven"].as_u64().unwrap_or(0) > 0),
+        "{area}"
+    );
+    assert!(area["proven_internal"].as_u64().unwrap_or(0) > 0, "{area}");
+    let v = app.searched("one", Mode::Name).await;
+    let v = app.opened(Pick::Results, done(&v.search).0, 0).await;
+    let detail = done(&v.detail).0;
+    app.send(Cmd::EnsureCodeTab {
+        tab: CodeTab::Relations,
+        list: detail,
+    });
+    app.until("relations", |v| {
+        matches!(v.callers, Panel::Done { .. }) && matches!(v.callees, Panel::Done { .. })
+    })
+    .await;
+    app.send(Cmd::SetCodeTab {
+        tab: CodeTab::Impact,
+        list: detail,
+    });
+    app.send(Cmd::EnsureCodeTab {
+        tab: CodeTab::Impact,
+        list: detail,
+    });
+    let v = app
+        .until("impact", |v| matches!(v.impact, Panel::Done { .. }))
+        .await;
+    let callers = done(&v.callers).1;
+    assert_eq!(callers["anchor"]["kind"], "semantic");
+    assert_eq!(callers["anchor"]["symbol_uri"], symbol);
+    assert!(
+        callers["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["kind"] == "CALLS"),
+        "{callers}"
+    );
+    let impact = done(&v.impact).1;
+    assert!(
+        impact["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|path| path["basis"] == "proven"
+                && path["edges"]
+                    .as_array()
+                    .is_some_and(|edges| edges.iter().any(|edge| edge["kind"] == "CALLS"))),
+        "{impact}"
+    );
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn semantic_definition_start_resolves_the_imported_caller() {
+    let fx = Fixture::new("semantic-narrow");
+    let symbol = "scip-test test pkg 1.0.0 crate/one().";
+    let doc = document(
+        "src/main.rs",
+        &[
+            occurrence(symbol, 1, 1, 3, 6),
+            occurrence(symbol, 0, 0, 12, 15),
+        ],
+        &[symbol_info(symbol, "one")],
+    );
+    let scip = fx.path("semantic.scip");
+    std::fs::write(&scip, index_bytes(&fx.path("one"), &[doc])).unwrap();
+    fx.riltra(
+        "home",
+        &[
+            "semantic",
+            "import",
+            "--repo",
+            "one",
+            "--scip",
+            scip.to_str().unwrap(),
+        ],
+    );
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    let area = done(&v.map).1["areas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["area"] == "src")
+        .unwrap();
+    assert!(area["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|h| h["name"] == "one" && h["inbound_proven"].as_u64().unwrap_or(0) > 0));
+    let v = app.searched("one", Mode::Name).await;
+    app.opened(Pick::Results, done(&v.search).0, 0).await;
+    app.send(Cmd::Relations);
+    let v = app
+        .until("callers", |v| matches!(v.callers, Panel::Done { .. }))
+        .await;
+    let callers = done(&v.callers).1;
+    let cli: Value = serde_json::from_str(&ok(Command::new(core())
+        .args([
+            "callers",
+            "--repo",
+            "one",
+            "--path",
+            "src/main.rs",
+            "--line",
+            "2",
+            "--col",
+            "1",
+        ])
+        .env("RILTRA_HOME", fx.path("home"))))
+    .unwrap();
+    assert_eq!(
+        callers, &cli,
+        "desktop must retain the core's caller payload"
+    );
+    assert_eq!(callers["anchor"]["kind"], "semantic", "{callers}");
+    assert_eq!(callers["anchor"]["symbol_uri"], symbol, "{callers}");
+    assert!(
+        callers["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["kind"] == "CALLS" && edge["precision"] == "Exact"),
+        "{callers}"
+    );
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relations_and_impact_belong_to_the_open_definition() {
+    let fx = Fixture::new("relations");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    let ran = |p: &Panel| matches!(p, Panel::Done { .. });
+
+    // Without a resolved definition there is nothing to relate.
+    let v = app.searched("new", Mode::Words).await;
+    let (list, _) = done(&v.search);
+    app.opened(Pick::Results, list, 0).await;
+    app.send(Cmd::Relations);
+    app.send(Cmd::Impact);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), app.views.recv())
+            .await
+            .is_err()
+    );
+
+    let v = app.searched("main", Mode::Name).await;
+    let (list, _) = done(&v.search);
+    app.opened(Pick::Results, list, 0).await;
+    app.send(Cmd::Relations);
+    let v = app
+        .until("relations", |v| ran(&v.callers) && ran(&v.callees))
+        .await;
+    let (list, callees) = done(&v.callees);
+    assert_eq!(callees["edges"][0]["callee_name"], "one");
+    assert_eq!(callees["edges"][0]["kind"], "POTENTIAL_CALL");
+    assert_eq!(v.impact, Panel::Idle, "impact is asked for on its own");
+
+    // A callee is only a name: it is looked up, and everything of `main` goes.
+    let v = app.opened(Pick::Callees, list, 0).await;
+    assert_eq!(done(&v.detail).1["snippets"][0]["text"], "fn one() {}");
+    assert_eq!((&v.callers, &v.callees), (&Panel::Idle, &Panel::Idle));
+
+    app.send(Cmd::Impact);
+    let v = app.until("impact", |v| ran(&v.impact)).await;
+    let (_, impact) = done(&v.impact);
+    assert_eq!(impact["verdict"], "UNKNOWN");
+    assert_eq!(impact["completeness"]["status"], "partial");
+
+    // A running relation request is not waited for once another definition is opened.
+    let v = app.searched("main", Mode::Name).await;
+    let (list, _) = done(&v.search);
+    app.opened(Pick::Results, list, 0).await;
+    fx.hold(20_000);
+    app.send(Cmd::Relations);
+    app.until("running", |v| v.callers == Panel::Loading).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    fx.hold(0);
+    let started = Instant::now();
+    let v = app.opened(Pick::Results, list, 0).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "waited for the relations"
+    );
+    assert_eq!((&v.callers, &v.callees), (&Panel::Idle, &Panel::Idle));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), app.views.recv())
+            .await
+            .is_err()
+    );
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+/// The folder shown for "Default" is the one the sidecar reads, even though the sidecar
+/// gets its own TMP/TEMP, where the core's last fallback would otherwise end up.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sidecar_reads_the_default_folder_that_is_shown() {
+    let fx = Fixture::new("default");
+    fx.riltra(
+        "no-appdata/riltra",
+        &[
+            "init",
+            "--name",
+            "demo",
+            "--repo",
+            fx.path("one").to_str().unwrap(),
+        ],
+    );
+    // `base` in the fixture; on other systems the default is below `.config`.
+    let mut app = fx.app(None);
+    let v = app
+        .until("default folder", |v| {
+            !matches!(v.folder, FolderState::Queued | FolderState::Checking)
+        })
+        .await;
+    assert_eq!(v.folder, FolderState::Ready, "{}", v.folder_path);
+    assert_eq!(v.repos[0].name, "demo");
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_folder_change_and_timeout_apply_while_the_sidecar_starts() {
+    let fx = Fixture::new("startup");
+    let bin = fx.slow_core(20_000);
+    let mut app = fx.app_with(bin, Some("home"));
+    app.until("queued", |v| v.folder == FolderState::Queued)
+        .await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+
+    let started = Instant::now();
+    app.send(Cmd::Cancel(Target::Folder));
+    let v = app
+        .until("startup ended", |v| v.folder != FolderState::Queued)
+        .await;
+    assert_eq!(v.folder, FolderState::Cancelled);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "waited for the handshake"
+    );
+
+    // Another folder is chosen while a start hangs: it gets a start of its own.
+    app.send(Cmd::Retry);
+    app.until("queued again", |v| v.folder == FolderState::Queued)
+        .await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    fx.slow_core(0);
+    let started = Instant::now();
+    app.send(Cmd::Folder(Ok(Some(fx.path("other")))));
+    let v = app
+        .until("other folder", |v| v.folder == FolderState::Ready)
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "waited for the old start"
+    );
+    assert_eq!(
+        v.repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        ["three"]
+    );
+
+    // A start that never finishes is a timeout like any other request.
+    fx.slow_core(20_000);
+    app.send(Cmd::Timeout(Duration::from_secs(2)));
+    app.send(Cmd::Retry);
+    app.until("start timeout", |v| v.folder == FolderState::TimedOut)
+        .await;
+    app.stop().await;
+    assert_eq!(
+        std::fs::read_dir(fx.path("temp")).unwrap().count(),
+        0,
+        "temp folders left"
+    );
+}
+
+fn git_in(dir: &Path, args: &[&str]) {
+    ok(Command::new(real_git()).arg("-C").arg(dir).args(args));
+}
+
+impl Fixture {
+    /// One unstaged edit, one staged file and a test file with a matching name.
+    fn dirty(&self, repo: &str) {
+        let dir = self.path(repo);
+        std::fs::write(
+            dir.join("src/main.rs"),
+            format!("fn main() {{ {repo}(); }}\nfn {repo}() {{ let _ = 1; }}\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/staged.rs"), "fn staged() {}\n").unwrap();
+        git_in(&dir, &["add", "src/staged.rs"]);
+    }
+
+    /// Private index copies that the core currently has under the app's temp folder.
+    fn index_copies(&self) -> usize {
+        std::fs::read_dir(self.path("temp"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(|sidecar| std::fs::read_dir(sidecar.path()).into_iter().flatten())
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("riltra-changes-")
+            })
+            .filter(|e| e.path().join("index").is_file())
+            .count()
+    }
+}
+
+fn changes(scope: Scope, base: Option<&str>) -> Cmd {
+    Cmd::Changes {
+        scope,
+        base: base.map(String::from),
+    }
+}
+
+fn both_done(v: &View) -> bool {
+    matches!(v.changes, Panel::Done { .. }) && matches!(v.checks, Panel::Done { .. })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_then_checks_by_scope_and_a_definition_opens() {
+    let fx = Fixture::new("changes");
+    fx.dirty("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    assert_eq!(
+        (&v.changes, &v.checks),
+        (&Panel::Idle, &Panel::Idle),
+        "changes is asked for on its own"
+    );
+
+    app.send(changes(Scope::All, None));
+    let v = app.until("both", both_done).await;
+    assert!(
+        app.seen
+            .iter()
+            .any(|v| matches!(v.changes, Panel::Done { .. })
+                && !matches!(v.checks, Panel::Done { .. })),
+        "changes is answered before checks"
+    );
+    let (list, all) = done(&v.changes);
+    assert_eq!(all["scope"], "all");
+    assert_eq!(all["total_files"], 2);
+    let (_, checks) = done(&v.checks);
+    assert!(checks["disclaimer"]
+        .as_str()
+        .unwrap()
+        .contains("ran no test"));
+    assert_eq!(checks["test_candidates"][0]["basis"], "path-convention");
+    assert!(matches!(index_of(&v.changes), IndexState::Stale { .. }));
+
+    // The first definition of the list, in the order of the payload.
+    let name = all["files"][0]["definitions"][0]["name"]
+        .as_str()
+        .map(String::from)
+        .or_else(|| {
+            all["files"][1]["definitions"][0]["name"]
+                .as_str()
+                .map(String::from)
+        })
+        .unwrap();
+    let v = app.opened(Pick::Changes, list, 0).await;
+    let (_, packet) = done(&v.detail);
+    assert_eq!(packet["anchors"][0]["status"], "resolved", "{name}");
+
+    for (scope, base, files) in [
+        (Scope::Unstaged, None, 1),
+        (Scope::Staged, None, 1),
+        (Scope::Compare, Some(" HEAD "), 2),
+    ] {
+        app.send(changes(scope, base));
+        app.until("reset", |v| v.changes == Panel::Queued).await;
+        let v = app.until("scope", both_done).await;
+        assert_eq!(done(&v.changes).1["total_files"], files, "{scope:?}");
+    }
+
+    // An unknown ref is the core's answer; a missing or option-like one is never sent.
+    app.send(changes(Scope::Compare, Some("no-such-ref")));
+    app.until("bad ref", |v| {
+        matches!(&v.changes, Panel::Failed { message, .. } if message.contains("no-such-ref"))
+            && matches!(v.checks, Panel::Failed { .. })
+    })
+    .await;
+    for cmd in [
+        changes(Scope::Compare, None),
+        changes(Scope::Compare, Some("  ")),
+        changes(Scope::Compare, Some("-x")),
+        changes(Scope::All, Some("HEAD")),
+    ] {
+        app.send(cmd);
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), app.views.recv())
+            .await
+            .is_err()
+    );
+
+    // Without an index, files still come from Git and the state says why callers are missing.
+    app.send(Cmd::Select("bare".into()));
+    app.loaded("bare").await;
+    fx.dirty("bare");
+    app.send(changes(Scope::All, None));
+    let v = app.until("bare", both_done).await;
+    assert_eq!(index_of(&v.changes), &IndexState::NoIndex);
+    assert_eq!(done(&v.changes).1["total_files"], 2);
+
+    // The same two requests with an older and a newer index schema (header bytes 60..64).
+    fx.dirty("two");
+    let db = fx.path("home/index/two.db");
+    for (version, expected) in [
+        (5u32, IndexState::SchemaOlder),
+        (7, IndexState::SchemaNewer),
+    ] {
+        let mut bytes = std::fs::read(&db).unwrap();
+        bytes[60..64].copy_from_slice(&version.to_be_bytes());
+        std::fs::write(&db, bytes).unwrap();
+        app.send(Cmd::Select("bare".into()));
+        app.loaded("bare").await;
+        app.send(Cmd::Select("two".into()));
+        app.loaded("two").await;
+        app.send(changes(Scope::All, None));
+        let v = app.until("schema", both_done).await;
+        assert_eq!(index_of(&v.changes), &expected);
+        assert_eq!(index_of(&v.checks), &expected);
+        assert_eq!(done(&v.changes).1["total_files"], 2);
+    }
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_during_changes_leaves_the_index_and_no_copy() {
+    let fx = Fixture::new("changes-cancel");
+    fx.dirty("one");
+    let index = fx.path("one/.git/index");
+    let before = (
+        std::fs::read(&index).unwrap(),
+        std::fs::metadata(&index).unwrap().modified().unwrap(),
+    );
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    std::fs::write(fx.path("shim/hold_env.txt"), "GIT_INDEX_FILE").unwrap();
+    fx.hold(20_000);
+    app.send(changes(Scope::All, None));
+    app.until("running", |v| v.changes == Panel::Loading).await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while fx.index_copies() == 0 {
+        assert!(Instant::now() < deadline, "no private index copy appeared");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let started = Instant::now();
+    app.send(Cmd::Cancel(Target::Checks));
+    app.send(Cmd::Cancel(Target::Changes));
+    app.until("cancelled", |v| v.changes == Panel::Cancelled)
+        .await;
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(fx.index_copies(), 0, "the copy of the index is removed");
+    assert_eq!(
+        (
+            std::fs::read(&index).unwrap(),
+            std::fs::metadata(&index).unwrap().modified().unwrap()
+        ),
+        before
+    );
+
+    // A changes request has six times the base limit, then times out like the others.
+    app.send(Cmd::Timeout(Duration::from_millis(500)));
+    let started = Instant::now();
+    app.send(Cmd::Reload);
+    app.send(Cmd::Cancel(Target::Status));
+    app.send(Cmd::Cancel(Target::Map));
+    app.send(Cmd::Cancel(Target::Checks));
+    app.until("timed out", |v| v.changes == Panel::TimedOut)
+        .await;
+    assert!(
+        started.elapsed() > Duration::from_millis(2_500),
+        "timed out before six times the base limit"
+    );
+    assert_eq!(fx.index_copies(), 0);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_oversize_answer_is_refused_and_the_next_request_works() {
+    let fx = Fixture::new("payload");
+    let many: String = (0..300).map(|i| format!("fn f{i}() {{}}\n")).collect();
+    std::fs::write(fx.path("one/src/many.rs"), many).unwrap();
+    fx.max_line.set(32 * 1024);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    app.send(changes(Scope::All, None));
+    app.send(Cmd::Cancel(Target::Checks));
+    app.until(
+        "refused",
+        |v| matches!(&v.changes, Panel::Failed { error, .. } if error == "payload_too_large"),
+    )
+    .await;
+    app.send(Cmd::Select("two".into()));
+    app.loaded("two").await;
+    app.stop().await;
+}
+
+/// The default folder the adapter shows is the one the core really uses.
+#[test]
+fn the_default_folder_matches_the_core() {
+    let fx = Fixture::new("parity");
+    let base = fx.path("base");
+    std::fs::create_dir_all(&base).unwrap();
+    let key = if cfg!(windows) { "APPDATA" } else { "HOME" };
+    ok(Command::new(core())
+        .args(["init", "--name", "p", "--repo"])
+        .arg(fx.path("one"))
+        .env_remove("RILTRA_HOME")
+        .env(key, &base));
+    let choice = riltra_desktop::folder::resolve(None, None, base.to_str());
+    assert!(
+        choice.path.join("registry.json").is_file(),
+        "{}",
+        choice.path.display()
+    );
+}
+
+impl Fixture {
+    /// One `riltra knowledge` write in `home`, its JSON on stdin.
+    fn knowledge(&self, args: &[&str], input: Value) {
+        let mut child = Command::new(core())
+            .arg("knowledge")
+            .args(args)
+            .args(["--input", "-"])
+            .env("RILTRA_HOME", self.path("home"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run");
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn note(&self, repo: &str, id: &str, title: &str, body: &str, evidence: Value) {
+        self.knowledge(
+            &["create", "--repo", repo],
+            json!({"id": id, "kind": "decision", "title": title, "body": body,
+                   "status": "active", "author": "t", "evidence": evidence}),
+        );
+    }
+
+    fn update(&self, repo: &str, id: &str, revision: &str, input: Value) {
+        self.knowledge(
+            &[
+                "update",
+                "--repo",
+                repo,
+                "--id",
+                id,
+                "--expected-revision",
+                revision,
+            ],
+            input,
+        );
+    }
+
+    /// `d1` (bound to `fn <repo>` at revision 1, now at revision 2 without evidence), `d2`
+    /// (supports `d1`, then superseded by it) and `d3` with evidence `src/main.rs`.
+    fn notes(&self, repo: &str) {
+        let main = json!([{"path": "src/main.rs"}]);
+        self.note(repo, "d1", "first title", "alpha", main.clone());
+        self.knowledge(
+            &[
+                "bind",
+                "--repo",
+                repo,
+                "--path",
+                "src/main.rs",
+                "--line",
+                "2",
+                "--col",
+                "4",
+            ],
+            json!({"record_id": "d1", "record_revision": 1, "relation": "documents",
+                   "author": "t", "rationale": "why", "provenance": "test"}),
+        );
+        self.update(
+            repo,
+            "d1",
+            "1",
+            json!({"title": "second title", "body": "alpha", "status": "active",
+                   "author": "t", "evidence": []}),
+        );
+        self.note(repo, "d2", "other", "second thoughts", json!([]));
+        self.knowledge(
+            &["link", "--repo", repo],
+            json!({"relation_id": "r1", "src_id": "d2", "src_revision": 1, "dst_id": "d1",
+                   "dst_revision": 1, "kind": "supports", "author": "t", "rationale": "why"}),
+        );
+        self.update(
+            repo,
+            "d2",
+            "1",
+            json!({"title": "other", "body": "second thoughts", "status": "superseded",
+                   "author": "t", "evidence": [], "reason": "replaced",
+                   "superseded_by": {"id": "d1", "revision": 2}}),
+        );
+        self.note(repo, "d3", "third", "gamma", main);
+    }
+}
+
+fn query(text: &str, by: NoteBy) -> NoteQuery {
+    NoteQuery {
+        text: text.into(),
+        by,
+        kind: None,
+        archived: false,
+        superseded: false,
+        retracted: false,
+    }
+}
+
+/// `(id, revision)` of every note on the page shown.
+fn hits(v: &View) -> Vec<(String, u64)> {
+    done(&v.notes).1["result"]["hits"]
+        .as_array()
+        .expect("hits")
+        .iter()
+        .map(|h| {
+            (
+                h["id"].as_str().unwrap().into(),
+                h["revision"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn ids(v: &View) -> Vec<String> {
+    let mut ids: Vec<String> = hits(v).into_iter().map(|h| h.0).collect();
+    ids.sort();
+    ids
+}
+
+impl App {
+    /// Send a command that asks for notes, and wait for the answer to that request.
+    async fn asked_notes(&mut self, cmd: Cmd) -> View {
+        self.send(cmd);
+        self.until("notes queued", |v| v.notes == Panel::Queued)
+            .await;
+        self.until("notes", |v| {
+            !matches!(v.notes, Panel::Queued | Panel::Loading)
+        })
+        .await
+    }
+
+    async fn noted(&mut self, query: NoteQuery) -> View {
+        self.asked_notes(Cmd::SearchNotes(query)).await
+    }
+
+    /// No snapshot follows: the command was ignored.
+    async fn quiet(&mut self) {
+        let got = tokio::time::timeout(Duration::from_millis(500), self.views.recv()).await;
+        assert!(got.is_err(), "unexpected view: {got:?}");
+    }
+}
+
+fn assert_no_notes(v: &View) {
+    assert_eq!(v.note_query, None);
+    assert_eq!(v.note_binding, None);
+    for panel in [&v.notes, &v.note, &v.outbound, &v.inbound] {
+        assert_eq!(panel, &Panel::Idle);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_search_by_text_path_and_filters() {
+    let fx = Fixture::new("notes-search");
+    fx.notes("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+
+    // Without a repository there is nothing to search.
+    app.send(Cmd::SearchNotes(query("title", NoteBy::Text)));
+    app.quiet().await;
+
+    // No knowledge store: an empty answer at generation 0, and no store is made.
+    app.send(Cmd::Select("two".into()));
+    app.loaded("two").await;
+    let v = app.noted(query("title", NoteBy::Text)).await;
+    assert_eq!(index_of(&v.notes), &IndexState::NotApplicable);
+    assert_eq!(done(&v.notes).1["generation"], 0);
+    assert_eq!(hits(&v), []);
+    assert!(!fx.path("home/knowledge/two.db").exists());
+
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    let v = app.noted(query("  title ", NoteBy::Text)).await;
+    assert_eq!(v.note_query, Some(query("title", NoteBy::Text)));
+    assert_eq!(hits(&v), [("d1".to_string(), 2)]);
+
+    // A path is compared byte for byte: only the returned revision's evidence counts.
+    let v = app.noted(query("src/main.rs", NoteBy::Path)).await;
+    assert_eq!(ids(&v), ["d3"]);
+    let v = app.noted(query(" src/main.rs", NoteBy::Path)).await;
+    assert_eq!(ids(&v), [""; 0]);
+    assert_eq!(done(&v.notes).1["result"]["path"], " src/main.rs");
+
+    let v = app.noted(query("second", NoteBy::Text)).await;
+    assert!(!ids(&v).contains(&"d2".to_string()));
+    let mut with = query("second", NoteBy::Text);
+    with.superseded = true;
+    let v = app.noted(with).await;
+    assert!(ids(&v).contains(&"d2".to_string()));
+
+    let mut constraint = query("title", NoteBy::Text);
+    constraint.kind = Some("constraint".into());
+    let v = app.noted(constraint).await;
+    assert_eq!(hits(&v), []);
+    assert!(done(&v.notes).1["generation"].as_u64().unwrap() > 0);
+
+    let mut other = query("title", NoteBy::Text);
+    other.kind = Some("x".into());
+    for refused in [
+        query("", NoteBy::Text),
+        query("   ", NoteBy::Text),
+        query("a\u{7}b", NoteBy::Text),
+        query(&"x".repeat(201), NoteBy::Text),
+        query("", NoteBy::Path),
+        query("a\u{7}b", NoteBy::Path),
+        // 4097 bytes in 2049 characters: the limit of a path counts bytes.
+        query(&format!("{}a", "\u{e9}".repeat(2048)), NoteBy::Path),
+        query(&"p".repeat(4097), NoteBy::Path),
+        other,
+    ] {
+        app.send(Cmd::SearchNotes(refused));
+    }
+    app.quiet().await;
+    for length in [201, 4096] {
+        let path = "p".repeat(length);
+        let v = app.noted(query(&path, NoteBy::Path)).await;
+        assert_eq!(done(&v.notes).1["result"]["path"], path.as_str());
+    }
+
+    // Each of the other two filters brings back its own status and no other.
+    fx.update(
+        "one",
+        "d3",
+        "1",
+        json!({"title": "third", "body": "gamma", "status": "archived", "author": "t",
+               "evidence": []}),
+    );
+    fx.note("one", "d4", "fourth", "gamma", json!([]));
+    fx.update(
+        "one",
+        "d4",
+        "1",
+        json!({"title": "fourth", "body": "gamma", "status": "retracted", "author": "t",
+               "evidence": [], "reason": "wrong"}),
+    );
+    for (archived, retracted, found) in [(true, false, "d3"), (false, true, "d4")] {
+        let mut asked = query("gamma", NoteBy::Text);
+        (asked.archived, asked.retracted) = (archived, retracted);
+        let v = app.noted(asked).await;
+        assert_eq!(ids(&v), [found]);
+    }
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_too_large_is_asked_again_smaller() {
+    let fx = Fixture::new("notes-large");
+    let body = format!("needle {}", "x".repeat(12_000 - 7));
+    for i in 0..10 {
+        fx.note("one", &format!("n{i}"), "t", &body, json!([]));
+    }
+    fx.max_line.set(64 * 1024);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    let v = app.noted(query("needle", NoteBy::Text)).await;
+    let (list, first) = done(&v.notes);
+    assert_eq!(first["pagination"]["limit"], 1);
+    assert_eq!(first["pagination"]["total"], 10);
+    assert!(
+        app.seen
+            .iter()
+            .all(|v| !matches!(v.notes, Panel::Failed { .. })),
+        "a smaller page is asked for, not a failure shown"
+    );
+    let generation = first["generation"].clone();
+    let v = app.asked_notes(Cmd::MoreNotes { list }).await;
+    let (_, next) = done(&v.notes);
+    assert_eq!(next["pagination"]["offset"], 1);
+    assert_eq!(next["generation"], generation);
+
+    // `Reload` goes back to the largest page: the notes are small now, so it fits.
+    for i in 0..10 {
+        fx.update(
+            "one",
+            &format!("n{i}"),
+            "1",
+            json!({"title": "t", "body": "needle", "status": "active", "author": "t",
+                   "evidence": []}),
+        );
+    }
+    let v = app.asked_notes(Cmd::Reload).await;
+    assert_eq!(done(&v.notes).1["pagination"]["limit"], 50);
+    assert_eq!(done(&v.notes).1["pagination"]["offset"], 0);
+
+    // One note that does not fit on its own is where the ladder ends.
+    let huge = format!("huge {}", "x".repeat(64 * 1024 - 5));
+    fx.note("one", "huge", "t", &huge, json!([]));
+    fx.note("one", "small", "t", "tiny", json!([]));
+    let too_large =
+        |v: &View| matches!(&v.notes, Panel::Failed { error, .. } if error == "payload_too_large");
+    let v = app.noted(query("huge", NoteBy::Text)).await;
+    assert!(too_large(&v), "{:?}", v.notes);
+    let v = app.asked_notes(Cmd::Again(Target::Notes)).await;
+    assert!(too_large(&v), "{:?}", v.notes);
+
+    // A new search starts at the largest page again.
+    let v = app.noted(query("tiny", NoteBy::Text)).await;
+    assert_eq!(done(&v.notes).1["pagination"]["limit"], 50);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn next_page_keeps_the_generation_and_a_changed_store_conflicts() {
+    let fx = Fixture::new("notes-pages");
+    for i in 0..51 {
+        fx.note("one", &format!("n{i}"), "page", "b", json!([]));
+    }
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    let v = app.noted(query("page", NoteBy::Text)).await;
+    let (first, page) = done(&v.notes);
+    assert_eq!(hits(&v).len(), 50);
+    assert_eq!(page["pagination"]["next_offset"], 50);
+    let generation = page["generation"].clone();
+
+    let v = app.asked_notes(Cmd::MoreNotes { list: first }).await;
+    let (second, page) = done(&v.notes);
+    assert_eq!(hits(&v).len(), 1, "the next page replaces the list");
+    assert_eq!(page["generation"], generation);
+    // No further page, a list that is gone, and nothing to retry: all ignored.
+    app.send(Cmd::MoreNotes { list: second });
+    app.send(Cmd::MoreNotes { list: first });
+    app.send(Cmd::Again(Target::Notes));
+    app.send(Cmd::Again(Target::Status));
+    app.quiet().await;
+
+    let ran = |p: &Panel| matches!(p, Panel::Done { .. });
+    app.send(Cmd::Reload);
+    app.until("reload queued", |v| v.notes == Panel::Queued)
+        .await;
+    let v = app
+        .until("reloaded", |v| {
+            ran(&v.status) && ran(&v.map) && ran(&v.notes)
+        })
+        .await;
+    assert_eq!(hits(&v).len(), 50);
+    let (list, _) = done(&v.notes);
+
+    fx.note("one", "late", "page", "b", json!([]));
+    let v = app.asked_notes(Cmd::MoreNotes { list }).await;
+    assert!(
+        matches!(&v.notes, Panel::Failed { error, .. } if error == "conflict"),
+        "{:?}",
+        v.notes
+    );
+    let others = (v.status.clone(), v.map.clone());
+    let v = app.asked_notes(Cmd::Again(Target::Notes)).await;
+    assert_eq!(hits(&v).len(), 50, "a conflict goes back to the first page");
+    assert_eq!(done(&v.notes).1["pagination"]["total"], 52);
+    assert_eq!((v.status.clone(), v.map.clone()), others);
+
+    // After any other failure the same page is asked for again.
+    let (list, _) = done(&v.notes);
+    app.send(Cmd::Timeout(Duration::ZERO));
+    let v = app.asked_notes(Cmd::MoreNotes { list }).await;
+    assert_eq!(v.notes, Panel::TimedOut);
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    let v = app.asked_notes(Cmd::Again(Target::Notes)).await;
+    assert_eq!(done(&v.notes).1["pagination"]["offset"], 50);
+    assert_eq!(hits(&v).len(), 2);
+
+    // The same after a cancel: the next page waits behind a held change and is given up.
+    let v = app.noted(query("page", NoteBy::Text)).await;
+    let (list, _) = done(&v.notes);
+    fx.hold(20_000);
+    app.send(changes(Scope::All, None));
+    app.until("held", |v| v.changes == Panel::Loading).await;
+    app.send(Cmd::MoreNotes { list });
+    app.send(Cmd::Cancel(Target::Notes));
+    app.until("cancelled", |v| v.notes == Panel::Cancelled)
+        .await;
+    fx.hold(0);
+    app.send(Cmd::Cancel(Target::Checks));
+    app.send(Cmd::Cancel(Target::Changes));
+    let v = app.asked_notes(Cmd::Again(Target::Notes)).await;
+    assert_eq!(done(&v.notes).1["pagination"]["offset"], 50);
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_are_dropped_with_the_repository_or_folder() {
+    let fx = Fixture::new("notes-drop");
+    fx.notes("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.noted(query("title", NoteBy::Text)).await;
+
+    app.send(Cmd::Select("two".into()));
+    assert_no_notes(&app.loaded("two").await);
+
+    // A note search still waiting behind a held request goes with its repository.
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    fx.hold(20_000);
+    app.send(Cmd::Reload);
+    app.until("held", |v| v.status == Panel::Loading).await;
+    app.send(Cmd::SearchNotes(query("title", NoteBy::Text)));
+    app.until("waiting", |v| v.notes == Panel::Queued).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    fx.hold(0);
+    app.send(Cmd::Select("two".into()));
+    let switched = app.seen.len();
+    app.loaded("two").await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), app.views.recv())
+            .await
+            .is_err()
+    );
+    for view in &app.seen[switched..] {
+        assert_no_notes(view);
+    }
+
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.noted(query("title", NoteBy::Text)).await;
+    app.send(Cmd::Folder(Ok(Some(fx.path("other")))));
+    let v = app
+        .until("new folder", |v| {
+            v.folder == FolderState::Ready && v.folder_path.ends_with("other")
+        })
+        .await;
+    assert_no_notes(&v);
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+fn pending(panel: &Panel) -> bool {
+    matches!(panel, Panel::Queued | Panel::Loading)
+}
+
+fn open_note(from: NoteRef, list: u64, index: usize) -> Cmd {
+    Cmd::OpenNote { from, list, index }
+}
+
+fn failed_as(panel: &Panel, kind: &str) -> bool {
+    matches!(panel, Panel::Failed { error, .. } if error == kind)
+}
+
+/// The record of the note shown.
+fn record(v: &View) -> &Value {
+    &done(&v.note).1["result"]
+}
+
+/// `(id, revision)` of the note shown.
+fn shown(v: &View) -> (&str, u64) {
+    let note = record(v);
+    (
+        note["id"].as_str().unwrap(),
+        note["revision"].as_u64().unwrap(),
+    )
+}
+
+impl App {
+    /// The note and, if it was answered, both relation lists have their answers.
+    async fn note_settled(&mut self) -> View {
+        self.until("note queued", |v| v.note == Panel::Queued).await;
+        self.until("note", |v| {
+            ![&v.note, &v.outbound, &v.inbound].into_iter().any(pending)
+        })
+        .await
+    }
+
+    async fn note_opened(&mut self, from: NoteRef, list: u64, index: usize) -> View {
+        self.send(open_note(from, list, index));
+        self.note_settled().await
+    }
+
+    /// Open the definition `one`, whose packet lists the note bound to it.
+    async fn linked_list(&mut self) -> u64 {
+        let v = self.searched("one", Mode::Name).await;
+        let v = self.opened(Pick::Results, done(&v.search).0, 0).await;
+        done(&v.detail).0
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn history_restores_area_and_linked_note_binding() {
+    let fx = Fixture::new("history-binding");
+    fx.notes("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    let map_list = done(&v.map).0;
+    app.send(Cmd::SelectArea {
+        list: map_list,
+        index: 0,
+    });
+    let v = app.until("area", |v| v.selected_area.is_some()).await;
+    let area = v.selected_area.clone();
+    app.send(Cmd::SelectArea {
+        list: map_list,
+        index: 0,
+    });
+    app.quiet().await;
+    let linked = app.linked_list().await;
+    let v = app.note_opened(NoteRef::Linked, linked, 0).await;
+    let binding = v.note_binding;
+    assert!(binding.is_some());
+    app.send(Cmd::Navigate(Screen::Overview));
+    let v = app
+        .until("overview", |v| v.screen == Screen::Overview)
+        .await;
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("restored note", |v| {
+            v.history_move > before
+                && v.screen == Screen::Knowledge
+                && matches!(v.note, Panel::Done { .. })
+                && matches!(v.detail, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.note_binding, binding);
+    assert_eq!(shown(&v), ("d1", 1));
+    let detail = done(&v.detail);
+    let rows = detail.1["anchors"][0]["context"]["data"]["knowledge"]["bindings"]["bindings"]
+        .as_array()
+        .unwrap();
+    assert!(rows.iter().any(|row| row["binding_id"].as_u64() == binding
+        && row["record_id"] == "d1"
+        && row["record_revision"] == 1));
+    let old_note_list = done(&v.note).0;
+    let old_detail_list = detail.0;
+    let before = v.history_move;
+    app.send(Cmd::Forward);
+    let v = app
+        .until("restored area", |v| {
+            v.history_move > before
+                && v.screen == Screen::Overview
+                && matches!(v.map, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.selected_area, area);
+    assert_ne!(done(&v.map).0, map_list);
+    app.send(Cmd::LinkedDefinition {
+        note_list: old_note_list,
+        detail_list: old_detail_list,
+    });
+    app.quiet().await;
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("note again", |v| {
+            v.screen == Screen::Knowledge
+                && v.history_move > before
+                && matches!(v.note, Panel::Done { .. })
+                && matches!(v.detail, Panel::Done { .. })
+        })
+        .await;
+    app.send(Cmd::LinkedDefinition {
+        note_list: done(&v.note).0,
+        detail_list: done(&v.detail).0,
+    });
+    app.until("linked definition", |v| {
+        v.screen == Screen::Code && v.history_inspector
+    })
+    .await;
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_opens_at_the_listed_revision_with_relations() {
+    let fx = Fixture::new("note-open");
+    fx.notes("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    let linked = app.linked_list().await;
+
+    // The bound revision, not the head.
+    let v = app.note_opened(NoteRef::Linked, linked, 0).await;
+    assert_eq!(index_of(&v.note), &IndexState::NotApplicable);
+    assert_eq!(record(&v)["title"], "first title");
+    assert_eq!(shown(&v), ("d1", 1));
+    assert!(v.note_binding.is_some());
+    assert_eq!(done(&v.outbound).1["result"]["direction"], "outbound");
+    assert_eq!(done(&v.inbound).1["result"]["direction"], "inbound");
+
+    let v = app.note_opened(NoteRef::Current, done(&v.note).0, 0).await;
+    assert_eq!(shown(&v), ("d1", 2));
+    assert_eq!(v.note_binding, None);
+
+    let v = app.note_opened(NoteRef::Linked, linked, 0).await;
+    assert_eq!(done(&v.inbound).1["result"]["relations"][0]["src_id"], "d2");
+
+    // A list that is not the source's, an index outside it, and a note that is not
+    // superseded: nothing happens.
+    let (note, inbound) = (done(&v.note).0, done(&v.inbound).0);
+    for cmd in [
+        open_note(NoteRef::Linked, linked + 1000, 0),
+        open_note(NoteRef::Linked, linked, 5),
+        open_note(NoteRef::Inbound, note, 0),
+        open_note(NoteRef::Inbound, inbound, 1),
+        open_note(NoteRef::Outbound, done(&v.outbound).0, 0),
+        open_note(NoteRef::Current, inbound, 0),
+        open_note(NoteRef::Current, note, 1),
+        open_note(NoteRef::Superseded, note, 0),
+        open_note(NoteRef::Hits, note, 0),
+    ] {
+        app.send(cmd);
+    }
+    app.quiet().await;
+
+    let v = app.note_opened(NoteRef::Inbound, inbound, 0).await;
+    assert_eq!(shown(&v), ("d2", 1));
+    assert_eq!(v.note_binding, None);
+    let v = app
+        .note_opened(NoteRef::Outbound, done(&v.outbound).0, 0)
+        .await;
+    assert_eq!(shown(&v), ("d1", 1));
+    let v = app
+        .note_opened(NoteRef::Inbound, done(&v.inbound).0, 0)
+        .await;
+    let v = app.note_opened(NoteRef::Current, done(&v.note).0, 0).await;
+    assert_eq!(shown(&v), ("d2", 2));
+    assert_eq!(record(&v)["status"], "superseded");
+    let v = app
+        .note_opened(NoteRef::Superseded, done(&v.note).0, 0)
+        .await;
+    assert_eq!(shown(&v), ("d1", 2));
+
+    // `Reload` asks for the open note again, at its revision and with its binding.
+    let v = app.note_opened(NoteRef::Linked, linked, 0).await;
+    let (binding, before) = (v.note_binding, done(&v.note).0);
+    app.send(Cmd::Reload);
+    let v = app.note_settled().await;
+    assert_eq!(shown(&v), ("d1", 1));
+    assert_eq!(v.note_binding, binding);
+    assert_ne!(done(&v.note).0, before);
+    assert!(matches!(v.inbound, Panel::Done { .. }));
+
+    // A new note search closes the note, also for a later `Reload`.
+    let v = app.noted(query("title", NoteBy::Text)).await;
+    assert_eq!((&v.note, v.note_binding), (&Panel::Idle, None));
+    let v = app.asked_notes(Cmd::Reload).await;
+    assert_eq!(
+        (&v.note, &v.outbound, &v.inbound),
+        (&Panel::Idle, &Panel::Idle, &Panel::Idle)
+    );
+
+    let list = done(&v.notes).0;
+    app.send(open_note(NoteRef::Hits, list, 1));
+    app.send(open_note(NoteRef::Hits, list + 1000, 0));
+    let v = app.note_opened(NoteRef::Hits, list, 0).await;
+    assert_eq!(shown(&v), ("d1", 2));
+    assert_eq!(v.note_binding, None);
+
+    app.send(Cmd::Select("two".into()));
+    assert_no_notes(&app.loaded("two").await);
+    app.send(Cmd::Reload);
+    app.loaded("two").await;
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_store_is_store_missing() {
+    let fx = Fixture::new("note-gone");
+    fx.notes("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    let linked = app.linked_list().await;
+    app.note_opened(NoteRef::Linked, linked, 0).await;
+
+    let folder = fx.path("home/knowledge");
+    let gone = if std::fs::remove_dir_all(&folder).is_ok() {
+        folder
+    } else {
+        std::fs::rename(folder.join("one.db"), folder.join("one.moved")).unwrap();
+        folder.join("one.db")
+    };
+    app.send(Cmd::Reload);
+    app.until("note queued", |v| v.note == Panel::Queued).await;
+    let v = app
+        .until("all settled", |v| {
+            ![
+                &v.status,
+                &v.map,
+                &v.search,
+                &v.detail,
+                &v.note,
+                &v.outbound,
+                &v.inbound,
+            ]
+            .into_iter()
+            .any(pending)
+        })
+        .await;
+    assert!(failed_as(&v.note, "store_missing"), "{:?}", v.note);
+    assert_eq!((&v.outbound, &v.inbound), (&Panel::Idle, &Panel::Idle));
+    app.quiet().await;
+    assert!(!gone.exists(), "reading must not create the store");
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_repeats_only_the_failed_panel() {
+    let fx = Fixture::new("note-retry");
+    for i in 0..51 {
+        fx.note("one", &format!("n{i}"), "page", "b", json!([]));
+    }
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.linked_list().await;
+    let v = app.noted(query("page", NoteBy::Text)).await;
+    let list = done(&v.notes).0;
+    let v = app.asked_notes(Cmd::MoreNotes { list }).await;
+    let hits_list = done(&v.notes).0;
+
+    // A held change waits between the note and its relations; outbound is given up there.
+    fx.hold(20_000);
+    app.send(open_note(NoteRef::Hits, hits_list, 0));
+    app.send(changes(Scope::All, None));
+    app.until("relations waiting", |v| {
+        v.changes == Panel::Loading && v.outbound == Panel::Queued
+    })
+    .await;
+    app.send(Cmd::Cancel(Target::Outbound));
+    app.until("cancelled", |v| v.outbound == Panel::Cancelled)
+        .await;
+    fx.hold(0);
+    app.send(Cmd::Cancel(Target::Checks));
+    app.send(Cmd::Cancel(Target::Changes));
+    let v = app
+        .until("inbound", |v| matches!(v.inbound, Panel::Done { .. }))
+        .await;
+    let kept = |v: &View| {
+        (
+            done(&v.notes).0,
+            done(&v.note).0,
+            done(&v.detail).0,
+            done(&v.inbound).0,
+        )
+    };
+    let before = kept(&v);
+
+    app.send(Cmd::Timeout(Duration::ZERO));
+    app.send(Cmd::Again(Target::Outbound));
+    let v = app
+        .until("timed out", |v| v.outbound == Panel::TimedOut)
+        .await;
+    assert_eq!(kept(&v), before);
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    app.send(Cmd::Again(Target::Outbound));
+    let v = app
+        .until("repeated", |v| matches!(v.outbound, Panel::Done { .. }))
+        .await;
+    assert_eq!(kept(&v), before);
+
+    // Nothing to repeat on a panel with an answer, or on one that is not a note's.
+    for target in [
+        Target::Note,
+        Target::Outbound,
+        Target::Inbound,
+        Target::Detail,
+    ] {
+        app.send(Cmd::Again(target));
+    }
+    app.quiet().await;
+
+    // The note itself: its relations are asked for once it is back.
+    app.send(Cmd::Timeout(Duration::ZERO));
+    let v = app.note_opened(NoteRef::Hits, hits_list, 0).await;
+    assert_eq!(v.note, Panel::TimedOut);
+    assert_eq!((&v.outbound, &v.inbound), (&Panel::Idle, &Panel::Idle));
+    app.send(Cmd::Again(Target::Outbound));
+    app.quiet().await;
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    app.send(Cmd::Again(Target::Note));
+    let v = app.note_settled().await;
+    assert!(matches!(v.outbound, Panel::Done { .. }));
+    assert!(matches!(v.inbound, Panel::Done { .. }));
+    assert_eq!(done(&v.notes).0, hits_list);
+
+    // A later page of the list that timed out is asked for at the same offset.
+    let v = app.asked_notes(Cmd::Reload).await;
+    let list = done(&v.notes).0;
+    app.until("note reloaded", |v| matches!(v.inbound, Panel::Done { .. }))
+        .await;
+    app.send(Cmd::Timeout(Duration::ZERO));
+    let v = app.asked_notes(Cmd::MoreNotes { list }).await;
+    assert_eq!(v.notes, Panel::TimedOut);
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    let v = app.asked_notes(Cmd::Again(Target::Notes)).await;
+    assert_eq!(done(&v.notes).1["pagination"]["offset"], 50);
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relations_too_large_are_asked_again_smaller() {
+    let fx = Fixture::new("note-large");
+    for id in ["hub", "fan", "other"] {
+        fx.note("one", id, id, "b", json!([]));
+    }
+    let link = |relation: String, src: &str, dst: &str, length: usize| {
+        fx.knowledge(
+            &["link", "--repo", "one"],
+            json!({"relation_id": relation, "src_id": src, "src_revision": 1, "dst_id": dst,
+                   "dst_revision": 1, "kind": "supports", "author": "t",
+                   "rationale": "x".repeat(length)}),
+        );
+    };
+    for i in 0..10 {
+        let id = format!("s{i}");
+        fx.note("one", &id, "small", "b", json!([]));
+        link(format!("in{i}"), &id, "hub", 12_000);
+        link(format!("out{i}"), "fan", &id, 12_000);
+    }
+    fx.note("one", "huge", "huge", "b", json!([]));
+    link("huge".into(), "huge", "other", 64 * 1024);
+    fx.max_line.set(64 * 1024);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    let limits = |v: &View| {
+        [&v.outbound, &v.inbound].map(|p| done(p).1["pagination"]["limit"].as_u64().unwrap())
+    };
+
+    for (word, expected) in [("hub", [50, 1]), ("fan", [1, 50])] {
+        let v = app.noted(query(word, NoteBy::Text)).await;
+        let v = app.note_opened(NoteRef::Hits, done(&v.notes).0, 0).await;
+        assert_eq!(limits(&v), expected, "{word}");
+        // The note opened from it starts at the largest page again.
+        let (from, list) = match word {
+            "hub" => (NoteRef::Inbound, done(&v.inbound).0),
+            _ => (NoteRef::Outbound, done(&v.outbound).0),
+        };
+        let v = app.note_opened(from, list, 0).await;
+        assert_eq!(limits(&v), [50, 50], "after {word}");
+    }
+    assert!(
+        app.seen.iter().all(|v| [&v.outbound, &v.inbound]
+            .into_iter()
+            .all(|p| !matches!(p, Panel::Failed { .. }))),
+        "a smaller page is asked for, not a failure shown"
+    );
+
+    // One relation that does not fit on its own is where the ladder ends.
+    let v = app.noted(query("huge", NoteBy::Text)).await;
+    let v = app.note_opened(NoteRef::Hits, done(&v.notes).0, 0).await;
+    assert!(
+        failed_as(&v.outbound, "payload_too_large"),
+        "{:?}",
+        v.outbound
+    );
+    assert!(matches!(v.inbound, Panel::Done { .. }));
+    app.send(Cmd::Again(Target::Outbound));
+    app.until("again", |v| v.outbound == Panel::Queued).await;
+    let v = app.until("answered", |v| !pending(&v.outbound)).await;
+    assert!(
+        failed_as(&v.outbound, "payload_too_large"),
+        "{:?}",
+        v.outbound
+    );
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}

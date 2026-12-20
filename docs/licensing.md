@@ -867,3 +867,77 @@ The remaining optional SPDX expressions are reviewed as exact alternatives in th
 | Package | Version | License | Origin | Distribution |
 |---|---|---|---|---|
 | regex | 1.13.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex (crates.io) | Shipped in the core build; pattern matching for `grep`. Linear-time engine, no backtracking; the compiled pattern size is limited. Already in the lock file as a transitive dependency; now a direct one. |
+
+## Desktop viewer
+
+Direct dependencies, versions as locked on 2026-12-10. Licences are the ones declared in
+package metadata.
+
+| Package | Version | License | Origin |
+|---|---|---|---|
+| tauri | 2.13.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| tauri-build | 2.8.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| tauri-plugin-dialog | 2.9.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace |
+| rmcp (client features) | 3.9.0 | Apache-2.0 | https://github.com/modelcontextprotocol/rust-sdk |
+| tokio | 1.54.1 | MIT | https://github.com/tokio-rs/tokio |
+| serde | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
+| process-wrap | 10.0.2 | Apache-2.0 OR MIT | https://github.com/watchexec/process-wrap |
+| windows | 0.62.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| @tauri-apps/api (npm) | 2.13.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| svelte (npm, build) | 5.60.2 | MIT | https://github.com/sveltejs/svelte |
+| vite (npm, build) | 8.4.2 | MIT | https://github.com/vitejs/vite |
+| @sveltejs/vite-plugin-svelte (npm, build) | 7.3.3 | MIT | https://github.com/sveltejs/vite-plugin-svelte |
+| svelte-check (npm, build) | 4.7.9 | MIT | https://github.com/sveltejs/language-tools |
+| typescript (npm, build) | 6.0.3 | Apache-2.0 | https://github.com/microsoft/TypeScript |
+
+### MPL-2.0 exception (approved by the owner, 2026-12-10)
+
+The desktop build may use these exact versions under MPL-2.0, on the condition that a
+package that carries MPL-covered code also carries a notice saying where the source of
+that version is available. Any other version or crate needs a new decision.
+
+| Crate | Version | In the Windows package | Reached through |
+|---|---|---|---|
+| option-ext | 0.2.0 | yes, unmodified | tauri → dirs → dirs-sys |
+| cssparser | 0.38.0 | no, build only | tauri build macros |
+| cssparser-macros | 0.7.1 | no, build only | cssparser |
+| dtoa-short | 0.3.5 | no, build only | cssparser |
+| selectors | 0.41.0 | no, build only | tauri build macros |
+
+### Windows inventory and notices
+
+`desktop/inventory-windows.txt` lists every crate of the Windows x86_64 build and every
+npm package in the built page, marked `shipped` or `build-only`. "Shipped" is the normal,
+non-proc-macro dependency graph for the target; it can be wider than what the linker
+keeps. `desktop/notices.mjs` writes that file and the notices the installer carries
+(`licenses/` in the install folder): shipped crates and npm packages, the MPL source
+address, NSIS and its plugin, the Rust standard library, and the bundled core's own
+notices.
+
+Before an installer is shared, both must pass: `e2e/installed.ps1`, then
+`node notices.mjs --release` on the executable that test copied out of the installed
+package.
+
+The inventory describes a local build; the build that is released has to pass the same
+two checks. The npm build tools are recorded only as the direct entries above, not
+package by package.
+
+### Microsoft Edge WebView2 SDK loader
+
+| Package | Version | License | Origin |
+|---|---|---|---|
+| Microsoft.Web.WebView2 (`WebView2LoaderStatic.lib`, linked into the executable) | 1.0.3800.47 | BSD-3-Clause style, see `desktop/third-party/webview2-sdk-LICENSE.txt` | https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47 |
+
+The loader comes with `webview2-com-sys` 0.39.1, which carries no licence text; the file
+above is the SDK package's `LICENSE.txt`, unchanged. The installer carries it as
+`licenses/webview2-sdk-LICENSE.txt`. `notices.mjs` pins the licence and the loader
+together, so a different loader fails the release gate.
+
+### Local paths
+
+A release candidate is built with `desktop/build-release.mjs`, which remaps local paths.
+Remapping is best effort, so `e2e/installed.ps1` scans the installer, its decompressed
+payload and the installed files for the builder's profile and checkout paths, as UTF-8
+and UTF-16. That scan, the installed notices and the release gate must all pass on the
+same build before it is shared.

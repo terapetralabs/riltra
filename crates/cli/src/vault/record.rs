@@ -247,6 +247,20 @@ pub fn pending(c: &Connection) -> Result<Vec<(i64, Option<String>, String, Strin
     rows.collect::<Result<_, _>>().map_err(storage)
 }
 
+/// Paths of conflicting moves that no later committed row has settled.
+pub fn conflicts(c: &Connection) -> Result<Vec<String>, Refusal> {
+    let mut statement = c
+        .prepare(
+            "SELECT r.path FROM revisions r WHERE r.status = 'conflict' AND NOT EXISTS(
+                 SELECT 1 FROM revisions l WHERE l.id > r.id AND l.status = 'committed'
+                 AND (l.path IN (r.path, r.from_path) OR l.from_path IN (r.path, r.from_path)))
+             ORDER BY r.id",
+        )
+        .map_err(storage)?;
+    let rows = statement.query_map([], |r| r.get(0)).map_err(storage)?;
+    rows.collect::<Result<_, _>>().map_err(storage)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

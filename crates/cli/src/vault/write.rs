@@ -14,6 +14,7 @@ use super::note::{
     parse_note, set_origin, validate_note_name, MAX_NOTE_BYTES, MAX_PROJECTS, MAX_TITLE_CHARS,
 };
 use super::record::{self, Action, NewRevision};
+use super::scan::{self, Resolution, Scan};
 use super::{Origin, Refusal, Writer, Zone};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -309,23 +310,217 @@ pub fn update(
     })
 }
 
+/// What keeps the note from reaching `to`; empty when it may move.
+pub fn promotion_gaps(s: &Scan, path: &str, to: Zone) -> Result<Vec<String>, Refusal> {
+    let incomplete = |why: &str| Err(Refusal::new("scan_incomplete", why));
+    // "No broken link" cannot be shown from part of the vault.
+    if to == Zone::Wiki && !s.complete {
+        return incomplete("the vault scan is incomplete, links cannot be checked");
+    }
+    let entry = s
+        .entries
+        .iter()
+        .find(|e| e.path == path)
+        .ok_or_else(|| missing(path))?;
+    let mut gaps = Vec::new();
+    match (entry.zone, to) {
+        (from, to) if from == to => gaps.push("other_zone".to_string()),
+        (Zone::Scratch, Zone::Workspace) => {
+            if !entry.note.explicit_title {
+                gaps.push("title".to_string());
+            }
+            if entry.note.props.projects.is_empty() {
+                gaps.push("project".to_string());
+            }
+        }
+        (Zone::Scratch, Zone::Wiki) => gaps.push("from_workspace".to_string()),
+        (Zone::Workspace, Zone::Wiki) => {
+            if entry.note.truncated {
+                return incomplete("the note is cut at 256 KiB, its links cannot be checked");
+            }
+            if !entry.note.explicit_title {
+                gaps.push("title".to_string());
+            }
+            let mut linked = !scan::backlinks(s, path).is_empty();
+            for (target, resolution) in scan::outgoing(s, entry) {
+                match resolution {
+                    Resolution::One(other) => linked |= other != path,
+                    Resolution::Many(_) => gaps.push(format!("ambiguous_link: {target}")),
+                    Resolution::Broken => gaps.push(format!("broken_link: {target}")),
+                }
+            }
+            if !linked {
+                gaps.push("link".to_string());
+            }
+        }
+        // Moving down has no requirements.
+        _ => {}
+    }
+    Ok(gaps)
+}
+
+/// Promotion, demotion and delete are for a human at a terminal.
+fn human_only(w: Writer) -> Result<(), Refusal> {
+    match w {
+        Writer::CliTty => Ok(()),
+        Writer::McpAgent => Err(Refusal::new(
+            "zone_forbidden",
+            "the agent cannot move or delete notes",
+        )),
+        Writer::CliPipe => Err(Refusal::new(
+            "non_interactive",
+            "moving or deleting needs an interactive terminal",
+        )),
+    }
+}
+
+/// `pending` row with both paths, rename, `committed`. The bytes do not change.
+fn relocate(
+    v: &Vault,
+    c: &Connection,
+    w: Writer,
+    action: Action,
+    from: &str,
+    to: &str,
+    hash: &str,
+) -> Result<Written, Refusal> {
+    let target = v.root.join(to);
+    if let Some(folder) = target.parent() {
+        std::fs::create_dir_all(folder).map_err(storage)?;
+    }
+    let id = record::begin(
+        c,
+        &NewRevision {
+            path: to,
+            from_path: Some(from),
+            hash,
+            origin: None,
+            writer: w,
+            action,
+        },
+    )?;
+    fault("after-pending");
+    let moved = (|| {
+        // The rules were checked on this content: an edit since then voids them.
+        if file_hash(v, from)?.as_deref() != Some(hash) {
+            return Err(Refusal::new("hash_mismatch", format!("'{from}' changed")));
+        }
+        // Checked under the lock; a rename would replace an existing file.
+        if name_taken(&target)? {
+            return Err(Refusal::new(
+                "target_exists",
+                format!("'{to}' already exists"),
+            ));
+        }
+        std::fs::rename(v.root.join(from), &target).map_err(storage)
+    })();
+    match moved {
+        Ok(()) => {
+            fault("after-rename");
+            record::finish(c, id, "committed")?;
+        }
+        Err(e) => {
+            record::finish(c, id, "discarded")?;
+            return Err(e);
+        }
+    }
+    Ok(Written {
+        path: to.to_string(),
+        hash: hash.to_string(),
+        revision: id,
+    })
+}
+
+pub fn move_note(v: &Vault, w: Writer, path: &str, to: Zone) -> Result<Written, Refusal> {
+    human_only(w)?;
+    v.resolve(path)?;
+    let (_guard, c) = writer_session(v)?;
+    let s = scan::scan(v, scan::MAX_NOTES)?;
+    let gaps = promotion_gaps(&s, path, to)?;
+    if !gaps.is_empty() {
+        let mut refusal = Refusal::new(
+            "requirement_unmet",
+            format!(
+                "'{path}' cannot move to {}: {}",
+                to.as_str(),
+                gaps.join(", ")
+            ),
+        );
+        refusal.items = gaps;
+        return Err(refusal);
+    }
+    let hash = s
+        .entries
+        .iter()
+        .find(|e| e.path == path)
+        .map(|e| e.hash.clone())
+        .ok_or_else(|| missing(path))?;
+    let rest = path.split_once('/').map_or(path, |(_, rest)| rest);
+    let dest = format!("{}/{rest}", to.as_str());
+    let target = v.resolve(&dest)?;
+    if name_taken(&target)? {
+        return Err(Refusal::new(
+            "target_exists",
+            format!("'{dest}' already exists"),
+        ));
+    }
+    relocate(v, &c, w, Action::Move, path, &dest, &hash)
+}
+
+/// Moves the note to `.trash/`. Nothing is ever removed for good.
+pub fn delete(v: &Vault, w: Writer, path: &str) -> Result<Written, Refusal> {
+    human_only(w)?;
+    v.resolve(path)?;
+    let (_guard, c) = writer_session(v)?;
+    let hash = file_hash(v, path)?.ok_or_else(|| missing(path))?;
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut dest = format!(".trash/{now}-{name}");
+    let mut copy = 1;
+    while v.root.join(&dest).try_exists().map_err(storage)? {
+        copy += 1;
+        dest = format!(".trash/{now}-{copy}-{name}");
+    }
+    relocate(v, &c, w, Action::Delete, path, &dest, &hash)
+}
+
+/// Where a pending move stands, judged by where the file is.
+fn move_status(v: &Vault, from: &str, to: &str, hash: &str) -> Result<&'static str, Refusal> {
+    let here = |rel: &str| Ok::<_, Refusal>(file_hash(v, rel)?.as_deref() == Some(hash));
+    Ok(match (here(from)?, here(to)?) {
+        (false, true) => "committed",
+        (true, false) => "discarded",
+        _ => "conflict",
+    })
+}
+
+/// Unsettled conflicts, including moves not yet recovered. Read-only.
+pub fn conflicts(v: &Vault, c: &Connection) -> Result<Vec<String>, Refusal> {
+    let mut found = record::conflicts(c)?;
+    for (_, from, to, hash) in record::pending(c)? {
+        if let Some(from) = from {
+            if move_status(v, &from, &to, &hash)? == "conflict" {
+                found.push(to);
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Settles pending rows and returns the conflicting paths. Call under the lock.
 pub fn recover(v: &Vault, c: &Connection) -> Result<Vec<String>, Refusal> {
     let mut conflicts = Vec::new();
     for (id, from, to, hash) in record::pending(c)? {
-        let here = |rel: &str| Ok::<_, Refusal>(file_hash(v, rel)?.as_deref() == Some(&hash));
         let status = match from {
-            None if here(&to)? => "committed",
+            None if file_hash(v, &to)?.as_deref() == Some(&hash) => "committed",
             None => "discarded",
-            Some(from) => match (here(&from)?, here(&to)?) {
-                (false, true) => "committed",
-                (true, false) => "discarded",
-                _ => {
-                    conflicts.push(to.clone());
-                    "conflict"
-                }
-            },
+            Some(from) => move_status(v, &from, &to, &hash)?,
         };
+        if status == "conflict" {
+            conflicts.push(to);
+        }
         record::finish(c, id, status)?;
     }
     Ok(conflicts)
@@ -565,5 +760,216 @@ mod tests {
         assert!(record::pending(&c).unwrap().is_empty());
         drop(c);
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    fn put(v: &Vault, path: &str, content: &str) {
+        let target = v.root.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, content).unwrap();
+    }
+
+    fn gaps(v: &Vault, path: &str, to: Zone) -> Vec<String> {
+        promotion_gaps(&scan::scan(v, scan::MAX_NOTES).unwrap(), path, to).unwrap()
+    }
+
+    #[test]
+    fn promotion_to_workspace_needs_title_and_project() {
+        let (base, v) = vault("vault-promote-workspace");
+        put(&v, "Scratch/a.md", "text");
+        assert_eq!(
+            gaps(&v, "Scratch/a.md", Zone::Workspace),
+            ["title", "project"]
+        );
+        let refused = move_note(&v, Writer::CliTty, "Scratch/a.md", Zone::Workspace).unwrap_err();
+        assert_eq!(refused.code, "requirement_unmet");
+        assert_eq!(refused.items, ["title", "project"]);
+        put(&v, "Scratch/a.md", "---\nprojects: pilot\n---\n# A\n");
+        move_note(&v, Writer::CliTty, "Scratch/a.md", Zone::Workspace).unwrap();
+        assert_eq!(
+            read(&v, "Workspace/a.md"),
+            "---\nprojects: pilot\n---\n# A\n"
+        );
+        assert!(!v.root.join("Scratch/a.md").exists());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn promotion_to_wiki_needs_resolved_links() {
+        let (base, v) = vault("vault-promote-wiki");
+        put(&v, "Scratch/s.md", "# S\n");
+        assert_eq!(gaps(&v, "Scratch/s.md", Zone::Wiki), ["from_workspace"]);
+        put(&v, "Workspace/w.md", "no heading\n");
+        assert_eq!(gaps(&v, "Workspace/w.md", Zone::Wiki), ["title", "link"]);
+        put(&v, "Workspace/w.md", "# W\n[[nowhere]] [[w]]\n");
+        assert_eq!(
+            gaps(&v, "Workspace/w.md", Zone::Wiki),
+            ["broken_link: nowhere", "link"]
+        );
+        // A link in is enough.
+        put(&v, "Workspace/w.md", "# W\n");
+        put(&v, "Scratch/s.md", "[[W]]\n");
+        assert!(gaps(&v, "Workspace/w.md", Zone::Wiki).is_empty());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ambiguous_link_blocks_wiki() {
+        let (base, v) = vault("vault-promote-ambiguous");
+        put(&v, "Workspace/w.md", "# W\n[[dup]] [[one]]\n");
+        put(&v, "Scratch/dup.md", "x");
+        put(&v, "Wiki/dup.md", "x");
+        put(&v, "Wiki/one.md", "x");
+        assert_eq!(
+            gaps(&v, "Workspace/w.md", Zone::Wiki),
+            ["ambiguous_link: dup"]
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn incomplete_scan_blocks_wiki() {
+        let (base, v) = vault("vault-promote-incomplete");
+        put(&v, "Workspace/a.md", "# A\n[[b]]\n");
+        put(&v, "Workspace/b.md", "# B\n");
+        let s = scan::scan(&v, 1).unwrap();
+        let refused = promotion_gaps(&s, "Workspace/a.md", Zone::Wiki);
+        assert_eq!(code(refused), "scan_incomplete");
+        let big = format!("# Big\n[[b]]\n{}", "a".repeat(MAX_NOTE_BYTES));
+        put(&v, "Workspace/big.md", &big);
+        let all = scan::scan(&v, scan::MAX_NOTES).unwrap();
+        let refused = promotion_gaps(&all, "Workspace/big.md", Zone::Wiki);
+        assert_eq!(code(refused), "scan_incomplete");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn move_is_human_only_and_never_overwrites() {
+        let (base, v) = vault("vault-move-rules");
+        let own = create(
+            &v,
+            Writer::McpAgent,
+            Zone::Scratch,
+            "a",
+            b"---\nprojects: p\n---\n# A\n",
+        )
+        .unwrap();
+        let to = Zone::Workspace;
+        assert_eq!(
+            code(move_note(&v, Writer::McpAgent, &own.path, to)),
+            "zone_forbidden"
+        );
+        assert_eq!(
+            code(move_note(&v, Writer::CliPipe, &own.path, to)),
+            "non_interactive"
+        );
+        assert_eq!(
+            code(delete(&v, Writer::McpAgent, &own.path)),
+            "zone_forbidden"
+        );
+        assert_eq!(
+            code(delete(&v, Writer::CliPipe, &own.path)),
+            "non_interactive"
+        );
+        put(&v, "Workspace/A.md", "other");
+        assert_eq!(
+            code(move_note(&v, Writer::CliTty, &own.path, to)),
+            "target_exists"
+        );
+        assert_eq!(read(&v, "Workspace/A.md"), "other");
+        assert_eq!(
+            code(move_note(&v, Writer::CliTty, "Scratch/no.md", to)),
+            "not_found"
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn move_keeps_origin_agent() {
+        let (base, v) = vault("vault-move-origin");
+        let own = create(
+            &v,
+            Writer::McpAgent,
+            Zone::Scratch,
+            "a",
+            b"---\nprojects: p\n---\n# A\n",
+        )
+        .unwrap();
+        let moved = move_note(&v, Writer::CliTty, &own.path, Zone::Workspace).unwrap();
+        assert_eq!(
+            (moved.path.as_str(), &moved.hash),
+            ("Workspace/a.md", &own.hash)
+        );
+        let info = origin(&v, &moved.path);
+        assert_eq!(info.origin, Origin::Agent);
+        assert!(!info.moved_outside);
+        let back = move_note(&v, Writer::CliTty, &moved.path, Zone::Scratch).unwrap();
+        update(&v, Writer::McpAgent, &back.path, &back.hash, b"again").unwrap();
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn delete_goes_to_trash() {
+        let (base, v) = vault("vault-delete");
+        for _ in 0..2 {
+            let w = create(&v, Writer::CliTty, Zone::Wiki, "a", b"kept").unwrap();
+            let gone = delete(&v, Writer::CliTty, &w.path).unwrap();
+            assert!(
+                gone.path.starts_with(".trash/") && gone.path.ends_with("a.md"),
+                "{gone:?}"
+            );
+            assert_eq!(std::fs::read(v.root.join(&gone.path)).unwrap(), b"kept");
+        }
+        assert_eq!(files(&v, ".trash"), 2);
+        assert_eq!(files(&v, "Wiki"), 0);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn recover_move() {
+        // (file at source, file at destination) -> status
+        for (at_from, at_to, status) in [
+            (false, true, "committed"),
+            (true, false, "discarded"),
+            (true, true, "conflict"),
+            (false, false, "conflict"),
+        ] {
+            let (base, v) = vault("vault-recover-move");
+            let c = record::open_write(&v.home, &v.id).unwrap();
+            let hash = sha256_hex(b"n");
+            let id = record::begin(
+                &c,
+                &NewRevision {
+                    path: "Workspace/a.md",
+                    from_path: Some("Scratch/a.md"),
+                    hash: &hash,
+                    origin: None,
+                    writer: Writer::CliTty,
+                    action: Action::Move,
+                },
+            )
+            .unwrap();
+            if at_from {
+                put(&v, "Scratch/a.md", "n");
+            }
+            if at_to {
+                put(&v, "Workspace/a.md", "n");
+            }
+            let conflicts = recover(&v, &c).unwrap();
+            assert_eq!(
+                conflicts.len(),
+                usize::from(status == "conflict"),
+                "{status}"
+            );
+            let got: String = c
+                .query_row("SELECT status FROM revisions WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(got, status);
+            let expected = usize::from(status == "conflict");
+            assert_eq!(record::conflicts(&c).unwrap().len(), expected);
+            drop(c);
+            std::fs::remove_dir_all(base).unwrap();
+        }
     }
 }

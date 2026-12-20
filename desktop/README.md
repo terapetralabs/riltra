@@ -3,7 +3,9 @@
 A read-only window over the bundled `riltra mcp`: data folder → repository → index status →
 Overview list, and Code: search a definition by name or words → choose among candidates when
 the backend says ambiguous → source and evidence → relationships and impact; and Knowledge:
-search notes by text or evidence path → read one, its evidence, relations and code binding.
+search notes by text or evidence path → read one, its evidence, relations and code binding;
+and Vault: browse Markdown notes by zone and project → read one as plain text, with its
+details, links and backlinks.
 Desktop previews are versioned separately from Riltra Core and bundle a pinned core release.
 See [desktop licensing and notices](../docs/licensing.md#desktop-viewer) for the package
 requirements.
@@ -84,6 +86,8 @@ cover a connection to a numeric address, and says nothing about UDP.
   `condition` and `command` of `next_actions` and of the index errors) and are shown as sent.
   The viewer writes none. A core older than that contract (before 0.4.4) sends none, so the
   strip then shows the index state and no command.
+- The app draws its own title bar, so the Windows 11 snap layout menu on the maximize button
+  is not available.
 - Knowledge only reads. Core 0.5.0 cannot list the code bindings of a note: they show only
   for a note opened from a definition.
 - An answer over 8 MiB is refused (`payload_too_large`): a change with many thousands of

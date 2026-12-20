@@ -5,9 +5,10 @@ use super::{Origin, Refusal};
 use crate::docs;
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
-const MAX_NAME_CHARS: usize = 200;
 
 pub const MAX_NOTE_BYTES: usize = 262_144;
+pub const MAX_PROJECTS: usize = 64;
+pub const MAX_TITLE_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Props {
@@ -236,7 +237,7 @@ pub fn validate_note_name(name: &str) -> Result<(), Refusal> {
     if name.is_empty() {
         return refuse("is empty");
     }
-    if name.chars().count() > MAX_NAME_CHARS {
+    if name.chars().count() > MAX_TITLE_CHARS {
         return refuse("is longer than 200 characters");
     }
     // A leading dot also covers "." and "..": the scan skips dot files.

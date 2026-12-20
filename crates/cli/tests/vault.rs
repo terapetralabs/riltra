@@ -669,3 +669,51 @@ fn files_outside_the_zones_are_counted_and_capped() {
         (2, &60.into())
     );
 }
+
+#[test]
+fn status_counts_notes_per_project() {
+    let s = Sandbox::init("projects");
+    let status = s.ok(&["status"], None);
+    assert_eq!(
+        (&status["projects"], &status["projects_total"]),
+        (&serde_json::json!([]), &0.into())
+    );
+    for (path, projects) in [
+        ("Scratch/a.md", "pilot, semantic, pilot"),
+        ("Workspace/b.md", "pilot"),
+        ("Wiki/c.md", "Pilot, zeta"),
+        ("Wiki/d.md", ""),
+        ("root.md", "outside"),
+    ] {
+        let text = format!("---\nprojects: {projects}\n---\n");
+        std::fs::write(s.base.join("notes").join(path), text).unwrap();
+    }
+    let status = s.ok(&["status"], None);
+    // Exact and case-sensitive, like `list --project`; sorted by name.
+    assert_eq!(
+        status["projects"],
+        serde_json::json!([
+            {"name": "Pilot", "notes": 1},
+            {"name": "pilot", "notes": 2},
+            {"name": "semantic", "notes": 1},
+            {"name": "zeta", "notes": 1},
+        ])
+    );
+    assert_eq!(status["projects_total"], 4);
+    let mut mcp = Mcp::start(&s, &["--all-tools"]);
+    let text = mcp.text("riltra_vault_status", serde_json::json!({}));
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), status);
+}
+
+#[test]
+fn status_caps_the_project_names_and_keeps_the_total() {
+    let s = Sandbox::init("project-cap");
+    for i in 0..60 {
+        let path = s.base.join(format!("notes/Scratch/n{i:02}.md"));
+        std::fs::write(path, format!("---\nprojects: p{i:02}\n---\n")).unwrap();
+    }
+    let status = s.ok(&["status"], None);
+    let shown = status["projects"].as_array().unwrap();
+    assert_eq!((shown.len(), &status["projects_total"]), (50, &60.into()));
+    assert_eq!(shown[49], serde_json::json!({"name": "p49", "notes": 1}));
+}

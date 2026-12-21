@@ -149,7 +149,11 @@ header .history button { padding: 0; }
   .cols.cols > .results { display: block; background: var(--chrome); border-right: 1px solid var(--line); }
   .code.cols > .detail { display: flex; flex-direction: column; min-height: 0; }
   .code.cols > .detail:not(:has(.body)) { overflow: auto; padding: 0 8px 8px; }
-  .cols .body { flex: 1; min-height: 0; grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows: minmax(0, 1fr); gap: 0; align-content: stretch; }
+  .code.cols > .detail:has(.body) { display: grid; grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows: auto minmax(0, 1fr); }
+  .cols .detail:has(.body) > h2 { grid-area: 1 / 1; margin: 0; padding: 8px; background: var(--canvas); }
+  .cols .body { display: contents; }
+  .cols .body > .d-main { grid-area: 2 / 1; }
+  .cols .body > aside { grid-area: 1 / 2 / span 2; }
   .cols .middle { background: var(--canvas); }
   .cols aside { border-width: 0 0 0 1px; }
   .cols .back { display: none; }
@@ -157,7 +161,7 @@ header .history button { padding: 0; }
 }
 @container (min-width: 700px) and (max-width: 999px) {
   .cols { grid-template-columns: 200px minmax(0, 1fr); }
-  .cols .body { grid-template-columns: minmax(0, 1fr) 210px; }
+  .code.cols > .detail:has(.body) { grid-template-columns: minmax(0, 1fr) 210px; }
   .overview.cols, .changes.cols { grid-template-columns: 200px minmax(0, 1fr) 210px; }
 }
 /* The explorer: zones, their folders, projects and repositories. It scrolls by itself. */
@@ -186,5 +190,5 @@ header .history button { padding: 0; }
 #palette input { flex: 1; min-width: 0; }
 #palette::backdrop { background: rgb(0 0 0 / 0.4); }
 .no-details .code.cols aside { display: none; }
-.no-details .code.cols .body { grid-template-columns: minmax(0, 1fr); }
+.no-details .code.cols > .detail:has(.body) { grid-template-columns: minmax(0, 1fr); }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

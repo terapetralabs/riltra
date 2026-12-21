@@ -98,10 +98,6 @@
   }
 </script>
 
-{#snippet title()}
-  <h2 id="note-title" tabindex="-1">{#if note}<bdi>{note.title}</bdi>{:else}Note{/if}</h2>
-{/snippet}
-
 <!-- Without a note there is nothing to give way to. -->
 <div class="code cols" class:away={away && view.note.state !== "idle"}>
   <section class="results col" aria-labelledby="notes-title">
@@ -169,9 +165,7 @@
     <section id="note-view" class="detail" aria-labelledby="note-title">
       <button id="back-notes" class="back" onclick={back}>Back to results</button>
       <!-- Kept in every state, so focus has a place while the note is on its way. -->
-      {#if !note}
-        {@render title()}
-      {/if}
+      <h2 id="note-title" tabindex="-1">{#if note}<bdi>{note.title}</bdi>{:else}Note{/if}</h2>
 
       {#if noteOwn}
         <p id="note-state" class="warn">{noteOwn}</p>
@@ -181,7 +175,6 @@
       {:else if note}
         <div class="body">
         <div class="d-main col middle">
-        {@render title()}
         {#if note.retracted_reason != null || note.retracted_author != null}
           <dl class="warn">
             {#if note.retracted_reason != null}<dt>retracted_reason</dt><dd><bdi>{note.retracted_reason}</bdi></dd>{/if}

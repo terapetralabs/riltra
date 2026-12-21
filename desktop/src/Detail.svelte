@@ -45,16 +45,9 @@
   }
 </script>
 
-{#snippet title()}
-  <h2 id="detail-title" tabindex="-1">
-    {#if anchor?.status === "ambiguous"}Choose a definition{:else if anchor?.resolved}<span class="mono">{at(anchor.resolved)}</span>{:else}Definition{/if}
-  </h2>
-{/snippet}
-
-<!-- A resolved definition has two columns of its own, and its heading sits in the first. -->
-{#if !(view.detail.state === "done" && view.detail.index.kind !== "no-index" && anchor?.status === "resolved")}
-  {@render title()}
-{/if}
+<h2 id="detail-title" tabindex="-1">
+  {#if anchor?.status === "ambiguous"}Choose a definition{:else if anchor?.resolved}<span class="mono">{at(anchor.resolved)}</span>{:else}Definition{/if}
+</h2>
 
 {#if view.detail.state !== "done"}
   <Waiting panel={view.detail} name="detail" label="Definition" {call} />
@@ -77,7 +70,6 @@
 {:else}
   <div class="body">
     <div class="d-main col middle">
-      {@render title()}
       <div class="tabs" role="group" aria-label="Definition views">
         {#each tabs as [id, label]}
           <button id={`tab-${id}`} aria-pressed={tab === id} onclick={() => view.detail.state === "done" && call("set_code_tab", { tab: id, list: view.detail.list })}>{label}</button>

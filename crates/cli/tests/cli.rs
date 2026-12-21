@@ -58,6 +58,7 @@ fn git_fixture(dir: &Path) {
             .success());
     };
     g(&["init", "-b", "main", "."]);
+    g(&["config", "--local", "maintenance.auto", "false"]);
     g(&["config", "user.email", "t@t"]);
     g(&["config", "user.name", "t"]);
     std::fs::write(dir.join("a.txt"), "hello\n").unwrap();

@@ -117,6 +117,15 @@ jobs:
       - run: cargo run -q -p riltra -- --help
       - run: cargo run -q -p riltra -- --version
       - run: cargo run -q -p riltra -- status
+      - name: Observe default CLI and MCP offline (B01)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes strace
+          fi
+          bash security/check-core-offline.sh "${CARGO_TARGET_DIR:-target}/debug"
 
   # Source-build preflight for the default-off semantic-knowledge graph.
   # Native inference with pinned model and telemetry-off ONNX Runtime source

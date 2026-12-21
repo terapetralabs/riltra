@@ -7508,9 +7508,7 @@ fn mcp_code_changes_answers_a_cpp_change_like_the_cli() {
 
 #[test]
 fn mcp_code_changes_freshness_runs_no_repository_hook() {
-    if !git_or_skip() {
-        return;
-    }
+    assert!(git_or_skip(), "this boundary test requires Git");
     let h = home("freshness");
     let dir = h.join("repo");
     std::fs::create_dir_all(&dir).unwrap();
@@ -7547,6 +7545,12 @@ fn mcp_code_changes_freshness_runs_no_repository_hook() {
     git(&["config", "diff.external", &sh("touch \"$0\"", "external")]);
     git(&["config", "core.fsmonitor", &sh("touch \"$0\"", "fsmonitor")]);
     std::fs::write(dir.join("m.py"), "def alpha():\n    return 2\n").unwrap();
+    // Prove that the fixture can execute a marker before checking the MCP boundary.
+    git(&["status", "--porcelain"]);
+    assert!(
+        marker("clean").exists(),
+        "plain Git did not run the clean filter"
+    );
     for name in ["clean", "textconv", "external", "fsmonitor"] {
         let _ = std::fs::remove_file(marker(name));
     }

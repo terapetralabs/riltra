@@ -1430,7 +1430,7 @@ pub fn parse_git_version(text: &str) -> Option<(u32, u32)> {
 }
 
 fn require_git_version() -> Result<(), Failure> {
-    let out = std::process::Command::new("git")
+    let out = crate::git::offline_command()
         .arg("--version")
         .output()
         .map_err(|e| Failure::new(3, format!("git unavailable: {e}")))?;

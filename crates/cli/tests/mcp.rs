@@ -8889,6 +8889,70 @@ fn two_repo_home(tag: &str) -> PathBuf {
 }
 
 #[test]
+fn same_path_and_knowledge_id_stay_in_selected_repository() {
+    let h = home("b05-ambiguous");
+    let a = h.join("repo");
+    let b = h.join("repo-two");
+    for (dir, marker) in [(&a, "a_canary"), (&b, "b_canary")] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("same.py"), format!("def {marker}():\n    pass\n")).unwrap();
+    }
+    indexed_repo(&h, &a, "r");
+    indexed_repo(&h, &b, "r2");
+    for (repo, title) in [("r", "a_record"), ("r2", "b_record")] {
+        let payload = json!({"id":"shared","kind":"decision","title":title,"body":title,"status":"active","author":"a","evidence":[]}).to_string();
+        kcreate(&h, repo, &payload);
+    }
+    let mut session = ready(&h);
+    for (id, repo, expected, forbidden, record) in [
+        (2, "r", "a_canary", "b_canary", "a_record"),
+        (4, "r2", "b_canary", "a_canary", "b_record"),
+    ] {
+        let anchors = json!([{"path":"same.py","line":1,"col":6}]);
+        let cli = packet_cli_document(&h, repo, &anchors, &[]);
+        let result = call_tool(
+            &mut session,
+            id,
+            "riltra_code_packet",
+            &json!({"repo":repo,"anchors":anchors}),
+        );
+        assert!(!is_error(&result), "{result}");
+        assert_eq!(packet_text(&result), cli);
+        let packet = doc(&result);
+        assert_eq!(packet["anchors"][0]["status"], "resolved");
+        assert!(
+            packet["snippets"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{packet}"
+        );
+        assert!(!packet.to_string().contains(forbidden), "{packet}");
+        let shown = call_tool(
+            &mut session,
+            id + 1,
+            "riltra_knowledge_show",
+            &json!({"repo":repo,"id":"shared"}),
+        );
+        assert!(!is_error(&shown), "{shown}");
+        let shown = doc(&shown);
+        kparity(
+            &h,
+            &shown,
+            &["knowledge", "show", "--repo", repo, "--id", "shared"],
+        );
+        assert!(shown.to_string().contains(record), "{shown}");
+        assert!(
+            !shown
+                .to_string()
+                .contains(if repo == "r" { "b_record" } else { "a_record" }),
+            "{shown}"
+        );
+    }
+    assert_eq!(session.finish().0, 0);
+    std::fs::remove_dir_all(h).unwrap();
+}
+#[test]
 fn repository_selection_isolates_cli_and_mcp_queries() {
     let h = home("b05");
     let a = h.join("repo");

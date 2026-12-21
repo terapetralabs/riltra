@@ -1,0 +1,76 @@
+name: B04 temporary macOS probe
+on:
+  push:
+    branches: [codex/security-trust-s0]
+    paths: [.github/workflows/b04-feasibility-temporary.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - name: Probe synthetic paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          python3 - <<'PY'
+          import ctypes, os, pathlib, tempfile
+          libc = ctypes.CDLL(None, use_errno=True)
+          libc.openat.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
+          libc.openat.restype = ctypes.c_int
+          with tempfile.TemporaryDirectory(prefix="riltra-probe-") as tmp:
+              base = pathlib.Path(tmp)
+              root, outside = base / "root", base / "outside"
+              root.mkdir()
+              outside.mkdir()
+              (root / "inside").write_bytes(b"inside")
+              (outside / "external").write_bytes(b"external")
+              (root / "internal").symlink_to("inside")
+              (root / "external").symlink_to(outside / "external")
+              fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+              def read(name):
+                  n = libc.openat(fd, os.fsencode(name), os.O_RDONLY | 0x1000, 0)
+                  if n < 0:
+                      return None, ctypes.get_errno()
+                  with os.fdopen(n, "rb") as file:
+                      return file.read(), 0
+              normal, err = read("inside")
+              assert normal == b"inside", ("normal", err)
+              internal, err = read("internal")
+              assert internal == b"inside", ("internal", err)
+              external, err = read("external")
+              assert external is None, ("external accepted", external)
+              print("normal and internal link PASS; external rejected, errno", err)
+              root.rename(base / "original")
+              root.mkdir()
+              (root / "inside").write_bytes(b"replacement")
+              anchored, err = read("inside")
+              assert anchored == b"inside", ("root identity", err)
+              assert (root / "inside").read_bytes() == b"replacement"
+              os.close(fd)
+              print("opened root remains bound to original directory PASS")
+          PY
+      - name: Inspect released macOS binary
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          asset="$(gh api repos/terapetralabs/riltra/releases/latest --jq '.assets[] | select(.name | test("macos-x64[.]tar[.]gz$")) | .browser_download_url' | head -n 1)"
+          if [ -z "$asset" ]; then
+            echo "NOT VERIFIED: no macOS x64 asset"
+            exit 0
+          fi
+          echo "Release asset: $asset"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --location --silent --show-error "$asset" -o "$work/release.tar.gz"
+          tar -xzf "$work/release.tar.gz" -C "$work"
+          binary="$(find "$work" -type f -name riltra -print -quit)"
+          test -n "$binary"
+          shasum -a 256 "$binary"
+          file "$binary"
+          otool -l "$binary" | grep -A 5 -E 'cmd LC_BUILD_VERSION|cmd LC_VERSION_MIN_MACOSX'

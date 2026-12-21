@@ -2691,6 +2691,7 @@ impl Fixture {
         }
         std::fs::write(root.join(".riltra-vault"), format!("{id}\n")).unwrap();
         for (path, text) in notes {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
             std::fs::write(root.join(path), text).unwrap();
         }
         let preference = json!({ "id": id, "path": root.to_str().unwrap() });
@@ -3243,5 +3244,45 @@ async fn a_tab_brings_back_its_vault_note() {
         .await;
     assert_eq!(v.vault_path.as_deref(), Some("Wiki/a.md"));
     assert_eq!(v.tabs[0].label.as_deref(), Some("a"));
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zone_tree_holds_every_path_up_to_the_cap_and_opens_a_note() {
+    let fx = Fixture::new("tree");
+    let paths: Vec<String> = (0..2100)
+        .map(|i| format!("Wiki/deep/sub/n{i:05}.md"))
+        .collect();
+    let notes: Vec<(&str, &str)> = paths.iter().map(|p| (p.as_str(), "# N\n")).collect();
+    fx.vault("empty", "notes", &notes);
+    let mut app = fx.app(Some("empty"));
+    app.until("ready", |v| v.folder == FolderState::Empty).await;
+    app.send(Cmd::VaultShow);
+    let v = app
+        .until("status", |v| matches!(v.vault_status, Panel::Done { .. }))
+        .await;
+    assert_eq!(v.screen, Screen::Overview);
+    app.send(Cmd::VaultTree("Wiki".into()));
+    let v = app
+        .until("tree", |v| matches!(v.vault_tree[2], Panel::Done { .. }))
+        .await;
+    let (list, data) = done(&v.vault_tree[2]);
+    let rows = data["notes"].as_array().unwrap();
+    assert_eq!(rows.len(), 2000);
+    assert_eq!(rows[0]["path"], "Wiki/deep/sub/n00000.md");
+    assert_eq!(rows[1999]["path"], "Wiki/deep/sub/n01999.md");
+    assert_eq!(data["total"], 2100);
+    assert_eq!(data["truncated"], true);
+    app.send(Cmd::VaultOpen {
+        from: VaultRef::Wiki,
+        list,
+        index: 1999,
+        path: 0,
+    });
+    let v = app
+        .until("note", |v| matches!(v.vault_note, Panel::Done { .. }))
+        .await;
+    assert_eq!(v.screen, Screen::Vault);
+    assert_eq!(v.vault_path.as_deref(), Some("Wiki/deep/sub/n01999.md"));
     app.stop().await;
 }

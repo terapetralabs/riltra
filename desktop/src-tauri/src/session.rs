@@ -24,6 +24,9 @@ use crate::CORE_VERSION;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
+    TreeScratch,
+    TreeWorkspace,
+    TreeWiki,
     Folder,
     Status,
     Map,
@@ -246,6 +249,10 @@ pub enum VaultRef {
     /// One path of a link of the open note.
     Link,
     Backlink,
+    /// A row of a zone's tree.
+    Scratch,
+    Workspace,
+    Wiki,
 }
 
 /// Every panel that belongs to the place a tab shows.
@@ -267,8 +274,17 @@ const OF_TAB: [Target; 15] = [
     Target::VaultLinks,
 ];
 
+/// The tree of each zone, in `ZONES` order.
+const TREES: [Target; 3] = [Target::TreeScratch, Target::TreeWorkspace, Target::TreeWiki];
+/// The core's largest page, and how many notes of a zone a tree shows at most.
+const TREE_PAGE: usize = 1000;
+const TREE_MAX: usize = 2000;
+
 /// The vault is global: its panels do not belong to the repository on screen.
-const OF_VAULT: [Target; 4] = [
+const OF_VAULT: [Target; 7] = [
+    Target::TreeScratch,
+    Target::TreeWorkspace,
+    Target::TreeWiki,
     Target::VaultStatus,
     Target::VaultList,
     Target::VaultNote,
@@ -376,6 +392,8 @@ pub struct View {
     pub vault_links: Panel,
     pub tabs: Vec<TabInfo>,
     pub active: usize,
+    /// Every note of a zone, in `ZONES` order, for the folder tree.
+    pub vault_tree: [Panel; 3],
 }
 
 #[derive(Clone)]
@@ -505,6 +523,10 @@ pub enum Cmd {
         from: usize,
         to: usize,
     },
+    /// Ask for the vault's counts and projects without leaving the screen.
+    VaultShow,
+    /// Load the notes of one zone for its folder tree.
+    VaultTree(String),
     /// Replace the request timeout (tests).
     Timeout(Duration),
     Shutdown,
@@ -592,6 +614,8 @@ struct Session<E: Fn(View)> {
     definition_position: Option<usize>,
     tabs: Vec<Tab>,
     active: usize,
+    /// Rows of each tree so far, while its pages arrive.
+    tree_rows: [Vec<Value>; 3],
     notes_page: Page,
     vault_page: Page,
     /// What the note panel was asked about: `id`, and `revision` unless it is the head.
@@ -875,6 +899,9 @@ impl<E: Fn(View)> Session<E> {
             Target::VaultList => Some(&mut self.view.vault_list),
             Target::VaultNote => Some(&mut self.view.vault_note),
             Target::VaultLinks => Some(&mut self.view.vault_links),
+            Target::TreeScratch => Some(&mut self.view.vault_tree[0]),
+            Target::TreeWorkspace => Some(&mut self.view.vault_tree[1]),
+            Target::TreeWiki => Some(&mut self.view.vault_tree[2]),
         }
     }
 
@@ -1004,6 +1031,14 @@ impl<E: Fn(View)> Session<E> {
                 .get(path)?,
             VaultRef::Backlink => {
                 Self::shown_data(&self.view.vault_links, list)?["backlinks"].get(index)?
+            }
+            VaultRef::Scratch | VaultRef::Workspace | VaultRef::Wiki => {
+                let zone = match from {
+                    VaultRef::Scratch => 0,
+                    VaultRef::Workspace => 1,
+                    _ => 2,
+                };
+                &Self::shown_data(&self.view.vault_tree[zone], list)?["notes"].get(index)?["path"]
             }
         };
         named.as_str().map(String::from)
@@ -1227,6 +1262,7 @@ impl<E: Fn(View)> Session<E> {
         self.view.vault_path = None;
         self.view.vault_note = Panel::Idle;
         self.view.vault_links = Panel::Idle;
+        self.view.vault_tree = [Panel::Idle, Panel::Idle, Panel::Idle];
 
         let saved = self.saved.clone();
         let choice = folder::resolve(
@@ -1720,6 +1756,26 @@ impl<E: Fn(View)> Session<E> {
                     self.publish();
                 }
             }
+            Cmd::VaultShow => {
+                if self.reachable(Screen::Vault) && self.view.vault_status == Panel::Idle {
+                    self.enqueue(Target::VaultStatus);
+                    self.publish();
+                }
+            }
+            Cmd::VaultTree(zone) => {
+                let Some(zone) = ZONES.iter().position(|z| *z == zone) else {
+                    return;
+                };
+                let asked = matches!(
+                    self.view.vault_tree[zone],
+                    Panel::Done { .. } | Panel::Queued | Panel::Loading
+                );
+                if self.reachable(Screen::Vault) && !asked {
+                    self.tree_rows[zone].clear();
+                    self.enqueue(TREES[zone]);
+                    self.publish();
+                }
+            }
             Cmd::Timeout(timeout) => self.config.timeout = timeout,
             Cmd::Shutdown => unreachable!("handled by the loop"),
         }
@@ -1880,6 +1936,15 @@ impl<E: Fn(View)> Session<E> {
                 }
                 ("riltra_note_list", args)
             }
+            Target::TreeScratch | Target::TreeWorkspace | Target::TreeWiki => {
+                let zone = TREES.iter().position(|t| *t == target).unwrap_or(0);
+                let have = self.tree_rows[zone].len();
+                (
+                    "riltra_note_list",
+                    json!({ "zone": ZONES[zone], "offset": have,
+                        "limit": TREE_PAGE.min(TREE_MAX - have) }),
+                )
+            }
             Target::VaultNote => ("riltra_note_read", json!({ "path": self.view.vault_path })),
             Target::VaultLinks => ("riltra_note_links", json!({ "path": self.view.vault_path })),
         };
@@ -2001,13 +2066,20 @@ impl<E: Fn(View)> Session<E> {
                 | Target::VaultStatus
                 | Target::VaultList
                 | Target::VaultNote
-                | Target::VaultLinks => Some(IndexState::NotApplicable),
+                | Target::VaultLinks
+                | Target::TreeScratch
+                | Target::TreeWorkspace
+                | Target::TreeWiki => Some(IndexState::NotApplicable),
             };
             let repair = match target {
                 Target::Status => verdict::repair_of_status(&payload),
                 Target::Map => verdict::repair_of_map(&payload),
                 _ => None,
             };
+            if let Some(zone) = TREES.iter().position(|t| *t == target) {
+                self.grow_tree(zone, &payload);
+                return self.publish();
+            }
             match index {
                 Some(index) => self.accept(target, index, Some(payload), repair),
                 None => self.accept_repos(&payload),
@@ -2046,6 +2118,29 @@ impl<E: Fn(View)> Session<E> {
             repair,
         };
         self.set(target, done);
+    }
+
+    /// Add a page to a tree, and ask for the next one while there is one under the cap.
+    fn grow_tree(&mut self, zone: usize, payload: &Value) {
+        let Some(notes) = payload["notes"].as_array() else {
+            return self.fail(TREES[zone], "invalid_response", "no note list");
+        };
+        let rows = &mut self.tree_rows[zone];
+        rows.extend(
+            notes
+                .iter()
+                .map(|n| json!({ "path": n["path"], "title": n["title"] })),
+        );
+        let more = payload["truncated"] == true;
+        if more && !notes.is_empty() && rows.len() < TREE_MAX {
+            return self.enqueue(TREES[zone]);
+        }
+        let data = json!({
+            "notes": std::mem::take(rows),
+            "total": payload["total"], "truncated": more,
+            "complete": payload["complete"], "omitted": payload["omitted"],
+        });
+        self.accept(TREES[zone], IndexState::NotApplicable, Some(data), None);
     }
 
     fn accept_repos(&mut self, payload: &Value) {
@@ -2131,6 +2226,7 @@ pub async fn run(
         vault_links: Panel::Idle,
         tabs: Vec::new(),
         active: 0,
+        vault_tree: [Panel::Idle, Panel::Idle, Panel::Idle],
     };
     let mut session = Session {
         config,
@@ -2147,6 +2243,7 @@ pub async fn run(
         definition_position: None,
         tabs: vec![Tab::new(Screen::Overview)],
         active: 0,
+        tree_rows: Default::default(),
         notes_page: Page::default(),
         vault_page: Page::default(),
         note_selector: None,

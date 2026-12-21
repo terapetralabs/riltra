@@ -186,7 +186,8 @@
   // Back from a note to its row, or to the list's heading.
   function toList() {
     treeChoice = true;
-    focusLater("#tree .v-row[aria-pressed='true'], #vault-list-title, #zone-all");
+    const row = "#tree .v-row[aria-pressed='true']";
+    focusLater(document.querySelector(row) ? row : document.querySelector("#vault-list-title") ? "#vault-list-title" : "#zone-all");
   }
   const tabTitle = (tab: View["tabs"][number]) => {
     const name = views.find(([id]) => id === tab.screen)?.[1] ?? tab.screen;

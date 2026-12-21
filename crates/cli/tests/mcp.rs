@@ -7507,6 +7507,144 @@ fn mcp_code_changes_answers_a_cpp_change_like_the_cli() {
 }
 
 #[test]
+fn default_core_treats_project_programs_as_data() {
+    let h = home("b02");
+    let repo = h.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    for (path, source) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n[[bin]]\nname = \"fixture\"\npath = \"main.rs\"\n",
+        ),
+        (
+            "build.rs",
+            "fn main() { std::fs::write(\"../build-ran\", \"ran\").unwrap(); }\n",
+        ),
+        (
+            "main.rs",
+            r#"fn inventory_lookup() {
+    std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/../executable-ran"), "ran").unwrap();
+}
+fn main() { inventory_lookup(); }
+"#,
+        ),
+    ] {
+        std::fs::write(repo.join(path), source).unwrap();
+    }
+
+    let target = h.join("control");
+    let build = Command::new(env!("CARGO"))
+        .args(["build", "--offline", "--target-dir"])
+        .arg(&target)
+        .current_dir(&repo)
+        .output()
+        .expect("build the synthetic project");
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(std::fs::read(h.join("build-ran")).unwrap(), b"ran");
+    let bin_name = format!("fixture{}", std::env::consts::EXE_SUFFIX);
+    let executable = repo.join(&bin_name);
+    std::fs::copy(target.join("debug").join(bin_name), &executable).unwrap();
+    assert!(Command::new(&executable)
+        .current_dir(&repo)
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(std::fs::read(h.join("executable-ran")).unwrap(), b"ran");
+
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", h.join("empty-gitconfig"))
+            .output()
+            .expect("run Git fixture command");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::create_dir(repo.join("hooks")).unwrap();
+    let hook = repo.join("hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nprintf ran > ../hook-ran\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    git(&["config", "core.hooksPath", "hooks"]);
+    git(&["add", "Cargo.toml", "build.rs", "main.rs"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--no-gpg-sign",
+        "-qm",
+        "fixture",
+    ]);
+    assert_eq!(std::fs::read(h.join("hook-ran")).unwrap(), b"ran");
+    let head = git(&["rev-parse", "HEAD"]);
+
+    let markers = ["build-ran", "executable-ran", "hook-ran"];
+    let assert_inert = |operation: &str| {
+        for marker in markers {
+            assert!(
+                !h.join(marker).try_exists().unwrap(),
+                "{operation} produced {marker}"
+            );
+        }
+    };
+    for marker in markers {
+        std::fs::remove_file(h.join(marker)).unwrap();
+    }
+    assert_inert("fixture setup");
+
+    init_repo(&h, &repo, "r");
+    assert_inert("CLI init");
+    let scan = cli_json(&h, &["scan", "--repo", "r"]);
+    assert!(
+        scan["files"].to_string().contains("inventory_lookup"),
+        "{scan}"
+    );
+    assert_inert("CLI scan");
+    cli_json(&h, &["index", "--repo", "r"]);
+    assert_inert("CLI index");
+    let status = cli_json(&h, &["repo", "status", "--repo", "r"]);
+    assert_eq!(status["git"]["valid"], true, "{status}");
+    assert_eq!(status["git"]["head"], head.trim(), "{status}");
+    assert_inert("CLI repo status");
+
+    let query = cli_json(&h, &["query", "--repo", "r", "--text", "inventory lookup"]);
+    assert!(query.to_string().contains("inventory_lookup"), "{query}");
+    assert_inert("CLI query");
+    let mut s = ready(&h);
+    let result = call_tool(
+        &mut s,
+        2,
+        "riltra_code_query",
+        &json!({"repo":"r", "text":"inventory lookup"}),
+    );
+    assert!(!is_error(&result), "{result}");
+    assert_eq!(doc(&result), query);
+    assert_inert("MCP code query");
+    let result = call_tool(&mut s, 3, "riltra_project_overview", &json!({"repo":"r"}));
+    assert!(!is_error(&result), "{result}");
+    assert!(doc(&result).to_string().contains("Cargo.toml"), "{result}");
+    assert_eq!(s.finish().0, 0);
+    assert_inert("MCP project overview");
+    std::fs::remove_dir_all(h).unwrap();
+}
+
+#[test]
 fn mcp_code_changes_freshness_runs_no_repository_hook() {
     assert!(git_or_skip(), "this boundary test requires Git");
     let h = home("freshness");

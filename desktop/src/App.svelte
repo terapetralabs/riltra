@@ -194,6 +194,14 @@
     return tab.label ? `${name}: ${tab.label}` : name;
   };
   const repo = $derived(view?.repos.find((r) => r.name === view?.repo));
+  // Where the tab is: a note by its folders, anything else by its screen and label.
+  const crumbs = $derived.by(() => {
+    if (!view) return [];
+    if (screen === "vault" && view.vault_path) return view.vault_path.replace(/\.md$/, "").split("/");
+    const tab = view.tabs[view.active];
+    const name = views.find(([id]) => id === screen)?.[1] ?? screen;
+    return tab?.label ? [name, tab.label] : [name];
+  });
   const plain = (path: string) => path.replace(/^\\\\\?\\/, "");
   const sameHome = $derived(view && view.folder_origin !== "Default");
   const strip = $derived(
@@ -270,9 +278,36 @@
 {/if}
 
 <div class="content">
+{#if view && openable}
+  <div class="tabstrip" data-tauri-drag-region>
+    {#if !treeOpen}<button id="show-left" class="icon" title="Show explorer" aria-label="Show explorer" onclick={() => showTree(true)}><Icon name="panel-left" /></button>{/if}
+    <div class="tabs-open" role="tablist" aria-label="Open tabs">
+    {#each view.tabs as tab, i}
+      <span class="tabslot" class:active={i === view.active}>
+        <button id={`wtab-${i}`} role="tab" aria-selected={i === view.active} title={tabTitle(tab)} onclick={() => call("tab_select", { index: i })}><Icon name={tab.screen} /><bdi>{tab.label ?? tabTitle(tab)}</bdi></button>
+        {#if view.tabs.length > 1}
+          <button id={`wtab-close-${i}`} class="icon" title="Close tab (Ctrl+W)" aria-label={`Close ${tabTitle(tab)}`} onclick={() => closeTab(i)}><Icon name="close" /></button>
+        {/if}
+      </span>
+    {/each}
+    </div>
+    <button id="tab-new" class="icon" title="New tab (Ctrl+T)" aria-label="New tab" onclick={newTab}>+</button>
+    {#if screen === "code" || screen === "knowledge"}
+      <button id="toggle-details" class="icon grow-left" title="Show or hide details" aria-label="Show or hide details" aria-pressed={detailsOpen} onclick={() => (detailsOpen = !detailsOpen)}><Icon name="panel-right" /></button>
+    {/if}
+  </div>
+{/if}
+
 <header data-tauri-drag-region>
-  <label>
-    Repository
+  <nav class="history" aria-label="Navigation history">
+    <button id="history-back" class="icon" title="Back (Alt+Left)" aria-label="Back" disabled={!view?.can_go_back} onclick={() => call("back")}>←</button>
+    <button id="history-forward" class="icon" title="Forward (Alt+Right)" aria-label="Forward" disabled={!view?.can_go_forward} onclick={() => call("forward")}>→</button>
+  </nav>
+  <span class="crumbs" data-tauri-drag-region title={crumbs.join(" / ")}>
+    {#each crumbs as part, i}{#if i}<span class="muted">/</span>{/if}<bdi class:muted={i < crumbs.length - 1}>{part}</bdi>{/each}
+  </span>
+  <label title={plain(repo?.root ?? "")}>
+    <span class="visually-hidden">Repository</span>
     <select
       id="repo"
       disabled={!ready}
@@ -308,7 +343,7 @@
     {/if}
     {#if asPath}<span id="query-hint" class="muted">Matched byte for byte</span>{/if}
   </form>
-  <span id="index-status" class="grow" data-tauri-drag-region>
+  <span id="index-status" data-tauri-drag-region>
     {#if view?.repo && !vault}
       Index:
       {view.status.state === "done"
@@ -324,30 +359,6 @@
   <button id="win-maximize" title="Maximize or restore" aria-label="Maximize or restore" onclick={() => windowDo("toggleMaximize")}><Icon name="maximize" /></button>
   <button id="win-close" title="Close" aria-label="Close" onclick={() => windowDo("close")}><Icon name="close" /></button>
 </div>
-
-{#if view && openable}
-  <div class="tabstrip">
-    <nav aria-label="Navigation history">
-      <button id="history-back" title="Back (Alt+Left)" disabled={!view.can_go_back} onclick={() => call("back")}>← Back</button>
-      <button id="history-forward" title="Forward (Alt+Right)" aria-label="Forward" disabled={!view.can_go_forward} onclick={() => call("forward")}>→</button>
-    </nav>
-    {#if !treeOpen}<button id="show-left" class="icon" title="Show explorer" aria-label="Show explorer" onclick={() => showTree(true)}><Icon name="panel-left" /></button>{/if}
-    <div class="tabs-open" role="tablist" aria-label="Open tabs">
-    {#each view.tabs as tab, i}
-      <span class="tabslot" class:active={i === view.active}>
-        <button id={`wtab-${i}`} role="tab" aria-selected={i === view.active} title={tabTitle(tab)} onclick={() => call("tab_select", { index: i })}><bdi>{tabTitle(tab)}</bdi></button>
-        {#if view.tabs.length > 1}
-          <button id={`wtab-close-${i}`} class="icon" title="Close tab (Ctrl+W)" aria-label={`Close ${tabTitle(tab)}`} onclick={() => closeTab(i)}><Icon name="close" /></button>
-        {/if}
-      </span>
-    {/each}
-    </div>
-    <button id="tab-new" class="icon" title="New tab (Ctrl+T)" aria-label="New tab" onclick={newTab}>+</button>
-    {#if screen === "code" || screen === "knowledge"}
-      <button id="toggle-details" class="icon grow-left" title="Show or hide details" aria-label="Show or hide details" aria-pressed={detailsOpen} onclick={() => (detailsOpen = !detailsOpen)}><Icon name="panel-right" /></button>
-    {/if}
-  </div>
-{/if}
 
 <p class="visually-hidden" aria-live="polite">{announcement}</p>
 {#if problem}<p class="strip err" role="alert">{problem}</p>{/if}
@@ -411,7 +422,6 @@
     {#if !view.repo}
       <p>Choose a repository.</p>
     {:else}
-      <p class="muted mono">{plain(repo?.root ?? "")}</p>
       {#if screen === "code"}
         {#key view.repo}<Code {view} {call} {copy} follow={view.history_inspector} openNote={openLinked} />{/key}
       {:else if screen === "changes"}

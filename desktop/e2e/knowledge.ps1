@@ -6,7 +6,7 @@
 # Select a repository and wait until the window shows that one.
 function Choose-Repo($name) {
     Select-Repo $name
-    if (-not (Has "document.querySelector('main > p.mono')?.innerText.endsWith('$name')")) { throw "the window did not take the repository $name" }
+    if (-not (Has "document.getElementById('repo').value === '$name'")) { throw "the window did not take the repository $name" }
 }
 function Set-QueryMode($mode) {
     Page-Eval "(() => { const s = document.getElementById('query-mode'); s.value = '$mode'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null

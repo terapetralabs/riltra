@@ -55,9 +55,11 @@
 
 <div class="vault no-left" class:no-right={!rightOpen}>
   <section class="v-main" aria-label="Note">
-    <div class="v-bar">
-      {#if !rightOpen}<button id="show-right" class="icon v-end" title="Show details" aria-label="Show details" onclick={() => toggle(true)}><Icon name="panel-right" /></button>{/if}
-    </div>
+    {#if !rightOpen}
+      <div class="v-bar">
+        <button id="show-right" class="icon v-end" title="Show details" aria-label="Show details" onclick={() => toggle(true)}><Icon name="panel-right" /></button>
+      </div>
+    {/if}
     <div class="v-read">
       {#if missing}
         <Waiting panel={view.vault_status} name="vaultstatus" label="Vault" {call} />

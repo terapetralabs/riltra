@@ -37,6 +37,7 @@
   // Zones opened and folders closed, by name: what the reader folded stays folded.
   let openZones = $state<Record<string, boolean>>({});
   let closed = $state<Record<string, boolean>>({});
+  let areasOpen = $state(true);
 
   $effect(() => {
     if (view.vault_status.state === "idle") call("vault_show");
@@ -73,6 +74,14 @@
     if (next) {
       event.preventDefault();
       next.focus();
+    }
+  }
+  // The chosen repository folds its areas; another one is chosen, which opens them.
+  function repository(name: string) {
+    if (view.repo === name) areasOpen = !areasOpen;
+    else {
+      areasOpen = true;
+      call("select", { name });
     }
   }
   function area(index: number) {
@@ -152,7 +161,9 @@
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <ul onkeydown={arrows}>
       <li>
-        <button id="zone-all" class="v-item v-folder" aria-expanded={query.zone === null} onclick={allZones}>All zones</button>
+        <button id="zone-all" class="v-item v-folder" aria-expanded={query.zone === null} onclick={allZones}>
+          <span><span class="v-twist" aria-hidden="true">{query.zone === null ? "▾" : "▸"}</span>All zones</span>
+        </button>
       </li>
       {#each zones as zone, i}
         {@const panel = view.vault_tree[i]}
@@ -211,10 +222,10 @@
   <ul>
     {#each view.repos as r (r.name)}
       <li>
-        <button class="v-item" aria-pressed={view.repo === r.name} title={plain(r.root)} onclick={() => call("select", { name: r.name })}>
-          <bdi>{r.name}</bdi>
+        <button class="v-item v-folder" aria-pressed={view.repo === r.name} aria-expanded={view.repo === r.name && areasOpen} title={plain(r.root)} onclick={() => repository(r.name)}>
+          <span><span class="v-twist" aria-hidden="true">{view.repo === r.name && areasOpen ? "▾" : "▸"}</span><bdi>{r.name}</bdi></span>
         </button>
-        {#if view.repo === r.name && areas.length}
+        {#if view.repo === r.name && areasOpen && areas.length}
           <ul class="v-notes">
             {#each areas as a, i (a.area)}
               <li><button class="v-item" aria-pressed={view.selected_area === a.area} onclick={() => area(i)}><bdi>{a.area}</bdi></button></li>

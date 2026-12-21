@@ -70,7 +70,13 @@ aside { background: var(--chrome); padding: 0 16px 16px; border: 1px solid var(-
 .rail-end { margin-top: auto; }
 .content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 /* The header is the title bar; the window buttons sit in its right corner. */
-header { padding: 4px 150px 4px 12px; user-select: none; }
+header { padding: 3px 8px; gap: 6px; user-select: none; font-size: 13px; background: var(--panel); }
+header button, header select, header input { font-size: 13px; padding: 2px 8px; }
+header input#query { width: 12em; }
+.content > header:first-child { padding-right: 150px; }
+.history { flex: none; flex-wrap: nowrap; gap: 0; }
+header .history button { padding: 0; }
+.crumbs { flex: 1; min-width: 6em; display: flex; gap: 6px; overflow: hidden; white-space: nowrap; }
 .win { position: fixed; top: 0; right: 0; display: flex; z-index: 2; }
 .win button { display: inline-flex; align-items: center; justify-content: center; width: 46px; height: 32px; padding: 0; background: transparent; border: 0; border-radius: 0; }
 .win button:hover { background: var(--line); }
@@ -122,13 +128,13 @@ header { padding: 4px 150px 4px 12px; user-select: none; }
 .cols .results .muted { font-size: 12px; }
 .cols .hit { margin-bottom: 8px; }
 .cols .hit button:not(.row) { font-size: 12px; padding: 0 6px; margin-left: 6px; }
-.tabstrip { display: flex; align-items: flex-end; gap: 2px; padding: 4px 8px 0; overflow-x: auto; background: var(--chrome); border-bottom: 1px solid var(--line); }
+.tabstrip { display: flex; align-items: flex-end; gap: 2px; min-height: 32px; user-select: none; padding: 4px 150px 0 8px; overflow-x: auto; background: var(--chrome); border-bottom: 1px solid var(--line); }
 .tabslot { display: flex; align-items: center; min-width: 0; max-width: 16em; border: 1px solid var(--line); border-bottom: 0; border-radius: 4px 4px 0 0; }
 .tabslot.active { background: var(--canvas); border-color: var(--accent); }
 .tabslot [role="tab"] { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: transparent; border: 0; }
 .tabstrip .icon { flex: none; background: transparent; border-color: transparent; }
-.tabstrip nav { flex: none; flex-wrap: nowrap; align-self: center; margin: 0 6px 4px 0; }
-.tabstrip nav button { padding: 2px 8px; }
+.tabslot [role="tab"] { display: flex; align-items: center; gap: 6px; }
+.tabslot [role="tab"] svg { flex: none; }
 .tabs-open { display: flex; align-items: flex-end; gap: 2px; min-width: 0; }
 /* The columns follow the width of the tab, which the side panels narrow. */
 .tabarea { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
@@ -159,9 +165,14 @@ header { padding: 4px 150px 4px 12px; user-select: none; }
 /* One size, three weights of meaning: section names, zones, and what is inside them. */
 .tree { font-size: 13px; line-height: 1.4; }
 .tree button, .tree summary { font-size: 13px; }
-.tree h3, .tree summary { font-size: 12px; font-weight: 600; margin: 14px 0 4px; padding: 0 6px; color: var(--muted); }
+.tree h3 { font-size: 11px; font-weight: 600; margin: 10px 0 2px; padding: 0 6px; color: var(--muted); }
+/* Projects and the details fold like a zone: the same twisty, weight and row. */
+.tree summary { list-style: none; cursor: pointer; font-weight: 600; margin: 0; padding: 3px 6px; }
+.tree summary::-webkit-details-marker { display: none; }
+.tree summary::before { content: "▸"; display: inline-block; width: 1.3em; color: var(--muted); }
+.tree details[open] > summary::before { content: "▾"; }
 .tree .v-notes h3 { margin: 10px 0 2px; }
-.tree .v-item { align-items: center; padding: 3px 6px; white-space: nowrap; }
+.tree .v-item { align-items: center; padding: 2px 6px; white-space: nowrap; }
 .tree .v-item > span, .tree .v-item > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tree .v-item > .muted { flex: none; max-width: 45%; font-size: 11px; font-weight: 400; }
 .tree .v-folder { font-weight: 600; }

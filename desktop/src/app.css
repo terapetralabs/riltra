@@ -6,7 +6,8 @@
   --line: #383838;
   --text: #dcdcdc;
   --muted: #a6a6a6;
-  --accent: #a98ceb;
+  /* Teal from docs/BRAND_GUIDELINES.md, for lines and accents on the dark surfaces. */
+  --accent: #14b8a6;
   --warn: #d9a35b;
   --err: #e0787d;
   --selected: #2f2f2f;
@@ -67,4 +68,56 @@ aside { background: var(--chrome); padding: 0 16px 16px; border: 1px solid var(-
   .back { display: none; }
 }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* A thin rail of views on the left, the page beside it. */
+#app { display: flex; min-height: 100vh; }
+.rail { position: sticky; top: 0; height: 100vh; box-sizing: border-box; flex: 0 0 44px; flex-direction: column; flex-wrap: nowrap; align-items: center; gap: 4px; padding: 8px 0 28px; background: var(--chrome); border-right: 1px solid var(--line); }
+.rail button, button.icon { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 28px; padding: 0; flex: none; background: transparent; border-color: transparent; color: var(--muted); }
+.rail button:hover:not(:disabled), button.icon:hover { color: var(--text); background: var(--selected); }
+.rail button:disabled { color: var(--disabled); }
+.rail button[aria-current="page"], .rail button[aria-expanded="true"] { color: var(--text); border-color: var(--accent); background: var(--selected); }
+.rail-end { margin-top: auto; }
+.content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+/* The header is the title bar; the window buttons sit in its right corner. */
+header { padding: 4px 150px 4px 12px; user-select: none; }
+.win { position: fixed; top: 0; right: 0; display: flex; z-index: 2; }
+.win button { display: inline-flex; align-items: center; justify-content: center; width: 46px; height: 32px; padding: 0; background: transparent; border: 0; border-radius: 0; }
+.win button:hover { background: var(--line); }
+.win #win-close:hover { background: #c42b1c; color: #fff; }
+.win button:focus-visible { outline-offset: -2px; }
+/* The vault fills the window; each column scrolls by itself. */
+#app:has(.vault) { height: 100vh; }
+#app:has(.vault) main { flex: 1; min-height: 0; padding: 0; }
+.vault { display: grid; grid-template-columns: 250px minmax(0, 1fr) 280px; grid-template-rows: minmax(0, 1fr); height: 100%; }
+.vault.no-left { grid-template-columns: minmax(0, 1fr) 280px; }
+.vault.no-right { grid-template-columns: 250px minmax(0, 1fr); }
+.vault.no-left.no-right { grid-template-columns: minmax(0, 1fr); }
+.vault > * { min-width: 0; overflow: auto; padding: 0 8px 8px; overflow-wrap: anywhere; }
+.v-tree { border-width: 0 1px 0 0; }
+.v-detail { border-width: 0 0 0 1px; }
+.v-bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; min-height: 36px; background: var(--chrome); }
+.v-main { background: var(--canvas); }
+.v-main .v-bar { background: var(--canvas); }
+.v-bar h2 { margin: 0; font-size: 14px; }
+.v-bar .mono { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v-read { max-width: 72ch; margin: 0 auto; padding: 0 16px 32px; }
+.v-item { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; width: 100%; text-align: left; padding: 2px 6px; background: transparent; border-color: transparent; }
+.v-item[aria-pressed="true"] { background: var(--selected); border-color: var(--accent); }
+.v-folder[aria-expanded="true"] { background: var(--selected); }
+.v-twist { display: inline-block; width: 1.2em; color: var(--muted); }
+.v-notes { margin-left: 8px; padding-left: 8px; border-left: 1px solid var(--line); }
+.v-notes h3 { font-size: 12px; margin: 4px 0; color: var(--muted); }
+.v-notes .v-row { flex-direction: column; align-items: stretch; gap: 0; }
+.v-small { font-size: 12px; margin: 4px 0; }
+.v-projects summary { padding: 4px 6px; cursor: pointer; }
+.v-warnings { margin: 8px 0; }
+.v-detail summary { cursor: pointer; margin-top: 16px; }
+.v-facts { grid-template-columns: fit-content(60%) minmax(0, 1fr); gap: 2px 8px; margin-top: 8px; }
+.v-end { margin-left: auto; }
+.v-pages { display: flex; gap: 4px; margin: 4px 0; }
+@media (max-width: 999px) {
+  .vault { grid-template-columns: 200px minmax(0, 1fr) 210px; }
+  .vault.no-left { grid-template-columns: minmax(0, 1fr) 210px; }
+  .vault.no-right { grid-template-columns: 200px minmax(0, 1fr); }
+  .vault.no-left.no-right { grid-template-columns: minmax(0, 1fr); }
+}
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

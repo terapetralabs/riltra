@@ -1,6 +1,13 @@
 {
   "identifier": "default",
-  "description": "The page may listen for view snapshots and call the app's own commands.",
+  "description": "The page may listen for view snapshots, call the app's own commands, and drag, minimize, maximize and close its window.",
   "windows": ["main"],
-  "permissions": ["core:event:default"]
+  "permissions": [
+    "core:event:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close"
+  ]
 }

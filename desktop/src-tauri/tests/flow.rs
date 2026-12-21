@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use riltra_desktop::session::{
     self, Cmd, CodeTab, Config, FolderState, Mode, NoteBy, NoteQuery, NoteRef, Panel, Pick, Scope,
-    Screen, Target, View,
+    Screen, Target, VaultRef, View,
 };
 use riltra_desktop::sidecar::{Launch, Sidecar};
 use riltra_desktop::verdict::{IndexState, Repair};
@@ -2678,4 +2678,444 @@ async fn vault_read_tools_reach_the_core_and_write_tools_are_refused() {
     }
     sidecar.kill().await;
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A vault set up by hand: the released core ignores the terminal seam, so `vault init`
+/// cannot run here. `home` gets the preference, `dir` the marker, the zones and `notes`.
+impl Fixture {
+    fn vault(&self, home: &str, dir: &str, notes: &[(&str, &str)]) -> PathBuf {
+        let id = "0123456789abcdef0123456789abcdef";
+        let root = self.path(dir);
+        for zone in ["Scratch", "Workspace", "Wiki"] {
+            std::fs::create_dir_all(root.join(zone)).unwrap();
+        }
+        std::fs::write(root.join(".riltra-vault"), format!("{id}\n")).unwrap();
+        for (path, text) in notes {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        let preference = json!({ "id": id, "path": root.to_str().unwrap() });
+        std::fs::write(self.path(home).join("vault.json"), preference.to_string()).unwrap();
+        root
+    }
+}
+
+fn answered(p: &Panel) -> bool {
+    matches!(p, Panel::Done { .. } | Panel::Failed { .. })
+}
+
+impl App {
+    /// The vault screen with its status and list answered.
+    async fn vault(&mut self) -> View {
+        self.until("folder", |v| {
+            matches!(v.folder, FolderState::Ready | FolderState::Empty)
+        })
+        .await;
+        self.send(Cmd::Navigate(Screen::Vault));
+        self.until("vault", |v| {
+            answered(&v.vault_status) && answered(&v.vault_list)
+        })
+        .await
+    }
+
+    /// The next answered list of this query.
+    async fn listed(&mut self, what: &str, test: impl Fn(&session::VaultQuery) -> bool) -> View {
+        self.until(what, |v| test(&v.vault_query) && answered(&v.vault_list))
+            .await
+    }
+}
+
+fn paths(panel: &Panel) -> Vec<String> {
+    done(panel).1["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["path"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_is_reachable_without_a_repository() {
+    let fx = Fixture::new("vault-norepo");
+    fx.vault("empty", "notes", &[("Wiki/a.md", "# A\n")]);
+    let mut app = fx.app(Some("empty"));
+    let v = app.vault().await;
+    assert_eq!(v.folder, FolderState::Empty);
+    assert_eq!((v.screen, v.repo.clone()), (Screen::Vault, None));
+    assert_eq!(done(&v.vault_status).1["notes"]["Wiki"], 1);
+    assert_eq!(paths(&v.vault_list), ["Wiki/a.md"]);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_missing_message_is_the_cores() {
+    let fx = Fixture::new("vault-missing");
+    let mut app = fx.app(Some("home"));
+    let v = app.vault().await;
+    for panel in [&v.vault_status, &v.vault_list] {
+        assert_eq!(
+            panel,
+            &Panel::Failed {
+                error: "vault_missing".into(),
+                message: "no vault is set up; run 'riltra vault init --path <dir>'".into(),
+                command: None,
+            }
+        );
+    }
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_empty_lists_nothing() {
+    let fx = Fixture::new("vault-empty");
+    fx.vault("home", "notes", &[]);
+    let mut app = fx.app(Some("home"));
+    let v = app.vault().await;
+    assert_eq!(done(&v.vault_list).1["total"], 0);
+    assert!(paths(&v.vault_list).is_empty());
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_filters_by_zone_and_project_and_pages() {
+    let fx = Fixture::new("vault-pages");
+    let many: Vec<String> = (0..60).map(|i| format!("Scratch/n{i:02}.md")).collect();
+    let mut notes: Vec<(&str, &str)> = many.iter().map(|p| (p.as_str(), "x\n")).collect();
+    notes.push(("Wiki/w.md", "---\nprojects: pilot\n---\n"));
+    notes.push(("Workspace/s.md", "---\nprojects: pilot\n---\n"));
+    fx.vault("home", "notes", &notes);
+    let mut app = fx.app(Some("home"));
+    let first = app.vault().await;
+    let (status, data) = done(&first.vault_status);
+    assert_eq!(data["projects"][0]["name"], "pilot");
+
+    app.send(Cmd::VaultZone(Some("Scratch".into())));
+    let v = app.listed("zone", |q| q.zone.is_some()).await;
+    assert_eq!(paths(&v.vault_list).len(), 50);
+    let list = done(&v.vault_list).0;
+
+    app.send(Cmd::VaultPage {
+        list,
+        forward: true,
+    });
+    let v = app.listed("next", |q| q.offset == 50).await;
+    assert_eq!(paths(&v.vault_list).len(), 10);
+
+    // A click on the list that is gone does nothing.
+    app.send(Cmd::VaultPage {
+        list,
+        forward: true,
+    });
+    app.send(Cmd::VaultPage {
+        list: done(&v.vault_list).0,
+        forward: false,
+    });
+    let v = app.listed("previous", |q| q.offset == 0).await;
+    assert_eq!(paths(&v.vault_list)[0], "Scratch/n00.md");
+    assert!(app.seen.iter().all(|v| v.vault_query.offset <= 50));
+
+    // Two filters at once: the last one is what is shown.
+    app.send(Cmd::VaultProject(Some((status, 0))));
+    app.send(Cmd::VaultZone(Some("Wiki".into())));
+    let v = app
+        .listed("both", |q| q.zone.as_deref() == Some("Wiki"))
+        .await;
+    assert_eq!(v.vault_query.project.as_deref(), Some("pilot"));
+    assert_eq!(paths(&v.vault_list), ["Wiki/w.md"]);
+    app.stop().await;
+}
+
+impl App {
+    async fn noted_vault(&mut self, path: &str) -> View {
+        self.until(path, |v| {
+            v.vault_path.as_deref() == Some(path)
+                && answered(&v.vault_note)
+                && (answered(&v.vault_links) || matches!(v.vault_note, Panel::Failed { .. }))
+        })
+        .await
+    }
+}
+
+/// `Wiki/a.md` links to one note, to a name two notes share and to nothing.
+fn linked_vault(fx: &Fixture) -> PathBuf {
+    fx.vault(
+        "home",
+        "notes",
+        &[
+            (
+                "Wiki/a.md",
+                "# Alpha\n[[Beta]] [[twin]] [[gone]]\n<img src=x onerror=alert(1)>\n",
+            ),
+            ("Wiki/b.md", "# Beta\n[[Alpha]]\n"),
+            ("Scratch/twin.md", "one\n"),
+            ("Workspace/twin.md", "two\n"),
+        ],
+    )
+}
+
+fn open_vault(from: VaultRef, list: u64, index: usize, path: usize) -> Cmd {
+    Cmd::VaultOpen {
+        from,
+        list,
+        index,
+        path,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_search_finds_and_drops_filters() {
+    let fx = Fixture::new("vault-search");
+    linked_vault(&fx);
+    let mut app = fx.app(Some("home"));
+    app.vault().await;
+    app.send(Cmd::VaultZone(Some("Scratch".into())));
+    app.listed("zone", |q| q.zone.is_some()).await;
+
+    for refused in ["   ", "a\u{7}b", &"x".repeat(201)] {
+        app.send(Cmd::VaultSearch(refused.into()));
+    }
+    app.send(Cmd::VaultSearch(" beta ".into()));
+    let v = app.listed("search", |q| q.text.is_some()).await;
+    assert_eq!(v.vault_query.text.as_deref(), Some("beta"));
+    assert_eq!(v.vault_query.zone, None);
+    assert_eq!(done(&v.vault_list).1["query"], "beta");
+    assert_eq!(paths(&v.vault_list), ["Wiki/b.md", "Wiki/a.md"]);
+    assert!(app
+        .seen
+        .iter()
+        .all(|v| v.vault_query.text.as_deref().is_none_or(|t| t == "beta")));
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_note_opens_with_links_and_backlinks() {
+    let fx = Fixture::new("vault-open");
+    linked_vault(&fx);
+    let mut app = fx.app(Some("home"));
+    app.vault().await;
+    app.send(Cmd::VaultSearch("Alpha".into()));
+    let v = app.listed("search", |q| q.text.is_some()).await;
+    let list = done(&v.vault_list).0;
+    app.send(open_vault(VaultRef::Row, list, 0, 0));
+    let v = app.noted_vault("Wiki/a.md").await;
+
+    // The text is the file's, markup and all.
+    assert_eq!(
+        done(&v.vault_note).1["content"],
+        "# Alpha\n[[Beta]] [[twin]] [[gone]]\n<img src=x onerror=alert(1)>\n"
+    );
+    let (links, data) = done(&v.vault_links);
+    let status: Vec<(&str, usize)> = data["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            (
+                l["status"].as_str().unwrap(),
+                l["paths"].as_array().unwrap().len(),
+            )
+        })
+        .collect();
+    assert_eq!(status, [("resolved", 1), ("ambiguous", 2), ("broken", 0)]);
+    assert_eq!(data["backlinks"], json!(["Wiki/b.md"]));
+
+    // A broken link and a row that is not there open nothing.
+    app.send(open_vault(VaultRef::Link, links, 2, 0));
+    app.send(open_vault(VaultRef::Link, links, 9, 0));
+    app.send(open_vault(VaultRef::Link, links, 1, 1));
+    let v = app.noted_vault("Workspace/twin.md").await;
+    assert_eq!(done(&v.vault_note).1["content"], "two\n");
+    // The links on screen are never those of another note.
+    for v in &app.seen {
+        if let Panel::Done {
+            data: Some(data), ..
+        } = &v.vault_links
+        {
+            assert_eq!(data["path"].as_str(), v.vault_path.as_deref());
+        }
+    }
+
+    // The old link list names nothing any more.
+    app.send(open_vault(VaultRef::Link, links, 0, 0));
+    let (now, _) = done(&v.vault_links);
+    app.send(open_vault(VaultRef::Backlink, now, 0, 0));
+    app.send(open_vault(VaultRef::Row, list, 1, 0));
+    let v = app.noted_vault("Wiki/b.md").await;
+    assert!(app
+        .seen
+        .iter()
+        .all(|v| v.vault_path.as_deref() != Some("Scratch/twin.md")));
+    drop(v);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_note_gone_is_not_found() {
+    let fx = Fixture::new("vault-gone");
+    let root = linked_vault(&fx);
+    let mut app = fx.app(Some("home"));
+    let v = app.vault().await;
+    let index = paths(&v.vault_list)
+        .iter()
+        .position(|p| p == "Wiki/b.md")
+        .unwrap();
+    std::fs::remove_file(root.join("Wiki/b.md")).unwrap();
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, index, 0));
+    let v = app.noted_vault("Wiki/b.md").await;
+    assert!(
+        matches!(&v.vault_note, Panel::Failed { error, .. } if error == "not_found"),
+        "{:?}",
+        v.vault_note
+    );
+    assert_eq!(v.vault_links, Panel::Idle);
+    assert!(matches!(v.vault_list, Panel::Done { .. }));
+    app.stop().await;
+}
+
+/// Enough notes that a scan is still running when the next command arrives.
+fn large_vault(fx: &Fixture, home: &str, dir: &str, prefix: &str) {
+    let root = fx.vault(home, dir, &[]);
+    for i in 0..3000 {
+        std::fs::write(root.join(format!("Scratch/{prefix}{i:04}.md")), "x\n").unwrap();
+    }
+}
+
+fn loading(v: &View) -> bool {
+    v.vault_list == Panel::Loading
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_cancel_and_timeout_can_be_asked_again() {
+    let fx = Fixture::new("vault-cancel");
+    large_vault(&fx, "home", "notes", "n");
+    let mut app = fx.app(Some("home"));
+    app.vault().await;
+
+    app.send(Cmd::VaultZone(Some("Scratch".into())));
+    app.until("running", loading).await;
+    app.send(Cmd::Cancel(Target::VaultList));
+    app.until("cancelled", |v| v.vault_list == Panel::Cancelled)
+        .await;
+    app.send(Cmd::Again(Target::VaultList));
+    app.until("again", |v| matches!(v.vault_list, Panel::Done { .. }))
+        .await;
+
+    app.send(Cmd::Timeout(Duration::from_millis(1)));
+    app.send(Cmd::VaultZone(None));
+    app.until("timed out", |v| v.vault_list == Panel::TimedOut)
+        .await;
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    app.send(Cmd::Again(Target::VaultList));
+    app.until("after timeout", |v| {
+        matches!(v.vault_list, Panel::Done { .. })
+    })
+    .await;
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_answer_too_large() {
+    let fx = Fixture::new("vault-large");
+    let projects: Vec<String> = (0..10).map(|i| format!("{i}{}", "p".repeat(80))).collect();
+    let tagged = format!("---\nprojects: {}\n---\n", projects.join(", "));
+    let many: Vec<String> = (0..60).map(|i| format!("Scratch/n{i:02}.md")).collect();
+    let big = "y".repeat(40 * 1024);
+    let mut notes: Vec<(&str, &str)> = many.iter().map(|p| (p.as_str(), tagged.as_str())).collect();
+    notes.push(("Wiki/big.md", &big));
+    fx.vault("home", "notes", &notes);
+    fx.max_line.set(32 * 1024);
+    let mut app = fx.app(Some("home"));
+    let v = app.vault().await;
+    // A smaller page of the same list fits.
+    assert_eq!(done(&v.vault_list).1["limit"], 8);
+
+    app.send(Cmd::VaultZone(Some("Wiki".into())));
+    let v = app.listed("wiki", |q| q.zone.is_some()).await;
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, 0, 0));
+    let v = app.noted_vault("Wiki/big.md").await;
+    assert!(
+        matches!(&v.vault_note, Panel::Failed { error, .. } if error == "payload_too_large"),
+        "{:?}",
+        v.vault_note
+    );
+    app.send(Cmd::VaultZone(None));
+    app.listed("still works", |q| q.zone.is_none()).await;
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repository_change_keeps_a_running_vault_request() {
+    let fx = Fixture::new("vault-repo");
+    large_vault(&fx, "home", "notes", "n");
+    let mut app = fx.app(Some("home"));
+    app.vault().await;
+    app.send(Cmd::VaultZone(Some("Scratch".into())));
+    app.until("running", loading).await;
+    let changed = app.seen.len();
+    app.send(Cmd::Select("one".into()));
+    let v = app
+        .until("both", |v| {
+            matches!(v.vault_list, Panel::Done { .. }) && matches!(v.map, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.repo.as_deref(), Some("one"));
+    assert_eq!(v.vault_query.zone.as_deref(), Some("Scratch"));
+    // Never asked anew: the request went on.
+    assert!(app.seen[changed..]
+        .iter()
+        .all(|v| !matches!(v.vault_list, Panel::Idle | Panel::Queued)));
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_change_drops_the_running_vault_request() {
+    let fx = Fixture::new("vault-folder");
+    large_vault(&fx, "home", "notes", "old");
+    fx.vault("other", "others", &[("Wiki/new.md", "n\n")]);
+    let mut app = fx.app(Some("home"));
+    let v = app.vault().await;
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, 0, 0));
+    app.noted_vault("Scratch/old0000.md").await;
+    app.send(Cmd::VaultZone(Some("Scratch".into())));
+    app.until("running", loading).await;
+    let switched = app.seen.len();
+    app.send(Cmd::Folder(Ok(Some(fx.path("other")))));
+    let v = app
+        .until("new vault", |v| {
+            v.folder_path.ends_with("other") && matches!(v.vault_list, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(paths(&v.vault_list), ["Wiki/new.md"]);
+    assert_eq!((v.vault_path, v.vault_note), (None, Panel::Idle));
+    assert_eq!(v.vault_query, session::VaultQuery::default());
+    for v in app.seen[switched..]
+        .iter()
+        .filter(|v| v.folder_path.ends_with("other"))
+    {
+        if let Panel::Done { .. } = v.vault_list {
+            assert_eq!(paths(&v.vault_list), ["Wiki/new.md"]);
+        }
+    }
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reload_on_the_vault_screen_asks_the_vault_again() {
+    let fx = Fixture::new("vault-reload");
+    let root = fx.vault("home", "notes", &[("Wiki/a.md", "a\n")]);
+    let mut app = fx.app(Some("home"));
+    let v = app.vault().await;
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, 0, 0));
+    app.noted_vault("Wiki/a.md").await;
+    std::fs::write(root.join("Wiki/a.md"), "changed\n").unwrap();
+    std::fs::write(root.join("Wiki/b.md"), "b\n").unwrap();
+    app.send(Cmd::Reload);
+    let v = app
+        .until("reloaded", |v| {
+            matches!(&v.vault_list, Panel::Done { data: Some(d), .. } if d["total"] == 2)
+                && matches!(&v.vault_note, Panel::Done { data: Some(d), .. } if d["content"] == "changed\n")
+                && matches!(&v.vault_status, Panel::Done { data: Some(d), .. } if d["notes"]["Wiki"] == 2)
+        })
+        .await;
+    assert_eq!(v.repo, None);
+    app.stop().await;
 }

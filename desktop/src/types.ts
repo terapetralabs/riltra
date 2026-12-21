@@ -54,7 +54,7 @@ export interface View {
   navigation_generation: number;
   location_generation: number;
   code_tab: "relations" | "impact" | "source";
-  screen: "overview" | "changes" | "code" | "knowledge";
+  screen: "overview" | "changes" | "code" | "knowledge" | "vault";
   history_inspector: boolean;
   selected_area: string | null;
   callers: Panel;
@@ -69,6 +69,12 @@ export interface View {
   outbound: Panel;
   inbound: Panel;
   note_binding: number | null;
+  vault_status: Panel;
+  vault_query: { text: string | null; zone: string | null; project: string | null; offset: number };
+  vault_list: Panel;
+  vault_path: string | null;
+  vault_note: Panel;
+  vault_links: Panel;
 }
 
 export interface Area {

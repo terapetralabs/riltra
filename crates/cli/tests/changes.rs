@@ -2942,6 +2942,47 @@ fn changes_disables_lazy_fetch_in_git_children() {
     assert!(checked > 0, "no Git child observed");
 }
 
+#[cfg(unix)]
+#[test]
+fn changes_does_not_fetch_missing_partial_clone_blob() {
+    assert!(git_available(), "this boundary test requires Git");
+    let origin = repo(&[("m.py", "def alpha():\n    return 1\n")]);
+    git(&origin, &["config", "uploadpack.allowFilter", "true"]);
+    let blob = git_out(&origin, &["rev-parse", "HEAD:m.py"]);
+    let dir = scratch("partial-clone");
+    let url = format!("file://{}", origin.display());
+    git(
+        &dir,
+        &["clone", "--filter=blob:none", "--no-checkout", &url, "."],
+    );
+    git(&dir, &["reset", "--mixed", "HEAD"]);
+    write(&dir, "m.py", "def alpha():\n    return 2\n");
+    let home = setup(&dir);
+    let missing = || {
+        git_out(&dir, &["rev-list", "--objects", "--all", "--missing=print"])
+            .lines()
+            .any(|line| line == format!("?{blob}"))
+    };
+    assert!(missing(), "fixture must start with a missing blob");
+    let (code, out, err) = riltra_env(
+        &home,
+        &["changes", "--repo", "r"],
+        &[
+            ("GIT_ALLOW_PROTOCOL", "file".to_string()),
+            ("GIT_NO_LAZY_FETCH", "0".to_string()),
+        ],
+    );
+    assert_eq!(code, 3, "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("git failed:"), "{err}");
+    assert!(missing(), "Riltra fetched the missing object");
+    git(&dir, &["cat-file", "-e", &blob]);
+    assert!(!missing(), "plain Git must fetch the fixture blob");
+    let (code, doc, err) = changes(&home, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(file(&doc, "m.py")["path"], "m.py");
+}
+
 /// One content read and one hunk diff for the whole change, and one live
 /// fingerprint, however many files and definitions there are.
 #[test]

@@ -122,7 +122,28 @@
     call("linked_definition", { noteList: view.note.list, detailList: view.detail.list });
     focusLater("#detail-title");
   }
+  // A tab is the adapter's: the window names it by its place in the strip.
+  const newTab = () => call("tab_new", { screen: openable ? "vault" : "overview" });
+  const closeTab = (index: number) => call("tab_close", { index });
+  function tabKeys(event: KeyboardEvent): boolean {
+    if (!view || !(event.ctrlKey || event.metaKey) || event.altKey) return false;
+    const key = event.key.toLowerCase();
+    const step = key === "pagedown" ? 1 : key === "pageup" ? -1 : 0;
+    const count = view.tabs.length;
+    if (step && event.shiftKey) {
+      const to = view.active + step;
+      if (to >= 0 && to < count) call("tab_move", { from: view.active, to });
+    } else if (step) call("tab_select", { index: (view.active + step + count) % count });
+    else if (key === "t" && !event.shiftKey) newTab();
+    else if (key === "w" && !event.shiftKey) closeTab(view.active);
+    else return false;
+    return true;
+  }
   function shortcut(event: KeyboardEvent) {
+    if (tabKeys(event)) {
+      event.preventDefault();
+      return;
+    }
     const back = (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "ArrowLeft") ||
       (event.metaKey && !event.altKey && !event.ctrlKey && event.key === "[");
     const forward = (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "ArrowRight") ||
@@ -146,6 +167,10 @@
   const vault = $derived(screen === "vault" && openable);
   const noRepo = $derived(screen === "vault" && !view?.repo);
   const views = [["overview", "Overview"], ["changes", "Changes"], ["code", "Code"], ["knowledge", "Knowledge"], ["vault", "Vault"]] as const;
+  const tabTitle = (tab: View["tabs"][number]) => {
+    const name = views.find(([id]) => id === tab.screen)?.[1] ?? tab.screen;
+    return tab.label ? `${name}: ${tab.label}` : name;
+  };
   const repo = $derived(view?.repos.find((r) => r.name === view?.repo));
   const plain = (path: string) => path.replace(/^\\\\\?\\/, "");
   const sameHome = $derived(view && view.folder_origin !== "Default");
@@ -275,6 +300,20 @@
   <button id="win-close" title="Close" aria-label="Close" onclick={() => windowDo("close")}><Icon name="close" /></button>
 </div>
 
+{#if view && openable}
+  <div class="tabstrip" role="tablist" aria-label="Open tabs">
+    {#each view.tabs as tab, i}
+      <span class="tabslot" class:active={i === view.active}>
+        <button id={`wtab-${i}`} role="tab" aria-selected={i === view.active} title={tabTitle(tab)} onclick={() => call("tab_select", { index: i })}><bdi>{tabTitle(tab)}</bdi></button>
+        {#if view.tabs.length > 1}
+          <button id={`wtab-close-${i}`} class="icon" title="Close tab (Ctrl+W)" aria-label={`Close ${tabTitle(tab)}`} onclick={() => closeTab(i)}><Icon name="close" /></button>
+        {/if}
+      </span>
+    {/each}
+    <button id="tab-new" class="icon" title="New tab (Ctrl+T)" aria-label="New tab" onclick={newTab}>+</button>
+  </div>
+{/if}
+
 <p class="visually-hidden" aria-live="polite">{announcement}</p>
 {#if problem}<p class="strip err" role="alert">{problem}</p>{/if}
 
@@ -311,6 +350,7 @@
   </section>
 {/if}
 
+<div class="tabarea">
 {#if view && vault}
   <main id="workspace" tabindex="-1">
     {#key view.folder_path}<Vault {view} {call} {searches} clearSearch={() => (text = "")} />{/key}
@@ -363,4 +403,5 @@
     {/if}
   </main>
 {/if}
+</div>
 </div>

@@ -269,6 +269,7 @@ function Outside-State {
 . (Join-Path $PSScriptRoot 'ui.ps1')
 . (Join-Path $PSScriptRoot 'changes.ps1')
 . (Join-Path $PSScriptRoot 'knowledge.ps1')
+. (Join-Path $PSScriptRoot 'vault.ps1')
 
 try {
     # --- 0. fixtures ------------------------------------------------------------------
@@ -662,6 +663,9 @@ try {
 
     # --- 11. graph proof, changes, and their limits (changes.ps1) ---------------------------------
     Test-Changes
+
+    # --- the Vault view, on a vault of its own (vault.ps1) -------------------------------------
+    Test-Vault
     Stop-Watch
 
     if ($Offline) { Check 'offline : the network was still cut when the app checks ended' (-not (Reachable)) }

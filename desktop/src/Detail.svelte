@@ -69,7 +69,7 @@
   <p id="detail-state">status: {anchor.status}</p>
 {:else}
   <div class="body">
-    <div class="content">
+    <div class="d-main col middle">
       <div class="tabs" role="group" aria-label="Definition views">
         {#each tabs as [id, label]}
           <button id={`tab-${id}`} aria-pressed={tab === id} onclick={() => view.detail.state === "done" && call("set_code_tab", { tab: id, list: view.detail.list })}>{label}</button>
@@ -87,7 +87,7 @@
       {/if}
     </div>
 
-    <aside id="inspector" aria-label="Evidence">
+    <aside id="inspector" class="col" aria-label="Evidence">
       <h3>Evidence</h3>
       <p class="mono">{at(anchor.resolved)} <button id="copy-anchor" onclick={() => copy(at(anchor.resolved))}>Copy anchor</button></p>
       <dl>

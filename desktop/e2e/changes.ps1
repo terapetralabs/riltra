@@ -169,7 +169,7 @@ c.close()
     $rows = Page-Eval "[...document.querySelectorAll('.areas .row')].map(r => r.innerText).join(' / ')"
     Check 'proof : areas stay listed, without relation counts' ($rows -match 'src' -and $rows -match 'definitions' -and $rows -notmatch 'proven in') ($rows -replace '\s+', ' ')
     Page-Eval "document.querySelector('.areas .row').click(); true" | Out-Null
-    $side = Wait-Until { $t = Page-Eval "document.querySelector('aside').innerText"; if ($t -match 'Withheld') { $t } } 10
+    $side = Wait-Until { $t = Page-Eval "document.querySelector('.overview').innerText"; if ($t -match 'Withheld') { $t } } 10
     Check 'proof : the inspector withholds relations and names the proof' ($side -match 'Withheld: graph_proof incompatible' -and $side -match 'graph_proof\s+incompatible') ($side -replace '\s+', ' ')
     Check 'proof : the omission is listed' ((Body) -match 'graph_proof_incompatible')
     Shot '12-proof'
@@ -186,11 +186,11 @@ c.close()
     $p = Start-Process pwsh -ArgumentList '-NoProfile', '-File', 'line.ps1' -WorkingDirectory $extra -Wait -PassThru -WindowStyle Hidden
     $env:RILTRA_HOME = $null
     Click 'reload'
-    $healed = [bool](Wait-Until { if (Page-Eval "!document.getElementById('proof-strip') && /graph_proof\s+current/.test(document.querySelector('aside')?.innerText ?? '')") { $true } } 20)
+    $healed = [bool](Wait-Until { if (Page-Eval "!document.getElementById('proof-strip') && /graph_proof\s+current/.test(document.querySelector('.content aside')?.innerText ?? '')") { $true } } 20)
     Check 'proof : after that command the proof is current' ($p.ExitCode -eq 0 -and $healed) "exit $($p.ExitCode)"
     # --- word search on an index without its word table -------------------------------------
     Select-Repo 'concept'
-    Key 'k' 2
+    Key 'l' 2
     Page-Eval "(() => { document.getElementById('query').value = ''; const s = document.getElementById('query-mode'); s.value = 'words'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null
     $null = Page-Send 'Input.insertText' @{ text = 'load' }
     Key 'Enter'
@@ -224,11 +224,11 @@ c.close()
     Select-Repo 'cand'
     $null = Wait-Until { if (Page-Eval "!!document.querySelector('.areas .row[data-area=""$($link.from)""]')") { $true } } 20
     Page-Eval "document.querySelector('.areas .row[data-area=""$($link.from)""]').click(); true" | Out-Null
-    $side = Wait-Until { $t = Page-Eval "document.querySelector('aside').innerText"; if ($t -match 'Proven relations') { $t } } 10
+    $side = Wait-Until { $t = Page-Eval "document.querySelector('#area-view').innerText"; if ($t -match 'Proven relations') { $t } } 10
     Check 'candidates : hidden by default' ($side -match 'Show name-match candidates' -and $side -notmatch 'name_matches \d')
     $null = Tab-To "e.type === 'checkbox'"
     Key 'Space'
-    Check 'candidates : shown after asking, by keyboard' (Has "/name_matches \d/.test(document.querySelector('aside').innerText)")
+    Check 'candidates : shown after asking, by keyboard' (Has "/name_matches \d/.test(document.querySelector('#area-view').innerText)")
 
     # --- changes and test candidates, by keyboard ------------------------------------------
     Select-Repo 'chg'
@@ -246,13 +246,13 @@ c.close()
     Check 'checks : coverage limits are listed' ((Text 'limits') -match 'file-not-analysed')
     $limits = Text 'limits'
     Check 'checks : a limit count and its paths are apart' ($limits -match '× \d+ \S' -and $limits -notmatch '× \d+[^\d\s]') ($limits -replace '\s+', ' ')
-    $side = Page-Eval "document.querySelector('aside').innerText"
+    $side = Page-Eval "document.querySelector('.content aside').innerText"
     Check 'checks : the project instruction is quoted with its line' ($side -match 'AGENTS\.md:\d+' -and $side -match 'cargo test')
     if ($RepairContract) {
-        $null = Page-Eval "document.querySelector('aside .command button').focus(); true"
+        $null = Page-Eval "document.querySelector('.content aside .command button').focus(); true"
         $null = Check-Copy 'checks : the command is copied, never run' 'riltra index --repo chg'
     } else {
-        Check 'checks : no command the core did not send' (-not (Page-Eval "!!document.querySelector('aside .command')"))
+        Check 'checks : no command the core did not send' (-not (Page-Eval "!!document.querySelector('.content aside .command')"))
     }
     Shot '13-changes'
 
@@ -307,7 +307,7 @@ c.close()
     Check 'changes, older schema : caller counts marked unavailable' ((Body) -match 'caller counts are not available' -and (Text 'files') -match 'callers: index-unavailable')
     Select-Repo 'chgnew'
     Check 'changes, newer schema : candidates are unavailable' (Wait-Text 'no-candidates' 'unavailable\. schema_ahead\.' 40) (Text 'no-candidates')
-    Check 'changes, newer schema : no reindex is offered' ((Page-Eval "document.querySelector('aside').innerText") -notmatch 'riltra index')
+    Check 'changes, newer schema : no reindex is offered' ((Page-Eval "document.querySelector('.content aside').innerText") -notmatch 'riltra index')
 
     # --- cancel, close and kill while Git reads the private copy of the index ----------------
     Select-Repo 'chg'

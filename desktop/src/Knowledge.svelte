@@ -39,7 +39,7 @@
   const place = (e: any) => (e.byte_start == null ? e.path : `${e.path} bytes ${e.byte_start}–${e.byte_end}`);
   const at = (a: { path: string; line: number; col: number }) => `${a.path}:${a.line}:${a.col}`;
 
-  // Below 1200 px the note replaces the results; "Back to results" brings them back.
+  // Below 760 px the note replaces the results; "Back to results" brings them back.
   let away = $state(untrack(() => follow));
   let chosen = $state<{ list: number; index: number } | null>(null);
   let lastMove = untrack(() => view.history_move);
@@ -99,8 +99,8 @@
 </script>
 
 <!-- Without a note there is nothing to give way to. -->
-<div class="code" class:away={away && view.note.state !== "idle"}>
-  <section class="results" aria-labelledby="notes-title">
+<div class="code cols" class:away={away && view.note.state !== "idle"}>
+  <section class="results col" aria-labelledby="notes-title">
     <h2 id="notes-title" tabindex="-1">Notes</h2>
     <fieldset class="filters">
       <legend class="visually-hidden">Filters</legend>
@@ -173,19 +173,14 @@
       {:else if view.note.state !== "done"}
         <Waiting panel={view.note} name="note" label="Note" {call} retry={() => call("again", { target: "note" })} />
       {:else if note}
-        <dl id="note-meta">
-          <dt>id</dt><dd class="mono">{note.id}</dd>
-          <dt>revision</dt><dd>{note.revision}</dd>
-          <dt>kind</dt><dd>{note.kind}</dd>
-          <dt>status</dt><dd>{note.status}</dd>
-          <dt>confirm_state</dt><dd>{note.confirm_state ?? "not reported"}</dd>
-          <dt>verification</dt><dd>{note.verification}</dd>
-          <dt>support</dt><dd>{note.support}</dd>
-          <dt>author</dt><dd><bdi>{note.author}</bdi></dd>
-          <dt>date</dt><dd>{day(note.created_unix)}</dd>
-          {#if note.retracted_reason != null}<dt>retracted_reason</dt><dd><bdi>{note.retracted_reason}</bdi></dd>{/if}
-          {#if note.retracted_author != null}<dt>retracted_author</dt><dd><bdi>{note.retracted_author}</bdi></dd>{/if}
-        </dl>
+        <div class="body">
+        <div class="d-main col middle">
+        {#if note.retracted_reason != null || note.retracted_author != null}
+          <dl class="warn">
+            {#if note.retracted_reason != null}<dt>retracted_reason</dt><dd><bdi>{note.retracted_reason}</bdi></dd>{/if}
+            {#if note.retracted_author != null}<dt>retracted_author</dt><dd><bdi>{note.retracted_author}</bdi></dd>{/if}
+          </dl>
+        {/if}
         <p>
           <button id="open-current" onclick={() => view.note.state === "done" && open("current", view.note.list, 0)}>Open current revision</button>
           {#if note.superseded_by}
@@ -210,6 +205,21 @@
             {/each}
           </ul>
         {/if}
+
+        </div>
+
+        <aside class="col" aria-label="Details">
+        <dl id="note-meta">
+          <dt>id</dt><dd class="mono">{note.id}</dd>
+          <dt>revision</dt><dd>{note.revision}</dd>
+          <dt>kind</dt><dd>{note.kind}</dd>
+          <dt>status</dt><dd>{note.status}</dd>
+          <dt>confirm_state</dt><dd>{note.confirm_state ?? "not reported"}</dd>
+          <dt>verification</dt><dd>{note.verification}</dd>
+          <dt>support</dt><dd>{note.support}</dd>
+          <dt>author</dt><dd><bdi>{note.author}</bdi></dd>
+          <dt>date</dt><dd>{day(note.created_unix)}</dd>
+        </dl>
 
         <div id="note-evidence">
           <h3>Evidence</h3>
@@ -282,7 +292,11 @@
             <p class="muted">Code bindings of a note are not available from this core.</p>
           {/if}
         </div>
+        </aside>
+        </div>
       {/if}
     </section>
+  {:else if hits.length}
+    <section class="detail col middle"><p class="muted">Choose a note on the left.</p></section>
   {/if}
 </div>

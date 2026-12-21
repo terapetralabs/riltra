@@ -10,6 +10,8 @@
   import Knowledge from "./Knowledge.svelte";
   import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
+  import Palette from "./Palette.svelte";
+  import Tree from "./Tree.svelte";
   import Vault from "./Vault.svelte";
   import type { NoteFilters, NoteQuery, View } from "./types";
   import { busy, focusLater, indexWords, stateWords as words } from "./words";
@@ -18,7 +20,11 @@
   let view = $state<View | null>(null);
   let settings = $state(false);
   let problem = $state("");
-  let searches = $state(0);
+  // The explorer starts closed where there is no room beside the page.
+  let treeChoice = $state<boolean | null>(null);
+  let width = $state(1280);
+  let detailsOpen = $state(true);
+  let palette = $state<ReturnType<typeof Palette>>();
   // The window has no native title bar: the header is it, and these are its buttons.
   const windowDo = (action: "minimize" | "toggleMaximize" | "close") =>
     getCurrentWindow()[action]().catch((e) => (problem = String(e)));
@@ -98,7 +104,7 @@
       return;
     }
     if (vault) {
-      searches += 1;
+      treeChoice = true;
       call("vault_search", { text });
       return;
     }
@@ -122,7 +128,28 @@
     call("linked_definition", { noteList: view.note.list, detailList: view.detail.list });
     focusLater("#detail-title");
   }
+  // A tab is the adapter's: the window names it by its place in the strip.
+  const newTab = () => call("tab_new", { screen: openable ? "vault" : "overview" });
+  const closeTab = (index: number) => call("tab_close", { index });
+  function tabKeys(event: KeyboardEvent): boolean {
+    if (!view || !(event.ctrlKey || event.metaKey) || event.altKey) return false;
+    const key = event.key.toLowerCase();
+    const step = key === "pagedown" ? 1 : key === "pageup" ? -1 : 0;
+    const count = view.tabs.length;
+    if (step && event.shiftKey) {
+      const to = view.active + step;
+      if (to >= 0 && to < count) call("tab_move", { from: view.active, to });
+    } else if (step) call("tab_select", { index: (view.active + step + count) % count });
+    else if (key === "t" && !event.shiftKey) newTab();
+    else if (key === "w" && !event.shiftKey) closeTab(view.active);
+    else return false;
+    return true;
+  }
   function shortcut(event: KeyboardEvent) {
+    if (tabKeys(event)) {
+      event.preventDefault();
+      return;
+    }
     const back = (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "ArrowLeft") ||
       (event.metaKey && !event.altKey && !event.ctrlKey && event.key === "[");
     const forward = (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "ArrowRight") ||
@@ -135,6 +162,11 @@
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
+      palette?.open();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") {
+      event.preventDefault();
       document.querySelector<HTMLInputElement>("#query")?.select();
       focusLater("#query");
     }
@@ -146,7 +178,30 @@
   const vault = $derived(screen === "vault" && openable);
   const noRepo = $derived(screen === "vault" && !view?.repo);
   const views = [["overview", "Overview"], ["changes", "Changes"], ["code", "Code"], ["knowledge", "Knowledge"], ["vault", "Vault"]] as const;
+  const treeOpen = $derived(treeChoice ?? width >= 760);
+  function showTree(on: boolean) {
+    treeChoice = on;
+    focusLater(on ? "#hide-left" : "#show-left");
+  }
+  // Back from a note to its row, or to the list's heading.
+  function toList() {
+    treeChoice = true;
+    const row = "#tree .v-row[aria-pressed='true']";
+    focusLater(document.querySelector(row) ? row : document.querySelector("#vault-list-title") ? "#vault-list-title" : "#zone-all");
+  }
+  const tabTitle = (tab: View["tabs"][number]) => {
+    const name = views.find(([id]) => id === tab.screen)?.[1] ?? tab.screen;
+    return tab.label ? `${name}: ${tab.label}` : name;
+  };
   const repo = $derived(view?.repos.find((r) => r.name === view?.repo));
+  // Where the tab is: a note by its folders, anything else by its screen and label.
+  const crumbs = $derived.by(() => {
+    if (!view) return [];
+    if (screen === "vault" && view.vault_path) return view.vault_path.replace(/\.md$/, "").split("/");
+    const tab = view.tabs[view.active];
+    const name = views.find(([id]) => id === screen)?.[1] ?? screen;
+    return tab?.label ? [name, tab.label] : [name];
+  });
   const plain = (path: string) => path.replace(/^\\\\\?\\/, "");
   const sameHome = $derived(view && view.folder_origin !== "Default");
   const strip = $derived(
@@ -189,7 +244,7 @@
   });
 </script>
 
-<svelte:window onkeydown={shortcut} />
+<svelte:window onkeydown={shortcut} bind:innerWidth={width} />
 
 {#snippet command(text: string)}
   <p class="command">
@@ -200,6 +255,9 @@
     <p class="muted">Run it with the same RILTRA_HOME: <span class="mono">{view!.folder_path}</span></p>
   {/if}
 {/snippet}
+
+<Palette bind:this={palette} canNotes={openable} canCode={!!view?.repo && ready}
+  search={(text, mode) => { if (mode === null) treeChoice = true; call("tab_search", { text, mode }); }} />
 
 <nav class="rail" aria-label="Views" data-tauri-drag-region>
   {#each views as [id, label] (id)}
@@ -215,10 +273,41 @@
   <button id="settings" class="rail-end" title="Settings" aria-label="Settings" aria-expanded={settings} onclick={() => (settings = !settings)}><Icon name="settings" /></button>
 </nav>
 
+{#if view && openable && treeOpen}
+  {#key view.folder_path}<Tree {view} {call} clearSearch={() => (text = "")} hide={() => showTree(false)} />{/key}
+{/if}
+
 <div class="content">
+{#if view && openable}
+  <div class="tabstrip" data-tauri-drag-region>
+    {#if !treeOpen}<button id="show-left" class="icon" title="Show explorer" aria-label="Show explorer" onclick={() => showTree(true)}><Icon name="panel-left" /></button>{/if}
+    <div class="tabs-open" role="tablist" aria-label="Open tabs">
+    {#each view.tabs as tab, i}
+      <span class="tabslot" class:active={i === view.active}>
+        <button id={`wtab-${i}`} role="tab" aria-selected={i === view.active} title={tabTitle(tab)} onclick={() => call("tab_select", { index: i })}><Icon name={tab.screen} /><bdi>{tab.label ?? tabTitle(tab)}</bdi></button>
+        {#if view.tabs.length > 1}
+          <button id={`wtab-close-${i}`} class="icon" title="Close tab (Ctrl+W)" aria-label={`Close ${tabTitle(tab)}`} onclick={() => closeTab(i)}><Icon name="close" /></button>
+        {/if}
+      </span>
+    {/each}
+    </div>
+    <button id="tab-new" class="icon" title="New tab (Ctrl+T)" aria-label="New tab" onclick={newTab}>+</button>
+    {#if screen === "code" || screen === "knowledge"}
+      <button id="toggle-details" class="icon grow-left" title="Show or hide details" aria-label="Show or hide details" aria-pressed={detailsOpen} onclick={() => (detailsOpen = !detailsOpen)}><Icon name="panel-right" /></button>
+    {/if}
+  </div>
+{/if}
+
 <header data-tauri-drag-region>
-  <label>
-    Repository
+  <nav class="history" aria-label="Navigation history">
+    <button id="history-back" class="icon" title="Back (Alt+Left)" aria-label="Back" disabled={!view?.can_go_back} onclick={() => call("back")}>←</button>
+    <button id="history-forward" class="icon" title="Forward (Alt+Right)" aria-label="Forward" disabled={!view?.can_go_forward} onclick={() => call("forward")}>→</button>
+  </nav>
+  <span class="crumbs" data-tauri-drag-region title={crumbs.join(" / ")}>
+    {#each crumbs as part, i}{#if i}<span class="muted">/</span>{/if}<bdi class:muted={i < crumbs.length - 1}>{part}</bdi>{/each}
+  </span>
+  <label title={plain(repo?.root ?? "")}>
+    <span class="visually-hidden">Repository</span>
     <select
       id="repo"
       disabled={!ready}
@@ -229,16 +318,12 @@
       {#each view?.repos ?? [] as r (r.name)}<option value={r.name}>{r.name}</option>{/each}
     </select>
   </label>
-  <nav aria-label="Navigation history">
-    <button id="history-back" disabled={!view?.can_go_back} onclick={() => call("back")}>Back</button>
-    <button id="history-forward" disabled={!view?.can_go_forward} onclick={() => call("forward")}>Forward</button>
-  </nav>
   <form role="search" onsubmit={search}>
     <input
       id="query"
-      aria-label={vault ? "Search vault (Ctrl+K)" : notes ? "Search notes (Ctrl+K)" : "Search definitions (Ctrl+K)"}
+      aria-label={vault ? "Search vault (Ctrl+L)" : notes ? "Search notes (Ctrl+L)" : "Search definitions (Ctrl+L)"}
       aria-describedby={asPath ? "query-hint" : undefined}
-      placeholder={vault ? "Search vault (Ctrl+K)" : "Search (Ctrl+K)"}
+      placeholder={vault ? "Search vault (Ctrl+L)" : "Search (Ctrl+L)"}
       maxlength={asPath ? 4096 : 200}
       disabled={!view?.repo && !vault}
       bind:value={text}
@@ -258,7 +343,7 @@
     {/if}
     {#if asPath}<span id="query-hint" class="muted">Matched byte for byte</span>{/if}
   </form>
-  <span id="index-status" class="grow" data-tauri-drag-region>
+  <span id="index-status" data-tauri-drag-region>
     {#if view?.repo && !vault}
       Index:
       {view.status.state === "done"
@@ -311,9 +396,10 @@
   </section>
 {/if}
 
+<div class="tabarea" class:no-details={!detailsOpen}>
 {#if view && vault}
   <main id="workspace" tabindex="-1">
-    {#key view.folder_path}<Vault {view} {call} {searches} clearSearch={() => (text = "")} />{/key}
+    {#key view.folder_path}<Vault {view} {call} {toList} />{/key}
   </main>
 {:else if view && ready}
   {#if strip && view.repo}
@@ -336,7 +422,6 @@
     {#if !view.repo}
       <p>Choose a repository.</p>
     {:else}
-      <p class="muted mono">{plain(repo?.root ?? "")}</p>
       {#if screen === "code"}
         {#key view.repo}<Code {view} {call} {copy} follow={view.history_inspector} openNote={openLinked} />{/key}
       {:else if screen === "changes"}
@@ -363,4 +448,5 @@
     {/if}
   </main>
 {/if}
+</div>
 </div>

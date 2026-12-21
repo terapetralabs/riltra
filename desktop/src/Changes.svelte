@@ -53,8 +53,8 @@
     `${report.index_freshness.status}${report.index_freshness.reasons.length ? ` (${report.index_freshness.reasons.join(", ")})` : ""}`;
 </script>
 
-<div class="overview">
-  <section aria-labelledby="changes-title">
+<div class="changes cols">
+  <section class="results col" aria-labelledby="changes-title">
     <h2 id="changes-title" tabindex="-1">Changes</h2>
     <form id="scope-form" onsubmit={load}>
       <label>
@@ -113,6 +113,9 @@
       <p class="muted">{changes.disclaimer}</p>
     {/if}
 
+  </section>
+
+  <section class="col middle" aria-label="Test candidates">
     <h3>Test candidates</h3>
     {#if view.checks.state !== "done"}
       {#if view.checks.state === "queued" && view.changes.state === "loading"}<p class="muted">Waiting behind Changes.</p>{/if}
@@ -141,7 +144,7 @@
     {/if}
   </section>
 
-  <aside aria-label="Coverage">
+  <aside class="col" aria-label="Coverage">
     <h4>Coverage</h4>
     {#if checks}
       <p id="traversed">traversed_definitions {checks.changed.traversed_definitions} of total_definitions {checks.changed.total_definitions}</p>

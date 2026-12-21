@@ -17,7 +17,7 @@
   } = $props();
 
   let chosen = $state<{ list: number; index: number } | null>(null);
-  // Below 1200 px the detail replaces the results; "Back to results" brings them back.
+  // Below 760 px the detail replaces the results; "Back to results" brings them back.
   let away = $state(untrack(() => follow));
   // A definition chosen elsewhere may still be on its way when this view opens.
   let expected = untrack(() => follow);
@@ -78,11 +78,11 @@
   }
 </script>
 
-<div class="code" class:away>
-  <section id="results" class="results" aria-labelledby="results-title">
+<div class="code cols" class:away>
+  <section id="results" class="results col" aria-labelledby="results-title">
     <h2 id="results-title" tabindex="-1">Results</h2>
     {#if !view.query}
-      <p class="muted">Search a definition with the box above (Ctrl+K), then press Enter.</p>
+      <p class="muted">Search a definition with the box above (Ctrl+L), then press Enter.</p>
     {:else if repair}
       <p id="search-state" class="warn">{repair.message}</p>
       <p class="command"><code>{repair.command}</code> <button onclick={() => copy(repair.command!)}>Copy command</button></p>
@@ -127,5 +127,7 @@
       <button id="back" class="back" onclick={back}>Back to results</button>
       <Detail {view} {call} {copy} {openNote} />
     </section>
+  {:else if rows.length}
+    <section class="detail col middle"><p class="muted">Choose a result on the left.</p></section>
   {/if}
 </div>

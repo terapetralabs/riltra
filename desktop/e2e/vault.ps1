@@ -68,12 +68,13 @@ function Test-Vault {
     New-Item -ItemType Directory $vh, $notes | Out-Null
     @{ data_folder = $vh } | ConvertTo-Json | Set-Content (Join-Path $data 'preference.json')
 
-    function Rows { Page-Eval "[...document.querySelectorAll('.v-row')].map(e => e.title).join('\n')" }
+    # The paged list, or the folders of one zone.
+    function Rows($ids) { Page-Eval "[...document.querySelectorAll('[id^=$ids]')].map(e => e.title).join('\n')" }
     # The rows on screen are the paths the core gives, in its order. An empty answer fails.
-    function Check-Rows($name, $answer) {
+    function Check-Rows($name, $answer, $ids = 'vault-row-') {
         $want = @($answer.notes.path) -join "`n"
-        $same = [bool]$want -and [bool](Wait-Until { if ((Rows) -ceq $want) { $true } })
-        Check "$at : $name" $same ("{0} rows, core {1}" -f @((Rows) -split "`n" | Where-Object { $_ }).Count, @($answer.notes).Count)
+        $same = [bool]$want -and [bool](Wait-Until { if ((Rows $ids) -ceq $want) { $true } })
+        Check "$at : $name" $same ("{0} rows, core {1}" -f @((Rows $ids) -split "`n" | Where-Object { $_ }).Count, @($answer.notes).Count)
     }
     # Keyboard only: reach the control, then press it.
     function Use($name, $test) {
@@ -128,22 +129,22 @@ function Test-Vault {
     Check-Rows 'a project filters the list' (Core-Vault list --project semantic --limit 50)
     Use 'All projects' "!!e.closest('.v-projects li') && e.textContent.trim() === 'All projects'"
     Use 'zone Wiki' "e.id === 'zone-Wiki'"
-    Check-Rows 'a zone filters the list' (Core-Vault list --zone Wiki --limit 50)
+    Check-Rows 'a zone shows its notes in folders' (Core-Vault list --zone Wiki --limit 1000) 'tree-Wiki-'
 
     # --- open a note, and Esc back to its row ---
     $second = (Core-Vault list --zone Wiki).notes[1].path
-    Use 'the second Wiki row' "e.id === 'vault-row-1'"
+    Use 'the second Wiki row' "e.id === 'tree-Wiki-1'"
     Check "$at : the note opens as sent and takes focus" (Opened (Core-Vault read $second)) (Text 'vault-note-title')
     Key 'Escape'
-    Check "$at : Esc returns focus to the row it came from" (Has "document.activeElement.id === 'vault-row-1'") (Focused)
+    Check "$at : Esc returns focus to the row it came from" (Has "document.activeElement.id === 'tree-Wiki-1'") (Focused)
 
     Use 'zone Workspace' "e.id === 'zone-Workspace'"
     $hostile = 'Workspace/Catatan jahat.md'
-    Check-Rows 'the Workspace zone' (Core-Vault list --zone Workspace --limit 50)
-    Use 'the hostile note' "e.id === 'vault-row-0'"
+    Check-Rows 'the Workspace zone' (Core-Vault list --zone Workspace --limit 1000) 'tree-Workspace-'
+    Use 'the hostile note' "e.id === 'tree-Workspace-0'"
     $read = Core-Vault read $hostile
     Check "$at : markup, script and link are all there as text" ((Opened $read) -and $read.content.Contains('<script>alert(1)</script>') -and $read.content.Contains('<img src=x') -and $read.content.Contains('http://example.invalid/page')) (Text 'vault-content')
-    $made = ':is(#vault-content, #vault-note-title, .v-detail, .v-tree) :is(script, img, a, b)'
+    $made = ':is(#vault-content, #vault-note-title, .v-detail, #tree) :is(script, img, a, b)'
     Check "$at : control, a link inside the note is found and one outside is not" (Page-Eval "(() => { const found = () => !!document.querySelector('$made'); const a = document.createElement('a'); document.querySelector('header').append(a); const outside = found(); document.getElementById('vault-content').append(a); const inside = found(); a.remove(); return inside && !outside })()")
     Check "$at : note text builds no script, image, link or markup" (-not (Page-Eval "!!document.querySelector('$made')"))
     Shot 'vault-2-hostile'
@@ -161,7 +162,7 @@ function Test-Vault {
     Use 'the backlink' "!!($back)?.contains(e) && e.textContent === '$hostile'"
     Check "$at : the backlink opens its note" (Opened $read) (Text 'vault-note-title')
     Key 'Escape'
-    Check "$at : Esc after following links returns focus to the first row" (Has "document.activeElement.id === 'vault-row-0'") (Focused)
+    Check "$at : Esc after following links returns focus to the open note's row" (Has "document.activeElement.id === 'tree-Workspace-0'") (Focused)
 
     # --- search and its pages ---
     Submit-Search 'pengisi'

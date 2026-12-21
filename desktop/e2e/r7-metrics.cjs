@@ -15,7 +15,7 @@ function call(method, params) { const id=++seq; return new Promise((resolve,reje
 async function evaluate(expression) { const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true}); if(r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails)); return r.result.value; }
 async function key(name, mods=0) { const codeMap={Tab:9,Enter:13,Home:36,ArrowDown:40,k:75}; const letter=/^[a-z]$/.test(name); const vk=letter?name.toUpperCase().charCodeAt(0):codeMap[name]; const event={key:name,code:letter?'Key'+name.toUpperCase():name,windowsVirtualKeyCode:vk,modifiers:mods}; const down={...event,type:'keyDown'}; if(name==='Enter') down.text='\r'; else if(letter && !mods) down.text=name; await call('Input.dispatchKeyEvent',down); await call('Input.dispatchKeyEvent',{...event,type:'keyUp'}); await sleep(25); }
 async function tabTo(id) { for(let i=0;i<100;i++){if(await evaluate(`document.activeElement?.id === ${JSON.stringify(id)}`))return; await key('Tab');} throw new Error('focus not reachable: '+id); }
-async function navTo(id) { await key('k',2); for(let i=0;i<12;i++){if(await evaluate(`document.activeElement?.id === ${JSON.stringify(id)}`))return; await key('Tab',8);} throw new Error('navigation focus not reachable: '+id); }
+async function navTo(id) { await key('l',2); for(let i=0;i<12;i++){if(await evaluate(`document.activeElement?.id === ${JSON.stringify(id)}`))return; await key('Tab',8);} throw new Error('navigation focus not reachable: '+id); }
 async function selectRepo(name) {
  const started=performance.now(), startedAt=new Date().toISOString(), transitions=[];
  const snapshot=async()=>evaluate(`(async () => { const view=await window.__TAURI_INTERNALS__.invoke("view"); return ({
@@ -70,7 +70,7 @@ function mcp(repo,anchor) { return new Promise((resolve,reject)=>{ const env={..
   await wait(()=>evaluate("!!document.getElementById('query') && !document.querySelector('button[id^=cancel-]')"),40000);memory('idle',repo);
   let anchor;
   for(let i=0;i<30;i++){
-   await key('k',2); for(const ch of 'map') await key(ch);await arm('search','map');await key('Enter');const search=await result();
+   await key('l',2); for(const ch of 'map') await key(ch);await arm('search','map');await key('Enter');const search=await result();
    await tabTo('result-0');await arm('detail','map');await key('Enter');const detail=await result();
    const location=await evaluate("document.getElementById('detail-title')?.innerText ?? ''"); const m=location.match(/^(.*):(\d+):(\d+)$/);if(!m)throw new Error('detail anchor unavailable: '+location);anchor={path:m[1],line:Number(m[2]),col:Number(m[3])};
    append({kind:'ui',repo,iteration:i+1,search,detail,anchor});

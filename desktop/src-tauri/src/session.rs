@@ -24,6 +24,9 @@ use crate::CORE_VERSION;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
+    TreeScratch,
+    TreeWorkspace,
+    TreeWiki,
     Folder,
     Status,
     Map,
@@ -91,6 +94,27 @@ struct Location {
     binding: Option<u64>,
     inspector: bool,
     area: Option<String>,
+    vault_path: Option<String>,
+}
+
+/// A tab that is not on screen. The slot of the active one is only a placeholder.
+struct Tab {
+    history: Vec<Location>,
+    position: Option<usize>,
+    info: TabInfo,
+}
+
+impl Tab {
+    fn new(screen: Screen) -> Tab {
+        Tab {
+            history: Vec::new(),
+            position: None,
+            info: TabInfo {
+                screen,
+                label: None,
+            },
+        }
+    }
 }
 
 /// Search by definition name, or by words (`riltra_code_query`).
@@ -225,10 +249,42 @@ pub enum VaultRef {
     /// One path of a link of the open note.
     Link,
     Backlink,
+    /// A row of a zone's tree.
+    Scratch,
+    Workspace,
+    Wiki,
 }
 
+/// Every panel that belongs to the place a tab shows.
+const OF_TAB: [Target; 15] = [
+    Target::Status,
+    Target::Map,
+    Target::Search,
+    Target::Detail,
+    Target::Callers,
+    Target::Callees,
+    Target::Impact,
+    Target::Changes,
+    Target::Checks,
+    Target::Notes,
+    Target::Note,
+    Target::Outbound,
+    Target::Inbound,
+    Target::VaultNote,
+    Target::VaultLinks,
+];
+
+/// The tree of each zone, in `ZONES` order.
+const TREES: [Target; 3] = [Target::TreeScratch, Target::TreeWorkspace, Target::TreeWiki];
+/// The core's largest page, and how many notes of a zone a tree shows at most.
+const TREE_PAGE: usize = 1000;
+const TREE_MAX: usize = 2000;
+
 /// The vault is global: its panels do not belong to the repository on screen.
-const OF_VAULT: [Target; 4] = [
+const OF_VAULT: [Target; 7] = [
+    Target::TreeScratch,
+    Target::TreeWorkspace,
+    Target::TreeWiki,
     Target::VaultStatus,
     Target::VaultList,
     Target::VaultNote,
@@ -283,6 +339,13 @@ pub struct Repo {
     pub root: String,
 }
 
+/// One tab of the window. The label is what its place was asked about; none is invented.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TabInfo {
+    pub screen: Screen,
+    pub label: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct View {
     /// Grows with every snapshot; the window drops older ones.
@@ -327,6 +390,10 @@ pub struct View {
     pub vault_path: Option<String>,
     pub vault_note: Panel,
     pub vault_links: Panel,
+    pub tabs: Vec<TabInfo>,
+    pub active: usize,
+    /// Every note of a zone, in `ZONES` order, for the folder tree.
+    pub vault_tree: [Panel; 3],
 }
 
 #[derive(Clone)]
@@ -448,6 +515,23 @@ pub enum Cmd {
         index: usize,
         path: usize,
     },
+    /// Open a tab after the active one and go there.
+    TabNew(Screen),
+    TabSelect(usize),
+    TabClose(usize),
+    TabMove {
+        from: usize,
+        to: usize,
+    },
+    /// Ask for the vault's counts and projects without leaving the screen.
+    VaultShow,
+    /// Load the notes of one zone for its folder tree.
+    VaultTree(String),
+    /// A search in a tab of its own: code by `mode`, vault notes without one.
+    TabSearch {
+        text: String,
+        mode: Option<Mode>,
+    },
     /// Replace the request timeout (tests).
     Timeout(Duration),
     Shutdown,
@@ -533,6 +617,10 @@ struct Session<E: Fn(View)> {
     selector: Option<Value>,
     definition_history: Vec<Location>,
     definition_position: Option<usize>,
+    tabs: Vec<Tab>,
+    active: usize,
+    /// Rows of each tree so far, while its pages arrive.
+    tree_rows: [Vec<Value>; 3],
     notes_page: Page,
     vault_page: Page,
     /// What the note panel was asked about: `id`, and `revision` unless it is the head.
@@ -544,7 +632,153 @@ struct Session<E: Fn(View)> {
 impl<E: Fn(View)> Session<E> {
     fn publish(&mut self) {
         self.view.seq += 1;
+        let shown = self.info();
+        self.view.tabs = self.tabs.iter().map(|t| t.info.clone()).collect();
+        self.view.tabs[self.active] = shown;
+        self.view.active = self.active;
         (self.emit)(self.view.clone());
+    }
+
+    /// The vault needs a readable data folder, every other place a repository.
+    fn reachable(&self, screen: Screen) -> bool {
+        match screen {
+            Screen::Vault => matches!(self.view.folder, FolderState::Ready | FolderState::Empty),
+            _ => self.view.repo.is_some(),
+        }
+    }
+
+    /// Show a place of this tab and ask for what it does not have yet.
+    async fn go(&mut self, screen: Screen) {
+        match screen {
+            Screen::Overview => {
+                if self.view.map == Panel::Idle {
+                    self.enqueue(Target::Map);
+                }
+            }
+            Screen::Changes => {
+                if self.view.changeset.is_none() {
+                    self.view.changeset = Some(Changeset {
+                        scope: Scope::All,
+                        base: None,
+                    });
+                }
+                if self.view.changes == Panel::Idle {
+                    self.enqueue(Target::Changes);
+                }
+                if self.view.checks == Panel::Idle {
+                    self.enqueue(Target::Checks);
+                }
+            }
+            Screen::Code => {
+                if matches!(self.view.impact, Panel::Queued | Panel::Loading) {
+                    self.drop_panels(&[Target::Impact]).await;
+                }
+                self.view.code_tab = CodeTab::Relations;
+                if self.view.query.is_some() && self.view.search == Panel::Idle {
+                    self.enqueue(Target::Search);
+                }
+                if self.selector.is_some() && self.view.detail == Panel::Idle {
+                    self.enqueue(Target::Detail);
+                }
+            }
+            Screen::Vault => self.ask_vault(),
+            Screen::Knowledge => {
+                if self.view.note_query.is_some() && self.view.notes == Panel::Idle {
+                    self.enqueue(Target::Notes);
+                }
+                if self.view.note_binding.is_some()
+                    && self.selector.is_some()
+                    && self.view.detail == Panel::Idle
+                {
+                    self.enqueue(Target::Detail);
+                }
+                if self.note_selector.is_some() && self.view.note == Panel::Idle {
+                    self.enqueue(Target::Note);
+                }
+            }
+        }
+        self.remember(screen, false);
+        self.publish();
+    }
+
+    /// What the tab strip says about the tab on screen.
+    fn info(&self) -> TabInfo {
+        let text = |v: &Value| v.as_str().map(String::from);
+        let label = match self.view.screen {
+            Screen::Overview => self.view.selected_area.clone(),
+            Screen::Changes => None,
+            Screen::Code => self
+                .selector
+                .as_ref()
+                .and_then(|s| text(&s["target"]).or_else(|| text(&s["path"])))
+                .or_else(|| self.view.query.as_ref().map(|q| q.text.clone())),
+            Screen::Knowledge => self.view.note_query.as_ref().map(|q| q.text.clone()),
+            Screen::Vault => self.view.vault_path.as_ref().map(|path| {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                name.strip_suffix(".md").unwrap_or(name).to_string()
+            }),
+        };
+        TabInfo {
+            screen: self.view.screen,
+            label,
+        }
+    }
+
+    /// Put the tab on screen away: its history is what brings it back.
+    fn stash(&mut self) {
+        let info = self.info();
+        self.tabs[self.active] = Tab {
+            history: std::mem::take(&mut self.definition_history),
+            position: self.definition_position.take(),
+            info,
+        };
+    }
+
+    /// Everything a tab holds is dropped, so no panel of one tab is shown in another.
+    /// The vault status and list are the window's own and stay.
+    async fn fresh(&mut self, screen: Screen) {
+        self.reset(screen).await;
+        if self.reachable(screen) {
+            self.go(screen).await;
+        } else {
+            self.publish();
+        }
+    }
+
+    /// An empty tab of one kind; nothing is published until something is put in it.
+    async fn reset(&mut self, screen: Screen) {
+        self.drop_panels(&OF_TAB).await;
+        self.forget();
+        self.view.vault_path = None;
+        self.view.history_move += 1;
+        self.view.screen = screen;
+        if self.view.repo.is_some() {
+            self.enqueue(Target::Status);
+        }
+    }
+
+    async fn show_tab(&mut self, index: usize) {
+        self.active = index;
+        let history = std::mem::take(&mut self.tabs[index].history);
+        match self.tabs[index].position {
+            Some(position) if position < history.len() => {
+                self.definition_history = history;
+                self.restore(position).await;
+            }
+            _ => self.fresh(self.tabs[index].info.screen).await,
+        }
+    }
+
+    /// Another repository: a tab keeps its kind, and only the vault places stay, which
+    /// belong to no repository.
+    fn leave_tabs(&mut self) {
+        for tab in &mut self.tabs {
+            tab.history.retain(|l| l.screen == Screen::Vault);
+            tab.position = tab.history.len().checked_sub(1);
+            if tab.info.screen != Screen::Vault {
+                tab.info.label = None;
+            }
+        }
     }
 
     fn remember(&mut self, screen: Screen, inspector: bool) {
@@ -559,6 +793,7 @@ impl<E: Fn(View)> Session<E> {
             binding: self.view.note_binding,
             inspector,
             area: self.view.selected_area.clone(),
+            vault_path: self.view.vault_path.clone(),
         };
         let keep = self.definition_position.map_or(0, |n| n + 1);
         self.definition_history.truncate(keep);
@@ -595,6 +830,12 @@ impl<E: Fn(View)> Session<E> {
             Target::Inbound,
         ])
         .await;
+        // Another place may hold another note, or none: never keep the one on screen.
+        if self.view.vault_path != location.vault_path || location.screen == Screen::Vault {
+            self.drop_panels(&[Target::VaultNote, Target::VaultLinks])
+                .await;
+            self.view.vault_path = location.vault_path;
+        }
         self.definition_position = Some(position);
         self.view.history_move += 1;
         self.view.navigation_generation += 1;
@@ -669,6 +910,9 @@ impl<E: Fn(View)> Session<E> {
             Target::VaultList => Some(&mut self.view.vault_list),
             Target::VaultNote => Some(&mut self.view.vault_note),
             Target::VaultLinks => Some(&mut self.view.vault_links),
+            Target::TreeScratch => Some(&mut self.view.vault_tree[0]),
+            Target::TreeWorkspace => Some(&mut self.view.vault_tree[1]),
+            Target::TreeWiki => Some(&mut self.view.vault_tree[2]),
         }
     }
 
@@ -765,6 +1009,12 @@ impl<E: Fn(View)> Session<E> {
         Some(json!({ "id": note["id"], "revision": note["revision"] }))
     }
 
+    fn ask_vault_status(&mut self) {
+        if self.view.vault_status == Panel::Idle {
+            self.enqueue(Target::VaultStatus);
+        }
+    }
+
     /// What the vault screen has not asked for yet.
     fn ask_vault(&mut self) {
         // The links are asked for once the note is there.
@@ -798,6 +1048,14 @@ impl<E: Fn(View)> Session<E> {
                 .get(path)?,
             VaultRef::Backlink => {
                 Self::shown_data(&self.view.vault_links, list)?["backlinks"].get(index)?
+            }
+            VaultRef::Scratch | VaultRef::Workspace | VaultRef::Wiki => {
+                let zone = match from {
+                    VaultRef::Scratch => 0,
+                    VaultRef::Workspace => 1,
+                    _ => 2,
+                };
+                &Self::shown_data(&self.view.vault_tree[zone], list)?["notes"].get(index)?["path"]
             }
         };
         named.as_str().map(String::from)
@@ -967,7 +1225,21 @@ impl<E: Fn(View)> Session<E> {
         if self.flight.as_ref().is_some_and(|f| !stays(&f.target)) {
             self.stop().await;
         }
+        // Its history is not in `tabs`: keep its vault places as the other tabs keep theirs.
+        let mut history = std::mem::take(&mut self.definition_history);
+        let kept = self.definition_position.map_or(0, |p| {
+            history[..=p]
+                .iter()
+                .filter(|l| l.screen == Screen::Vault)
+                .count()
+        });
+        history.retain(|l| l.screen == Screen::Vault);
         self.forget();
+        self.leave_tabs();
+        self.definition_position = kept.checked_sub(1);
+        self.view.can_go_back = kept > 1;
+        self.view.can_go_forward = kept > 0 && kept < history.len();
+        self.definition_history = history;
     }
 
     fn forget(&mut self) {
@@ -1011,6 +1283,8 @@ impl<E: Fn(View)> Session<E> {
         self.view.repos.clear();
         self.view.repo = None;
         self.forget();
+        self.tabs = vec![Tab::new(self.view.screen)];
+        self.active = 0;
         self.view.vault_status = Panel::Idle;
         self.view.vault_query = VaultQuery::default();
         self.view.vault_list = Panel::Idle;
@@ -1018,6 +1292,7 @@ impl<E: Fn(View)> Session<E> {
         self.view.vault_path = None;
         self.view.vault_note = Panel::Idle;
         self.view.vault_links = Panel::Idle;
+        self.view.vault_tree = [Panel::Idle, Panel::Idle, Panel::Idle];
 
         let saved = self.saved.clone();
         let choice = folder::resolve(
@@ -1120,6 +1395,33 @@ impl<E: Fn(View)> Session<E> {
                 }
                 Cmd::OpenNote { from, list, index }
             }
+            // Refused before the tab is made, so no empty tab is left behind.
+            Cmd::TabSearch { text, mode } => {
+                let text = text.trim().to_string();
+                let screen = if mode.is_some() {
+                    Screen::Code
+                } else {
+                    Screen::Vault
+                };
+                let valid = !text.is_empty()
+                    && text.chars().count() <= 200
+                    && !text.chars().any(char::is_control);
+                if !valid || !self.reachable(screen) {
+                    return;
+                }
+                self.stash();
+                self.active += 1;
+                self.tabs.insert(self.active, Tab::new(screen));
+                self.reset(screen).await;
+                match mode {
+                    Some(mode) => Cmd::Search { text, mode },
+                    None => {
+                        self.ask_vault_status();
+                        self.remember(Screen::Vault, false);
+                        Cmd::VaultSearch(text)
+                    }
+                }
+            }
             other => other,
         };
         match cmd {
@@ -1144,7 +1446,10 @@ impl<E: Fn(View)> Session<E> {
                     self.enqueue(Target::Changes);
                     self.enqueue(Target::Checks);
                 }
-                self.remember(self.view.screen, false);
+                // A vault place kept above is already the one on screen.
+                if self.view.screen != Screen::Vault || self.definition_position.is_none() {
+                    self.remember(self.view.screen, false);
+                }
                 self.publish();
             }
             Cmd::Reload if self.view.screen == Screen::Vault => {
@@ -1342,66 +1647,49 @@ impl<E: Fn(View)> Session<E> {
                 }
             }
             Cmd::Navigate(screen) => {
-                // The vault needs a readable data folder, not a repository.
-                let reachable = match screen {
-                    Screen::Vault => {
-                        matches!(self.view.folder, FolderState::Ready | FolderState::Empty)
-                    }
-                    _ => self.view.repo.is_some(),
-                };
-                if !reachable || self.view.screen == screen {
+                if self.reachable(screen) && self.view.screen != screen {
+                    self.go(screen).await;
+                }
+            }
+            Cmd::TabNew(screen) => {
+                if self.reachable(screen) {
+                    self.stash();
+                    self.active += 1;
+                    self.tabs.insert(self.active, Tab::new(screen));
+                    self.fresh(screen).await;
+                }
+            }
+            Cmd::TabSelect(index) => {
+                if index < self.tabs.len() && index != self.active {
+                    self.stash();
+                    self.show_tab(index).await;
+                }
+            }
+            Cmd::TabClose(index) => {
+                if self.tabs.len() < 2 || index >= self.tabs.len() {
                     return;
                 }
-                match screen {
-                    Screen::Overview => {
-                        if self.view.map == Panel::Idle {
-                            self.enqueue(Target::Map);
-                        }
-                    }
-                    Screen::Changes => {
-                        if self.view.changeset.is_none() {
-                            self.view.changeset = Some(Changeset {
-                                scope: Scope::All,
-                                base: None,
-                            });
-                        }
-                        if self.view.changes == Panel::Idle {
-                            self.enqueue(Target::Changes);
-                        }
-                        if self.view.checks == Panel::Idle {
-                            self.enqueue(Target::Checks);
-                        }
-                    }
-                    Screen::Code => {
-                        if matches!(self.view.impact, Panel::Queued | Panel::Loading) {
-                            self.drop_panels(&[Target::Impact]).await;
-                        }
-                        self.view.code_tab = CodeTab::Relations;
-                        if self.view.query.is_some() && self.view.search == Panel::Idle {
-                            self.enqueue(Target::Search);
-                        }
-                        if self.selector.is_some() && self.view.detail == Panel::Idle {
-                            self.enqueue(Target::Detail);
-                        }
-                    }
-                    Screen::Vault => self.ask_vault(),
-                    Screen::Knowledge => {
-                        if self.view.note_query.is_some() && self.view.notes == Panel::Idle {
-                            self.enqueue(Target::Notes);
-                        }
-                        if self.view.note_binding.is_some()
-                            && self.selector.is_some()
-                            && self.view.detail == Panel::Idle
-                        {
-                            self.enqueue(Target::Detail);
-                        }
-                        if self.note_selector.is_some() && self.view.note == Panel::Idle {
-                            self.enqueue(Target::Note);
-                        }
-                    }
+                self.tabs.remove(index);
+                if index == self.active {
+                    self.show_tab(index.min(self.tabs.len() - 1)).await;
+                } else {
+                    self.active -= usize::from(index < self.active);
+                    self.publish();
                 }
-                self.remember(screen, false);
-                self.publish();
+            }
+            Cmd::TabMove { from, to } => {
+                if from != to && from < self.tabs.len() && to < self.tabs.len() {
+                    let tab = self.tabs.remove(from);
+                    self.tabs.insert(to, tab);
+                    if self.active == from {
+                        self.active = to;
+                    } else if from < self.active && to >= self.active {
+                        self.active -= 1;
+                    } else if from > self.active && to <= self.active {
+                        self.active += 1;
+                    }
+                    self.publish();
+                }
             }
             Cmd::SetCodeTab { tab, list } => {
                 if self.view.screen != Screen::Code
@@ -1522,11 +1810,38 @@ impl<E: Fn(View)> Session<E> {
                 if let Some(named) = self.vault_named(from, list, index, path) {
                     self.drop_panels(&[Target::VaultNote, Target::VaultLinks])
                         .await;
+                    // A first note still has a page to go back to: the vault with none.
+                    if self.definition_history.is_empty() {
+                        self.view.vault_path = None;
+                        self.remember(Screen::Vault, false);
+                    }
                     self.view.vault_path = Some(named);
+                    self.remember(Screen::Vault, true);
                     self.enqueue(Target::VaultNote);
                     self.publish();
                 }
             }
+            Cmd::VaultShow => {
+                if self.reachable(Screen::Vault) && self.view.vault_status == Panel::Idle {
+                    self.enqueue(Target::VaultStatus);
+                    self.publish();
+                }
+            }
+            Cmd::VaultTree(zone) => {
+                let Some(zone) = ZONES.iter().position(|z| *z == zone) else {
+                    return;
+                };
+                let asked = matches!(
+                    self.view.vault_tree[zone],
+                    Panel::Done { .. } | Panel::Queued | Panel::Loading
+                );
+                if self.reachable(Screen::Vault) && !asked {
+                    self.tree_rows[zone].clear();
+                    self.enqueue(TREES[zone]);
+                    self.publish();
+                }
+            }
+            Cmd::TabSearch { .. } => unreachable!("made a search above"),
             Cmd::Timeout(timeout) => self.config.timeout = timeout,
             Cmd::Shutdown => unreachable!("handled by the loop"),
         }
@@ -1687,6 +2002,15 @@ impl<E: Fn(View)> Session<E> {
                 }
                 ("riltra_note_list", args)
             }
+            Target::TreeScratch | Target::TreeWorkspace | Target::TreeWiki => {
+                let zone = TREES.iter().position(|t| *t == target).unwrap_or(0);
+                let have = self.tree_rows[zone].len();
+                (
+                    "riltra_note_list",
+                    json!({ "zone": ZONES[zone], "offset": have,
+                        "limit": TREE_PAGE.min(TREE_MAX - have) }),
+                )
+            }
             Target::VaultNote => ("riltra_note_read", json!({ "path": self.view.vault_path })),
             Target::VaultLinks => ("riltra_note_links", json!({ "path": self.view.vault_path })),
         };
@@ -1808,13 +2132,20 @@ impl<E: Fn(View)> Session<E> {
                 | Target::VaultStatus
                 | Target::VaultList
                 | Target::VaultNote
-                | Target::VaultLinks => Some(IndexState::NotApplicable),
+                | Target::VaultLinks
+                | Target::TreeScratch
+                | Target::TreeWorkspace
+                | Target::TreeWiki => Some(IndexState::NotApplicable),
             };
             let repair = match target {
                 Target::Status => verdict::repair_of_status(&payload),
                 Target::Map => verdict::repair_of_map(&payload),
                 _ => None,
             };
+            if let Some(zone) = TREES.iter().position(|t| *t == target) {
+                self.grow_tree(zone, &payload);
+                return self.publish();
+            }
             match index {
                 Some(index) => self.accept(target, index, Some(payload), repair),
                 None => self.accept_repos(&payload),
@@ -1853,6 +2184,29 @@ impl<E: Fn(View)> Session<E> {
             repair,
         };
         self.set(target, done);
+    }
+
+    /// Add a page to a tree, and ask for the next one while there is one under the cap.
+    fn grow_tree(&mut self, zone: usize, payload: &Value) {
+        let Some(notes) = payload["notes"].as_array() else {
+            return self.fail(TREES[zone], "invalid_response", "no note list");
+        };
+        let rows = &mut self.tree_rows[zone];
+        rows.extend(
+            notes
+                .iter()
+                .map(|n| json!({ "path": n["path"], "title": n["title"] })),
+        );
+        let more = payload["truncated"] == true;
+        if more && !notes.is_empty() && rows.len() < TREE_MAX {
+            return self.enqueue(TREES[zone]);
+        }
+        let data = json!({
+            "notes": std::mem::take(rows),
+            "total": payload["total"], "truncated": more,
+            "complete": payload["complete"], "omitted": payload["omitted"],
+        });
+        self.accept(TREES[zone], IndexState::NotApplicable, Some(data), None);
     }
 
     fn accept_repos(&mut self, payload: &Value) {
@@ -1936,6 +2290,9 @@ pub async fn run(
         vault_path: None,
         vault_note: Panel::Idle,
         vault_links: Panel::Idle,
+        tabs: Vec::new(),
+        active: 0,
+        vault_tree: [Panel::Idle, Panel::Idle, Panel::Idle],
     };
     let mut session = Session {
         config,
@@ -1950,6 +2307,9 @@ pub async fn run(
         selector: None,
         definition_history: Vec::new(),
         definition_position: None,
+        tabs: vec![Tab::new(Screen::Overview)],
+        active: 0,
+        tree_rows: Default::default(),
         notes_page: Page::default(),
         vault_page: Page::default(),
         note_selector: None,

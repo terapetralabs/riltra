@@ -291,6 +291,41 @@ fn vault_open(
     )
 }
 
+#[tauri::command]
+fn vault_show(app: State<'_, App>) -> Result<(), String> {
+    send(&app, Cmd::VaultShow)
+}
+
+#[tauri::command]
+fn vault_tree(app: State<'_, App>, zone: String) -> Result<(), String> {
+    send(&app, Cmd::VaultTree(zone))
+}
+
+#[tauri::command]
+fn tab_search(app: State<'_, App>, text: String, mode: Option<Mode>) -> Result<(), String> {
+    send(&app, Cmd::TabSearch { text, mode })
+}
+
+#[tauri::command]
+fn tab_new(app: State<'_, App>, screen: Screen) -> Result<(), String> {
+    send(&app, Cmd::TabNew(screen))
+}
+
+#[tauri::command]
+fn tab_select(app: State<'_, App>, index: usize) -> Result<(), String> {
+    send(&app, Cmd::TabSelect(index))
+}
+
+#[tauri::command]
+fn tab_close(app: State<'_, App>, index: usize) -> Result<(), String> {
+    send(&app, Cmd::TabClose(index))
+}
+
+#[tauri::command]
+fn tab_move(app: State<'_, App>, from: usize, to: usize) -> Result<(), String> {
+    send(&app, Cmd::TabMove { from, to })
+}
+
 /// Save the choice, then switch. A choice that cannot be saved is not applied.
 fn apply(app: &App, chosen: Option<PathBuf>) -> Result<(), String> {
     let preference = {
@@ -359,6 +394,13 @@ fn main() {
             vault_page,
             vault_search,
             vault_open,
+            vault_show,
+            vault_tree,
+            tab_search,
+            tab_new,
+            tab_select,
+            tab_close,
+            tab_move,
             again,
             retry,
             cancel,

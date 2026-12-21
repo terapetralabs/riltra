@@ -45,7 +45,6 @@ input#query { width: 16em; max-width: 100%; }
 pre { margin: 0; padding: 8px; overflow: auto; max-height: 50vh; background: var(--canvas); border: 1px solid var(--line); tab-size: 4; font-family: ui-monospace, Consolas, monospace; }
 h2[tabindex] { overflow-wrap: anywhere; }
 dd { overflow-wrap: anywhere; }
-/* Narrow: one thing at a time. The detail replaces the results until "Back to results". */
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
 .tabs [aria-pressed="true"] { border-color: var(--accent); background: var(--selected); }
 .edge { border-bottom: 1px solid var(--line); padding: 4px 0; overflow-wrap: anywhere; }
@@ -55,18 +54,11 @@ bdi { overflow-wrap: anywhere; }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; border: 0; margin: 0 0 8px; padding: 0; min-width: 0; }
 .hit { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; margin-bottom: 4px; }
 .hit .row { flex: 1 1 12em; width: auto; min-width: 0; margin: 0; }
-.code, .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; }
+/* Narrow: one thing at a time. The detail replaces the results until "Back to results". */
+.code, .body, .overview, .changes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; }
 .code.away .results { display: none; }
 .code:not(.away) .detail { display: none; }
-.overview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 aside { background: var(--chrome); padding: 0 16px 16px; border: 1px solid var(--line); }
-@media (min-width: 1200px) {
-  .overview { grid-template-columns: minmax(0, 1fr) 320px; }
-  .code { grid-template-columns: minmax(240px, 1fr) minmax(0, 3fr); }
-  .body { grid-template-columns: minmax(0, 1fr) 320px; }
-  .code.away .results, .code:not(.away) .detail { display: block; }
-  .back { display: none; }
-}
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A thin rail of views on the left, the page beside it. */
 #app { display: flex; min-height: 100vh; }
@@ -78,7 +70,13 @@ aside { background: var(--chrome); padding: 0 16px 16px; border: 1px solid var(-
 .rail-end { margin-top: auto; }
 .content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 /* The header is the title bar; the window buttons sit in its right corner. */
-header { padding: 4px 150px 4px 12px; user-select: none; }
+header { padding: 3px 8px; gap: 6px; user-select: none; font-size: 13px; background: var(--panel); }
+header button, header select, header input { font-size: 13px; padding: 2px 8px; }
+header input#query { width: 12em; }
+.content > header:first-child { padding-right: 150px; }
+.history { flex: none; flex-wrap: nowrap; gap: 0; }
+header .history button { padding: 0; }
+.crumbs { flex: 1; min-width: 6em; display: flex; gap: 6px; overflow: hidden; white-space: nowrap; }
 .win { position: fixed; top: 0; right: 0; display: flex; z-index: 2; }
 .win button { display: inline-flex; align-items: center; justify-content: center; width: 46px; height: 32px; padding: 0; background: transparent; border: 0; border-radius: 0; }
 .win button:hover { background: var(--line); }
@@ -120,4 +118,77 @@ header { padding: 4px 150px 4px 12px; user-select: none; }
   .vault.no-right { grid-template-columns: 200px minmax(0, 1fr); }
   .vault.no-left.no-right { grid-template-columns: minmax(0, 1fr); }
 }
+/* Every view reads left to right: pick, read, details. Each column scrolls by itself. */
+.cols h2, .cols h3 { font-size: 14px; margin: 8px 0; }
+.cols h4 { font-size: 12px; color: var(--muted); margin: 12px 0 4px; }
+.cols .row { padding: 2px 6px; margin: 0; }
+.cols .row:not([aria-pressed="true"]) { border-color: transparent; }
+.cols dl { grid-template-columns: fit-content(50%) minmax(0, 1fr); gap: 2px 8px; }
+.cols .col { min-width: 0; overflow-wrap: anywhere; }
+.cols .results .muted { font-size: 12px; }
+.cols .hit { margin-bottom: 8px; }
+.cols .hit button:not(.row) { font-size: 12px; padding: 0 6px; margin-left: 6px; }
+.tabstrip { display: flex; align-items: flex-end; gap: 2px; min-height: 32px; user-select: none; padding: 4px 150px 0 8px; overflow-x: auto; background: var(--chrome); border-bottom: 1px solid var(--line); }
+.tabslot { display: flex; align-items: center; min-width: 0; max-width: 16em; border: 1px solid var(--line); border-bottom: 0; border-radius: 4px 4px 0 0; }
+.tabslot.active { background: var(--canvas); border-color: var(--accent); }
+.tabslot [role="tab"] { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: transparent; border: 0; }
+.tabstrip .icon { flex: none; background: transparent; border-color: transparent; }
+.tabslot [role="tab"] { display: flex; align-items: center; gap: 6px; }
+.tabslot [role="tab"] svg { flex: none; }
+.tabs-open { display: flex; align-items: flex-end; gap: 2px; min-width: 0; }
+/* The columns follow the width of the tab, which the side panels narrow. */
+.tabarea { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
+@media (min-width: 760px) {
+  #app:has(.cols) { height: 100vh; }
+  #app:has(.cols) main { flex: 1; min-height: 0; padding: 0; display: flex; flex-direction: column; overflow: auto; }
+  main:has(.cols) > p { margin: 0; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+}
+@container (min-width: 700px) {
+  .cols { flex: 1; min-height: 240px; display: grid; grid-template-columns: 250px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 0; align-content: stretch; }
+  .cols .col { overflow: auto; padding: 0 8px 8px; }
+  .cols.cols > .results { display: block; background: var(--chrome); border-right: 1px solid var(--line); }
+  .code.cols > .detail { display: flex; flex-direction: column; min-height: 0; }
+  .code.cols > .detail:not(:has(.body)) { overflow: auto; padding: 0 8px 8px; }
+  .code.cols > .detail:has(.body) { display: grid; grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows: auto minmax(0, 1fr); }
+  .cols .detail:has(.body) > h2 { grid-area: 1 / 1; margin: 0; padding: 8px; background: var(--canvas); }
+  .cols .body { display: contents; }
+  .cols .body > .d-main { grid-area: 2 / 1; }
+  .cols .body > aside { grid-area: 1 / 2 / span 2; }
+  .cols .middle { background: var(--canvas); }
+  .cols aside { border-width: 0 0 0 1px; }
+  .cols .back { display: none; }
+  .overview.cols, .changes.cols { grid-template-columns: 250px minmax(0, 1fr) 280px; }
+}
+@container (min-width: 700px) and (max-width: 999px) {
+  .cols { grid-template-columns: 200px minmax(0, 1fr); }
+  .code.cols > .detail:has(.body) { grid-template-columns: minmax(0, 1fr) 210px; }
+  .overview.cols, .changes.cols { grid-template-columns: 200px minmax(0, 1fr) 210px; }
+}
+/* The explorer: zones, their folders, projects and repositories. It scrolls by itself. */
+.tree { position: sticky; top: 0; height: 100vh; box-sizing: border-box; flex: 0 0 220px; min-width: 0; overflow: auto; overflow-wrap: anywhere; padding: 0 8px 8px; border-width: 0 1px 0 0; }
+/* One size, three weights of meaning: section names, zones, and what is inside them. */
+.tree { font-size: 13px; line-height: 1.4; }
+.tree button, .tree summary { font-size: 13px; }
+.tree h3 { font-size: 11px; font-weight: 600; margin: 10px 0 2px; padding: 0 6px; color: var(--muted); }
+/* Projects and the details fold like a zone: the same twisty, weight and row. */
+.tree summary { list-style: none; cursor: pointer; font-weight: 600; margin: 0; padding: 3px 6px; }
+.tree summary::-webkit-details-marker { display: none; }
+.tree summary::before { content: "▸"; display: inline-block; width: 1.3em; color: var(--muted); }
+.tree details[open] > summary::before { content: "▾"; }
+.tree .v-notes h3 { margin: 10px 0 2px; }
+.tree .v-item { align-items: center; padding: 2px 6px; white-space: nowrap; }
+.tree .v-item > span, .tree .v-item > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tree .v-item > .muted { flex: none; max-width: 45%; font-size: 11px; font-weight: 400; }
+.tree .v-folder { font-weight: 600; }
+.tree .v-twist { width: 1.3em; }
+.tree .v-notes { margin: 0 0 0 11px; padding-left: 6px; }
+.tree .v-notes .v-row { flex-direction: row; align-items: center; gap: 8px; }
+.tree .v-row bdi { flex: 1; }
+.grow-left { margin-left: auto; }
+#palette { width: min(32em, 90vw); margin-top: 12vh; padding: 8px; color: var(--text); background: var(--panel); border: 1px solid var(--accent); border-radius: 6px; }
+#palette form { flex-wrap: nowrap; }
+#palette input { flex: 1; min-width: 0; }
+#palette::backdrop { background: rgb(0 0 0 / 0.4); }
+.no-details .code.cols aside { display: none; }
+.no-details .code.cols > .detail:has(.body) { grid-template-columns: minmax(0, 1fr); }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

@@ -35,6 +35,8 @@ export interface NoteQuery {
 
 export type NoteFilters = Pick<NoteQuery, "kind" | "archived" | "superseded" | "retracted">;
 
+export type Mode = "name" | "words";
+
 export interface View {
   seq: number;
   folder_path: string;
@@ -75,6 +77,11 @@ export interface View {
   vault_path: string | null;
   vault_note: Panel;
   vault_links: Panel;
+  /** The window's tabs; `label` is what its place was asked about. */
+  tabs: { screen: View["screen"]; label: string | null }[];
+  active: number;
+  /** Every note of a zone (Scratch, Workspace, Wiki), for the folders. */
+  vault_tree: Panel[];
 }
 
 export interface Area {

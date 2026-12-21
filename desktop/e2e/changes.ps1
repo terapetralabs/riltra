@@ -169,7 +169,7 @@ c.close()
     $rows = Page-Eval "[...document.querySelectorAll('.areas .row')].map(r => r.innerText).join(' / ')"
     Check 'proof : areas stay listed, without relation counts' ($rows -match 'src' -and $rows -match 'definitions' -and $rows -notmatch 'proven in') ($rows -replace '\s+', ' ')
     Page-Eval "document.querySelector('.areas .row').click(); true" | Out-Null
-    $side = Wait-Until { $t = Page-Eval "document.querySelector('aside').innerText"; if ($t -match 'Withheld') { $t } } 10
+    $side = Wait-Until { $t = Page-Eval "document.querySelector('.overview').innerText"; if ($t -match 'Withheld') { $t } } 10
     Check 'proof : the inspector withholds relations and names the proof' ($side -match 'Withheld: graph_proof incompatible' -and $side -match 'graph_proof\s+incompatible') ($side -replace '\s+', ' ')
     Check 'proof : the omission is listed' ((Body) -match 'graph_proof_incompatible')
     Shot '12-proof'
@@ -224,11 +224,11 @@ c.close()
     Select-Repo 'cand'
     $null = Wait-Until { if (Page-Eval "!!document.querySelector('.areas .row[data-area=""$($link.from)""]')") { $true } } 20
     Page-Eval "document.querySelector('.areas .row[data-area=""$($link.from)""]').click(); true" | Out-Null
-    $side = Wait-Until { $t = Page-Eval "document.querySelector('aside').innerText"; if ($t -match 'Proven relations') { $t } } 10
+    $side = Wait-Until { $t = Page-Eval "document.querySelector('#area-view').innerText"; if ($t -match 'Proven relations') { $t } } 10
     Check 'candidates : hidden by default' ($side -match 'Show name-match candidates' -and $side -notmatch 'name_matches \d')
     $null = Tab-To "e.type === 'checkbox'"
     Key 'Space'
-    Check 'candidates : shown after asking, by keyboard' (Has "/name_matches \d/.test(document.querySelector('aside').innerText)")
+    Check 'candidates : shown after asking, by keyboard' (Has "/name_matches \d/.test(document.querySelector('#area-view').innerText)")
 
     # --- changes and test candidates, by keyboard ------------------------------------------
     Select-Repo 'chg'

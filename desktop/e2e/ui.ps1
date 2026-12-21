@@ -303,7 +303,7 @@ function Test-R4Report {
     Check 'R4 : report loaded' (Has "document.querySelectorAll('.areas .row').length === $($report.areas.Count)")
     $rows = Page-Eval "(() => { const r = $json; const rows = [...document.querySelectorAll('.areas .row')]; return rows.length === r.areas.length && r.areas.every((a,i) => { const t = rows[i].innerText.replace(/\s+/g,' ').trim(); return rows[i].dataset.area === a.area && t === a.area + ' ' + a.files + ' files · ' + a.definitions + ' definitions · proven in ' + a.proven_in + ' / out ' + a.proven_out + ' · unresolved ' + a.unresolved_calls; }); })()"
     Check 'R4 : every area and its counts match the core report' $rows
-    $omissions = Page-Eval "(() => { const r = $json; const h = [...document.querySelectorAll('.areas h3')].find(e => e.innerText === 'Omissions'); const rows = h ? [...h.nextElementSibling.children].map(e => e.innerText) : []; return rows.length === r.omissions.length && r.omissions.every((o,i) => rows[i] === o.section + ': ' + o.reason + ', ' + (o.omitted_count === null ? 'Omitted count unavailable' : o.omitted_count)); })()"
+    $omissions = Page-Eval "(() => { const r = $json; const h = [...document.querySelectorAll('.overview aside h3')].find(e => e.innerText === 'Omissions'); const rows = h ? [...h.nextElementSibling.children].map(e => e.innerText) : []; return rows.length === r.omissions.length && r.omissions.every((o,i) => rows[i] === o.section + ': ' + o.reason + ', ' + (o.omitted_count === null ? 'Omitted count unavailable' : o.omitted_count)); })()"
     Check 'R4 : every omission and its count match the core report' $omissions
     foreach ($a in $report.areas) {
         $name = $a.area | ConvertTo-Json -Compress
@@ -312,7 +312,7 @@ function Test-R4Report {
         Key 'Enter'
         Check "R4 $($a.area) : selection moves focus" (Has "document.activeElement.id === 'area-title' && document.activeElement.innerText === $name") (Focused)
         Check "R4 $($a.area) : selected title focus visible" (Page-Eval "getComputedStyle(document.activeElement).outlineStyle !== 'none' && document.activeElement.getClientRects().length > 0")
-        $values = Page-Eval "(() => { const r = $json; const a = r.areas.find(x => x.area === $name); const t = document.querySelector('aside').innerText.replace(/\s+/g,' '); const links = r.links.filter(l => l.from === a.area || l.to === a.area); const items = title => { const h = [...document.querySelectorAll('aside h4')].find(e => e.innerText === title); const out = []; for (let e = h.nextElementSibling; e && e.tagName !== 'H4'; e = e.nextElementSibling) if (e.tagName === 'P') out.push(e.innerText.replace(/\s+/g,' ').trim()); return out; }; const equal = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected.length ? expected : ['None reported.']); const entries = a.entry_points.map(e => ((e.name ?? '') + ' ' + e.path + (e.line === null ? '' : ':' + e.line) + ' ' + e.basis).trim()); const hubs = a.hubs.map(h => ((h.name ?? '') + ' ' + h.path + ':' + h.line + ' ' + h.kind + ', inbound_proven ' + h.inbound_proven).trim()); const relations = links.map(l => l.from + ' → ' + l.to + ' ' + l.kind + ' × ' + l.count); return equal(items('Entry points'), entries) && equal(items('Hubs'), hubs) && JSON.stringify(items('Proven relations')) === JSON.stringify(relations.length ? relations : ['No proven links for this area in this report.']) && t.includes('edges read / total ' + r.completeness.edges_read + ' / ' + r.completeness.edges_total) && t.includes('proven_total ' + r.completeness.proven_total) && t.includes('proven_complete ' + r.completeness.proven_complete); })()"
+        $values = Page-Eval "(() => { const r = $json; const a = r.areas.find(x => x.area === $name); const t = document.querySelector('.overview').innerText.replace(/\s+/g,' '); const links = r.links.filter(l => l.from === a.area || l.to === a.area); const items = title => { const h = [...document.querySelectorAll('#area-view h4')].find(e => e.innerText === title); const out = []; for (let e = h.nextElementSibling; e && e.tagName !== 'H4'; e = e.nextElementSibling) if (e.tagName === 'P') out.push(e.innerText.replace(/\s+/g,' ').trim()); return out; }; const equal = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected.length ? expected : ['None reported.']); const entries = a.entry_points.map(e => ((e.name ?? '') + ' ' + e.path + (e.line === null ? '' : ':' + e.line) + ' ' + e.basis).trim()); const hubs = a.hubs.map(h => ((h.name ?? '') + ' ' + h.path + ':' + h.line + ' ' + h.kind + ', inbound_proven ' + h.inbound_proven).trim()); const relations = links.map(l => l.from + ' → ' + l.to + ' ' + l.kind + ' × ' + l.count); return equal(items('Entry points'), entries) && equal(items('Hubs'), hubs) && JSON.stringify(items('Proven relations')) === JSON.stringify(relations.length ? relations : ['No proven links for this area in this report.']) && t.includes('edges read / total ' + r.completeness.edges_read + ' / ' + r.completeness.edges_total) && t.includes('proven_total ' + r.completeness.proven_total) && t.includes('proven_complete ' + r.completeness.proven_complete); })()"
         Check "R4 $($a.area) : entries, hubs, relations and report counts match core" $values
     }
     # gamma has a real name-match candidate in the same report.
@@ -321,17 +321,23 @@ function Test-R4Report {
     $null = Tab-To "e.dataset.area === $from"
     Key 'Enter'
     $null = Has "document.activeElement.id === 'area-title' && document.activeElement.innerText === $from"
-    Check 'R4 : candidates hidden by default' (Page-Eval "(() => { const c = document.querySelector('aside input[type=checkbox]'); return c && !c.checked && !document.querySelector('aside').innerText.includes('name_matches'); })()")
-    Check 'R4 : candidate control reachable by Tab' (Tab-To "e.matches('aside input[type=checkbox]')") (Focused)
+    Check 'R4 : candidates hidden by default' (Page-Eval "(() => { const c = document.querySelector('#area-view input[type=checkbox]'); return c && !c.checked && !document.querySelector('#area-view').innerText.includes('name_matches'); })()")
+    Check 'R4 : candidate control reachable by Tab' (Tab-To "e.matches('#area-view input[type=checkbox]')") (Focused)
     Check 'R4 : candidate focus visible' (Page-Eval "getComputedStyle(document.activeElement).outlineStyle !== 'none' && document.activeElement.getClientRects().length > 0")
     Shot 'ui-r4-candidate-focus'
     Key 'Space'
-    Check 'R4 : candidates match report after Space' (Page-Eval "(() => { const r = $json; const name = $from; const t = document.querySelector('aside').innerText.replace(/\s+/g,' '); return r.candidate_links.filter(l => l.from === name || l.to === name).every(l => t.includes(l.from + ' → ' + l.to) && t.includes(l.basis + ', name_matches ' + l.name_matches)); })()")
+    Check 'R4 : candidates match report after Space' (Page-Eval "(() => { const r = $json; const name = $from; const t = document.querySelector('#area-view').innerText.replace(/\s+/g,' '); return r.candidate_links.filter(l => l.from === name || l.to === name).every(l => t.includes(l.from + ' → ' + l.to) && t.includes(l.basis + ', name_matches ' + l.name_matches)); })()")
     Key 'Space'
-    Check 'R4 : Space hides candidates again' (Page-Eval "!document.querySelector('aside input[type=checkbox]').checked && !document.querySelector('aside').innerText.includes('name_matches')")
+    Check 'R4 : Space hides candidates again' (Page-Eval "!document.querySelector('#area-view input[type=checkbox]').checked && !document.querySelector('#area-view').innerText.includes('name_matches')")
+    # "Back to areas" exists only where the columns stack.
+    $dpi = [W.V]::GetDpiForWindow($app.MainWindowHandle) / 96
+    $null = [W.V]::SetWindowPos($app.MainWindowHandle, [IntPtr]::Zero, 20, 20, [int](700 * $dpi), [int](720 * $dpi), 4)
+    Start-Sleep -Milliseconds 500
     Check 'R4 : Back reachable by keyboard' (Tab-To "e.id === 'back-areas'") (Focused)
     Key 'Enter'
     Check 'R4 : Back returns focus to selected area' (Has "document.activeElement.dataset.area === $from") (Focused)
+    $null = [W.V]::SetWindowPos($app.MainWindowHandle, [IntPtr]::Zero, 20, 20, [int](1024 * $dpi), [int](720 * $dpi), 4)
+    Start-Sleep -Milliseconds 500
 }
 
 # The R7 checks below use only key events to select and operate controls. Page-Eval
@@ -453,9 +459,9 @@ function Test-Ui($app) {
 
     & $size 1024 720
     Note "1024x720: page $(Size-Text)"
-    Test-Flow '1024x720' $true
-    Test-Overview '1024x720' $true
-    Test-Knowledge '1024x720' $true
+    Test-Flow '1024x720' $false
+    Test-Overview '1024x720' $false
+    Test-Knowledge '1024x720' $false
 
     $before = [double](Page-Eval 'devicePixelRatio')
     $width = [int](Page-Eval 'innerWidth')

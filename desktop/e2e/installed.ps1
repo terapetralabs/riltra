@@ -429,7 +429,7 @@ try {
     $areas = Wait-Until { $n = Page-Eval "document.querySelectorAll('.areas .row').length"; if ($n -gt 0) { $n } }
     Check 'overview : areas listed' ($areas -ge 2) "$areas areas"
     Page-Eval "document.querySelector('.areas .row').click(); true" | Out-Null
-    Check 'overview : inspector shows the chosen area' ([bool](Wait-Until { if ((Page-Eval "document.querySelector('aside').innerText") -match 'Entry points[\s\S]*main') { $true } }))
+    Check 'overview : inspector shows the chosen area' ([bool](Wait-Until { if ((Page-Eval "document.querySelector('#area-view').innerText") -match 'Entry points[\s\S]*main') { $true } }))
     Shot '3-overview'
 
     # --- 3. switching while a query runs ------------------------------------------------------

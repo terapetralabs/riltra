@@ -151,4 +151,10 @@ header { padding: 4px 150px 4px 12px; user-select: none; }
   .cols .body { grid-template-columns: minmax(0, 1fr) 210px; }
   .overview.cols, .changes.cols { grid-template-columns: 200px minmax(0, 1fr) 210px; }
 }
+/* The explorer: zones, their folders, projects and repositories. It scrolls by itself. */
+.tree { position: sticky; top: 0; height: 100vh; box-sizing: border-box; flex: 0 0 220px; min-width: 0; overflow: auto; overflow-wrap: anywhere; padding: 0 8px 8px; border-width: 0 1px 0 0; }
+.tree h3 { font-size: 12px; margin: 12px 0 4px; color: var(--muted); }
+.grow-left { margin-left: auto; }
+.no-details .code.cols aside { display: none; }
+.no-details .code.cols .body { grid-template-columns: minmax(0, 1fr); }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

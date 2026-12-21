@@ -78,6 +78,8 @@ export interface View {
   /** The window's tabs; `label` is what its place was asked about. */
   tabs: { screen: View["screen"]; label: string | null }[];
   active: number;
+  /** Every note of a zone (Scratch, Workspace, Wiki), for the folders. */
+  vault_tree: Panel[];
 }
 
 export interface Area {

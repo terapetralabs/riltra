@@ -10,6 +10,7 @@
   import Knowledge from "./Knowledge.svelte";
   import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
+  import Tree from "./Tree.svelte";
   import Vault from "./Vault.svelte";
   import type { NoteFilters, NoteQuery, View } from "./types";
   import { busy, focusLater, indexWords, stateWords as words } from "./words";
@@ -18,7 +19,10 @@
   let view = $state<View | null>(null);
   let settings = $state(false);
   let problem = $state("");
-  let searches = $state(0);
+  // The explorer starts closed where there is no room beside the page.
+  let treeChoice = $state<boolean | null>(null);
+  let width = $state(1280);
+  let detailsOpen = $state(true);
   // The window has no native title bar: the header is it, and these are its buttons.
   const windowDo = (action: "minimize" | "toggleMaximize" | "close") =>
     getCurrentWindow()[action]().catch((e) => (problem = String(e)));
@@ -98,7 +102,7 @@
       return;
     }
     if (vault) {
-      searches += 1;
+      treeChoice = true;
       call("vault_search", { text });
       return;
     }
@@ -167,6 +171,16 @@
   const vault = $derived(screen === "vault" && openable);
   const noRepo = $derived(screen === "vault" && !view?.repo);
   const views = [["overview", "Overview"], ["changes", "Changes"], ["code", "Code"], ["knowledge", "Knowledge"], ["vault", "Vault"]] as const;
+  const treeOpen = $derived(treeChoice ?? width >= 760);
+  function showTree(on: boolean) {
+    treeChoice = on;
+    focusLater(on ? "#hide-left" : "#show-left");
+  }
+  // Back from a note to its row, or to the list's heading.
+  function toList() {
+    treeChoice = true;
+    focusLater("#tree .v-row[aria-pressed='true'], #vault-list-title, #zone-all");
+  }
   const tabTitle = (tab: View["tabs"][number]) => {
     const name = views.find(([id]) => id === tab.screen)?.[1] ?? tab.screen;
     return tab.label ? `${name}: ${tab.label}` : name;
@@ -214,7 +228,7 @@
   });
 </script>
 
-<svelte:window onkeydown={shortcut} />
+<svelte:window onkeydown={shortcut} bind:innerWidth={width} />
 
 {#snippet command(text: string)}
   <p class="command">
@@ -239,6 +253,10 @@
   {/each}
   <button id="settings" class="rail-end" title="Settings" aria-label="Settings" aria-expanded={settings} onclick={() => (settings = !settings)}><Icon name="settings" /></button>
 </nav>
+
+{#if view && openable && treeOpen}
+  {#key view.folder_path}<Tree {view} {call} clearSearch={() => (text = "")} hide={() => showTree(false)} />{/key}
+{/if}
 
 <div class="content">
 <header data-tauri-drag-region>
@@ -302,6 +320,7 @@
 
 {#if view && openable}
   <div class="tabstrip" role="tablist" aria-label="Open tabs">
+    {#if !treeOpen}<button id="show-left" class="icon" title="Show explorer" aria-label="Show explorer" onclick={() => showTree(true)}><Icon name="panel-left" /></button>{/if}
     {#each view.tabs as tab, i}
       <span class="tabslot" class:active={i === view.active}>
         <button id={`wtab-${i}`} role="tab" aria-selected={i === view.active} title={tabTitle(tab)} onclick={() => call("tab_select", { index: i })}><bdi>{tabTitle(tab)}</bdi></button>
@@ -311,6 +330,9 @@
       </span>
     {/each}
     <button id="tab-new" class="icon" title="New tab (Ctrl+T)" aria-label="New tab" onclick={newTab}>+</button>
+    {#if screen === "code" || screen === "knowledge"}
+      <button id="toggle-details" class="icon grow-left" title="Show or hide details" aria-label="Show or hide details" aria-pressed={detailsOpen} onclick={() => (detailsOpen = !detailsOpen)}><Icon name="panel-right" /></button>
+    {/if}
   </div>
 {/if}
 
@@ -350,10 +372,10 @@
   </section>
 {/if}
 
-<div class="tabarea">
+<div class="tabarea" class:no-details={!detailsOpen}>
 {#if view && vault}
   <main id="workspace" tabindex="-1">
-    {#key view.folder_path}<Vault {view} {call} {searches} clearSearch={() => (text = "")} />{/key}
+    {#key view.folder_path}<Vault {view} {call} {toList} />{/key}
   </main>
 {:else if view && ready}
   {#if strip && view.repo}

@@ -8889,6 +8889,68 @@ fn two_repo_home(tag: &str) -> PathBuf {
 }
 
 #[test]
+fn repository_selection_isolates_cli_and_mcp_queries() {
+    let h = home("b05");
+    let a = h.join("repo");
+    let b = h.join("repo-two");
+    let unknown = h.join("repo-unknown");
+    for (dir, symbol) in [
+        (&a, "only_a_canary"),
+        (&b, "only_b_canary"),
+        (&unknown, "only_unknown_canary"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("same.py"), format!("def {symbol}():\n    pass\n")).unwrap();
+    }
+    indexed_repo(&h, &a, "r");
+    indexed_repo(&h, &b, "r2");
+    let mut session = ready(&h);
+    for (id, repo, pattern, expected) in [
+        (2, "r", "only_b_canary", 0),
+        (3, "r2", "only_b_canary", 1),
+        (4, "r", "only_a_canary", 1),
+        (5, "r2", "only_a_canary", 0),
+        (6, "r", "only_unknown_canary", 0),
+    ] {
+        let cli = cli_json(&h, &["search", "--repo", repo, "--symbol", pattern]);
+        assert_eq!(cli["total"], expected, "{cli}");
+        let mcp = call_tool(
+            &mut session,
+            id,
+            "riltra_code_search",
+            &json!({"repo":repo,"query":pattern}),
+        );
+        assert!(!is_error(&mcp), "{mcp}");
+        assert_eq!(doc(&mcp), cli);
+    }
+    for (id, repo) in [(7, "r22"), (8, unknown.to_str().unwrap())] {
+        let (code, out, err) = run_cli(
+            &h,
+            &["search", "--repo", repo, "--symbol", "only_unknown_canary"],
+        );
+        assert_ne!(code, 0, "{out} {err}");
+        assert!(!out.contains("only_unknown_canary"), "{out}");
+        let result = call_tool(
+            &mut session,
+            id,
+            "riltra_code_search",
+            &json!({"repo":repo,"query":"only_unknown_canary"}),
+        );
+        assert!(is_error(&result), "{result}");
+        assert_eq!(doc(&result)["kind"], "not_registered");
+    }
+    let ambiguous = call_tool(
+        &mut session,
+        9,
+        "riltra_code_search",
+        &json!({"query":"only_b_canary"}),
+    );
+    assert!(is_error(&ambiguous), "{ambiguous}");
+    assert_eq!(doc(&ambiguous)["kind"], "invalid_input");
+    assert_eq!(session.finish().0, 0);
+    std::fs::remove_dir_all(h).unwrap();
+}
+#[test]
 fn omitted_repo_matches_named_repo() {
     let h = home("optrepo-one");
     let r = home("optrepo-one-repo");

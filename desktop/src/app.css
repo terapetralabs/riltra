@@ -127,6 +127,9 @@ header { padding: 4px 150px 4px 12px; user-select: none; }
 .tabslot.active { background: var(--canvas); border-color: var(--accent); }
 .tabslot [role="tab"] { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: transparent; border: 0; }
 .tabstrip .icon { flex: none; background: transparent; border-color: transparent; }
+.tabstrip nav { flex: none; flex-wrap: nowrap; align-self: center; margin: 0 6px 4px 0; }
+.tabstrip nav button { padding: 2px 8px; }
+.tabs-open { display: flex; align-items: flex-end; gap: 2px; min-width: 0; }
 /* The columns follow the width of the tab, which the side panels narrow. */
 .tabarea { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
 @media (min-width: 760px) {
@@ -153,7 +156,19 @@ header { padding: 4px 150px 4px 12px; user-select: none; }
 }
 /* The explorer: zones, their folders, projects and repositories. It scrolls by itself. */
 .tree { position: sticky; top: 0; height: 100vh; box-sizing: border-box; flex: 0 0 220px; min-width: 0; overflow: auto; overflow-wrap: anywhere; padding: 0 8px 8px; border-width: 0 1px 0 0; }
-.tree h3 { font-size: 12px; margin: 12px 0 4px; color: var(--muted); }
+/* One size, three weights of meaning: section names, zones, and what is inside them. */
+.tree { font-size: 13px; line-height: 1.4; }
+.tree button, .tree summary { font-size: 13px; }
+.tree h3, .tree summary { font-size: 12px; font-weight: 600; margin: 14px 0 4px; padding: 0 6px; color: var(--muted); }
+.tree .v-notes h3 { margin: 10px 0 2px; }
+.tree .v-item { align-items: center; padding: 3px 6px; white-space: nowrap; }
+.tree .v-item > span, .tree .v-item > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tree .v-item > .muted { flex: none; max-width: 45%; font-size: 11px; font-weight: 400; }
+.tree .v-folder { font-weight: 600; }
+.tree .v-twist { width: 1.3em; }
+.tree .v-notes { margin: 0 0 0 11px; padding-left: 6px; }
+.tree .v-notes .v-row { flex-direction: row; align-items: center; gap: 8px; }
+.tree .v-row bdi { flex: 1; }
 .grow-left { margin-left: auto; }
 #palette { width: min(32em, 90vw); margin-top: 12vh; padding: 8px; color: var(--text); background: var(--panel); border: 1px solid var(--accent); border-radius: 6px; }
 #palette form { flex-wrap: nowrap; }

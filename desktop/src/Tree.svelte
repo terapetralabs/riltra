@@ -31,6 +31,9 @@
   const plain = (path: string) => path.replace(/^\\\\\?\\/, "");
   const again = (target: string) => () => call("again", { target });
 
+  // Anything less than a whole, clean answer is shown; the rest is under "Vault details".
+  const short = (d: any) => d.complete === false || !!d.omitted || !!d.outside_zones_total || !!d.conflicts?.length;
+
   // Zones opened and folders closed, by name: what the reader folded stays folded.
   let openZones = $state<Record<string, boolean>>({});
   let closed = $state<Record<string, boolean>>({});
@@ -88,9 +91,11 @@
     {#if !listing}
       <Waiting panel={view.vault_list} name="vaultlist" label="Notes" {call} retry={again("vaultlist")} />
     {:else}
-      <p id="vault-list-state" class="muted v-small">
-        {#each fields(listing, ["notes", "query", "outside_zones"]) as [key, value], i}{i ? " · " : ""}{key}: {shown(value)}{/each}
-      </p>
+      {#if short(listing) || listing.truncated || listing.offset > 0}
+        <p id="vault-list-state" class="warn v-small">
+          {#each fields(listing, ["notes", "query", "outside_zones"]) as [key, value], i}{i ? " · " : ""}{key}: {shown(value)}{/each}
+        </p>
+      {/if}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <ul onkeydown={arrows}>
         {#each rows as row, i}
@@ -143,6 +148,7 @@
 
   {#if query.text}{@render list()}{/if}
   {#if status}
+    <h3>Vault</h3>
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <ul onkeydown={arrows}>
       <li>
@@ -184,13 +190,15 @@
       </ul>
     </details>
     {#if !query.text && flat && view.screen === "vault"}{@render list()}{/if}
-    <p class="muted v-small">
-      {#each ["complete", "omitted", "projects_total", "outside_zones_total", "conflicts"] as key, i}{i ? " · " : ""}{key}: <bdi>{shown(status[key])}</bdi>{/each}
-    </p>
+    {#if short(status)}
+      <p class="warn v-small">
+        {#each ["complete", "omitted", "projects_total", "outside_zones_total", "conflicts"] as key, i}{i ? " · " : ""}{key}: <bdi>{shown(status[key])}</bdi>{/each}
+      </p>
+    {/if}
     <details class="v-small">
       <summary>Vault details</summary>
       <dl class="v-facts">
-        {#each fields(status, ["path", "notes", "projects", "complete", "omitted", "projects_total", "outside_zones_total", "conflicts"]) as [key, value]}
+        {#each fields(status, ["path", "notes", "projects"]) as [key, value]}
           <dt>{key}</dt><dd><bdi>{shown(value)}</bdi></dd>
         {/each}
       </dl>

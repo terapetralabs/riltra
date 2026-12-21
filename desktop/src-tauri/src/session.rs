@@ -1779,6 +1779,11 @@ impl<E: Fn(View)> Session<E> {
                 if let Some(named) = self.vault_named(from, list, index, path) {
                     self.drop_panels(&[Target::VaultNote, Target::VaultLinks])
                         .await;
+                    // A first note still has a page to go back to: the vault with none.
+                    if self.definition_history.is_empty() {
+                        self.view.vault_path = None;
+                        self.remember(Screen::Vault, false);
+                    }
                     self.view.vault_path = Some(named);
                     self.remember(Screen::Vault, true);
                     self.enqueue(Target::VaultNote);

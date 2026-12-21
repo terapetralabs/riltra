@@ -283,10 +283,6 @@
       {#each view?.repos ?? [] as r (r.name)}<option value={r.name}>{r.name}</option>{/each}
     </select>
   </label>
-  <nav aria-label="Navigation history">
-    <button id="history-back" disabled={!view?.can_go_back} onclick={() => call("back")}>Back</button>
-    <button id="history-forward" disabled={!view?.can_go_forward} onclick={() => call("forward")}>Forward</button>
-  </nav>
   <form role="search" onsubmit={search}>
     <input
       id="query"
@@ -330,8 +326,13 @@
 </div>
 
 {#if view && openable}
-  <div class="tabstrip" role="tablist" aria-label="Open tabs">
+  <div class="tabstrip">
+    <nav aria-label="Navigation history">
+      <button id="history-back" title="Back (Alt+Left)" disabled={!view.can_go_back} onclick={() => call("back")}>← Back</button>
+      <button id="history-forward" title="Forward (Alt+Right)" aria-label="Forward" disabled={!view.can_go_forward} onclick={() => call("forward")}>→</button>
+    </nav>
     {#if !treeOpen}<button id="show-left" class="icon" title="Show explorer" aria-label="Show explorer" onclick={() => showTree(true)}><Icon name="panel-left" /></button>{/if}
+    <div class="tabs-open" role="tablist" aria-label="Open tabs">
     {#each view.tabs as tab, i}
       <span class="tabslot" class:active={i === view.active}>
         <button id={`wtab-${i}`} role="tab" aria-selected={i === view.active} title={tabTitle(tab)} onclick={() => call("tab_select", { index: i })}><bdi>{tabTitle(tab)}</bdi></button>
@@ -340,6 +341,7 @@
         {/if}
       </span>
     {/each}
+    </div>
     <button id="tab-new" class="icon" title="New tab (Ctrl+T)" aria-label="New tab" onclick={newTab}>+</button>
     {#if screen === "code" || screen === "knowledge"}
       <button id="toggle-details" class="icon grow-left" title="Show or hide details" aria-label="Show or hide details" aria-pressed={detailsOpen} onclick={() => (detailsOpen = !detailsOpen)}><Icon name="panel-right" /></button>

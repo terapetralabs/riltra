@@ -3360,3 +3360,31 @@ async fn a_tab_never_shows_the_note_another_tab_opened() {
     assert!(v.vault_path.is_none() && v.vault_note == Panel::Idle);
     app.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn back_from_the_first_note_returns_to_the_start_page() {
+    let fx = Fixture::new("back-to-start");
+    fx.vault("empty", "notes", &[("Wiki/a.md", "# A\n")]);
+    let mut app = fx.app(Some("empty"));
+    app.until("ready", |v| v.folder == FolderState::Empty).await;
+    // From the explorer: no screen was navigated to before the note.
+    app.send(Cmd::VaultTree("Wiki".into()));
+    let v = app
+        .until("tree", |v| matches!(v.vault_tree[2], Panel::Done { .. }))
+        .await;
+    app.send(Cmd::VaultOpen {
+        from: VaultRef::Wiki,
+        list: done(&v.vault_tree[2]).0,
+        index: 0,
+        path: 0,
+    });
+    let v = app
+        .until("note", |v| matches!(v.vault_note, Panel::Done { .. }))
+        .await;
+    assert!(v.can_go_back);
+    app.send(Cmd::Back);
+    let v = app.until("start page", |v| v.vault_path.is_none()).await;
+    assert_eq!(v.screen, Screen::Vault);
+    assert_eq!(v.vault_note, Panel::Idle);
+    app.stop().await;
+}

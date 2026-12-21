@@ -2153,6 +2153,78 @@ fn packet_mcp_refuses_invalid_input() {
 }
 
 #[test]
+fn repository_path_boundaries_refuse_external_source() {
+    let h = home("b03");
+    let root = h.join("repo");
+    let outside = h.join("repo-external");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(root.join("src/a.py"), "def alpha():\n    return 1\n").unwrap();
+    let external = outside.join("a.py");
+    let canary = "riltra_b03_external_only";
+    std::fs::write(&external, format!("def {canary}():\n    return 2\n")).unwrap();
+    indexed_repo(&h, &root, "r");
+
+    let scan = cli_json(&h, &["scan", "--repo", "r", "--path", r".\src\a.py"]);
+    assert!(scan["files"].to_string().contains("alpha"), "{scan}");
+
+    let mut session = ready(&h);
+    let args = |path: &str| json!({"repo":"r", "anchors":[{"path":path, "line":1, "col":6}]});
+    let valid = call_tool(&mut session, 2, "riltra_code_packet", &args(r"src\a.py"));
+    assert!(!is_error(&valid), "{valid}");
+    let packet = doc(&valid);
+    assert_eq!(packet["anchors"][0]["status"], "resolved");
+    assert_eq!(packet["snippets"][0]["path"], "src/a.py");
+    assert!(packet["snippets"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("def alpha"));
+    let anchor = args(r"src\a.py")["anchors"].to_string();
+    let cli = cli_json(&h, &["packet", "--repo", "r", "--anchors", &anchor]);
+    assert_eq!(cli, packet);
+
+    let absolute = external.to_str().unwrap();
+    let unc = [r"\\", "riltra-fixture.invalid", r"\share\a.py"].concat();
+    for path in [
+        "../repo-external/a.py",
+        r".\src\..\..\repo-external\a.py",
+        absolute,
+        unc.as_str(),
+    ] {
+        let (code, out, err) = run_cli(&h, &["scan", "--repo", "r", "--path", path]);
+        assert_eq!(code, 3, "{path}: {err}");
+        assert!(err.contains("--path"), "{path}: {err}");
+        assert!(!out.contains(canary) && !err.contains(canary), "{path}");
+    }
+
+    for (i, path) in [
+        "../repo-external/a.py",
+        r".\src\..\..\repo-external\a.py",
+        absolute,
+        unc.as_str(),
+        r"c:a.py",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let anchor = args(path)["anchors"].to_string();
+        let (code, out, err) = run_cli(&h, &["packet", "--repo", "r", "--anchors", &anchor]);
+        assert_eq!(code, 3, "{path}: {out} {err}");
+        assert!(!out.contains(canary) && !err.contains(canary), "{path}");
+        let result = call_tool(
+            &mut session,
+            3 + i as i64,
+            "riltra_code_packet",
+            &args(path),
+        );
+        assert_invalid_packet_input(&result, path);
+        assert!(!result.to_string().contains(canary), "{path}");
+    }
+    assert_eq!(session.finish().0, 0);
+    std::fs::remove_dir_all(h).unwrap();
+}
+
+#[test]
 fn packet_mcp_rejects_unsafe_path_before_no_index_response() {
     let h = home("packet-mcp-unsafe-path");
     let root = home("packet-mcp-unsafe-path-repo");

@@ -186,7 +186,7 @@ c.close()
     $p = Start-Process pwsh -ArgumentList '-NoProfile', '-File', 'line.ps1' -WorkingDirectory $extra -Wait -PassThru -WindowStyle Hidden
     $env:RILTRA_HOME = $null
     Click 'reload'
-    $healed = [bool](Wait-Until { if (Page-Eval "!document.getElementById('proof-strip') && /graph_proof\s+current/.test(document.querySelector('aside')?.innerText ?? '')") { $true } } 20)
+    $healed = [bool](Wait-Until { if (Page-Eval "!document.getElementById('proof-strip') && /graph_proof\s+current/.test(document.querySelector('.content aside')?.innerText ?? '')") { $true } } 20)
     Check 'proof : after that command the proof is current' ($p.ExitCode -eq 0 -and $healed) "exit $($p.ExitCode)"
     # --- word search on an index without its word table -------------------------------------
     Select-Repo 'concept'
@@ -246,13 +246,13 @@ c.close()
     Check 'checks : coverage limits are listed' ((Text 'limits') -match 'file-not-analysed')
     $limits = Text 'limits'
     Check 'checks : a limit count and its paths are apart' ($limits -match '× \d+ \S' -and $limits -notmatch '× \d+[^\d\s]') ($limits -replace '\s+', ' ')
-    $side = Page-Eval "document.querySelector('aside').innerText"
+    $side = Page-Eval "document.querySelector('.content aside').innerText"
     Check 'checks : the project instruction is quoted with its line' ($side -match 'AGENTS\.md:\d+' -and $side -match 'cargo test')
     if ($RepairContract) {
-        $null = Page-Eval "document.querySelector('aside .command button').focus(); true"
+        $null = Page-Eval "document.querySelector('.content aside .command button').focus(); true"
         $null = Check-Copy 'checks : the command is copied, never run' 'riltra index --repo chg'
     } else {
-        Check 'checks : no command the core did not send' (-not (Page-Eval "!!document.querySelector('aside .command')"))
+        Check 'checks : no command the core did not send' (-not (Page-Eval "!!document.querySelector('.content aside .command')"))
     }
     Shot '13-changes'
 
@@ -307,7 +307,7 @@ c.close()
     Check 'changes, older schema : caller counts marked unavailable' ((Body) -match 'caller counts are not available' -and (Text 'files') -match 'callers: index-unavailable')
     Select-Repo 'chgnew'
     Check 'changes, newer schema : candidates are unavailable' (Wait-Text 'no-candidates' 'unavailable\. schema_ahead\.' 40) (Text 'no-candidates')
-    Check 'changes, newer schema : no reindex is offered' ((Page-Eval "document.querySelector('aside').innerText") -notmatch 'riltra index')
+    Check 'changes, newer schema : no reindex is offered' ((Page-Eval "document.querySelector('.content aside').innerText") -notmatch 'riltra index')
 
     # --- cancel, close and kill while Git reads the private copy of the index ----------------
     Select-Repo 'chg'

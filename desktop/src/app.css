@@ -120,4 +120,32 @@ header { padding: 4px 150px 4px 12px; user-select: none; }
   .vault.no-right { grid-template-columns: 200px minmax(0, 1fr); }
   .vault.no-left.no-right { grid-template-columns: minmax(0, 1fr); }
 }
+/* Every view reads left to right: pick, read, details. Each column scrolls by itself. */
+.cols h2, .cols h3 { font-size: 14px; margin: 8px 0; }
+.cols h4 { font-size: 12px; color: var(--muted); margin: 12px 0 4px; }
+.cols .row { padding: 2px 6px; margin: 0; }
+.cols .row:not([aria-pressed="true"]) { border-color: transparent; }
+.cols dl { grid-template-columns: fit-content(50%) minmax(0, 1fr); gap: 2px 8px; }
+.cols .col { min-width: 0; overflow-wrap: anywhere; }
+.cols .results .muted { font-size: 12px; }
+.cols .hit { margin-bottom: 8px; }
+.cols .hit button:not(.row) { font-size: 12px; padding: 0 6px; margin-left: 6px; }
+@media (min-width: 760px) {
+  #app:has(.cols) { height: 100vh; }
+  #app:has(.cols) main { flex: 1; min-height: 0; padding: 0; display: flex; flex-direction: column; }
+  main:has(.cols) > p { margin: 0; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  .cols { flex: 1; min-height: 240px; display: grid; grid-template-columns: 250px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 0; align-content: stretch; }
+  .cols .col { overflow: auto; padding: 0 8px 8px; }
+  .code.cols > .results { display: block; background: var(--chrome); border-right: 1px solid var(--line); }
+  .code.cols > .detail { display: flex; flex-direction: column; min-height: 0; }
+  .code.cols > .detail:not(:has(.body)) { overflow: auto; padding: 0 8px 8px; }
+  .cols .body { flex: 1; min-height: 0; grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows: minmax(0, 1fr); gap: 0; align-content: stretch; }
+  .cols .middle { background: var(--canvas); }
+  .cols aside { border-width: 0 0 0 1px; }
+  .cols .back { display: none; }
+}
+@media (min-width: 760px) and (max-width: 999px) {
+  .cols { grid-template-columns: 200px minmax(0, 1fr); }
+  .cols .body { grid-template-columns: minmax(0, 1fr) 210px; }
+}
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

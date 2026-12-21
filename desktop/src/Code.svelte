@@ -78,8 +78,8 @@
   }
 </script>
 
-<div class="code" class:away>
-  <section id="results" class="results" aria-labelledby="results-title">
+<div class="code cols" class:away>
+  <section id="results" class="results col" aria-labelledby="results-title">
     <h2 id="results-title" tabindex="-1">Results</h2>
     {#if !view.query}
       <p class="muted">Search a definition with the box above (Ctrl+K), then press Enter.</p>
@@ -127,5 +127,7 @@
       <button id="back" class="back" onclick={back}>Back to results</button>
       <Detail {view} {call} {copy} {openNote} />
     </section>
+  {:else if rows.length}
+    <section class="detail col middle"><p class="muted">Choose a result on the left.</p></section>
   {/if}
 </div>

@@ -44,7 +44,8 @@
     focusLater(on ? "#hide-right" : "#show-right");
   }
   function escape(event: KeyboardEvent) {
-    if (event.key === "Escape" && view.vault_path) {
+    // A dialog closes itself on Escape: that key is not the note's.
+    if (event.key === "Escape" && view.vault_path && !(event.target as Element).closest("dialog")) {
       event.preventDefault();
       toList();
     }

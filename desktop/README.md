@@ -24,6 +24,7 @@ requirements.
 | `e2e/installed.ps1` | install, drive, check that nothing changed, uninstall |
 | `e2e/installed.ps1` §7–10 | default folder without `APPDATA`; cancel during a hung start (the installed sidecar is swapped for the slow shim and put back); the copied command run in PowerShell; Cancel, window close and forced kill while Git runs |
 | `e2e/changes.ps1` | graph proof, Changes by keyboard, cancel/close/kill with an index copy, oversize answer, sockets of the app |
+| `e2e/vault.ps1` | the Vault view by keyboard: no vault, zones, projects, pages, a hostile note, links, backlinks, search, nothing written |
 | `e2e/ui.ps1` | the Code flow and Overview by keyboard, at 1024×720 and 200% zoom |
 | `e2e/knowledge.ps1` | the Knowledge view by keyboard at the same sizes, and hostile note text |
 

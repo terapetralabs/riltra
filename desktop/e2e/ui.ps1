@@ -103,7 +103,7 @@ public struct RECT { public int Left, Top, Right, Bottom; }
 '@
 $null = [W.V]::SetProcessDPIAware()
 
-$keys = @{ Enter = 13; Tab = 9; Space = 32; Home = 36; End = 35; ArrowDown = 40; ArrowUp = 38; ArrowLeft = 37; ArrowRight = 39 }
+$keys = @{ Enter = 13; Tab = 9; Space = 32; Home = 36; End = 35; ArrowDown = 40; ArrowUp = 38; ArrowLeft = 37; ArrowRight = 39; Escape = 27 }
 function Key($name, [int]$modifiers = 0) {
     $letter = $name.Length -eq 1 -and $name -match '^[a-zA-Z0-9]$'
     $vk = if ($letter) { [int][char]$name.ToUpperInvariant() } else { $keys[$name] }

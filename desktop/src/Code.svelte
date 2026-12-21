@@ -17,7 +17,7 @@
   } = $props();
 
   let chosen = $state<{ list: number; index: number } | null>(null);
-  // Below 1200 px the detail replaces the results; "Back to results" brings them back.
+  // Below 760 px the detail replaces the results; "Back to results" brings them back.
   let away = $state(untrack(() => follow));
   // A definition chosen elsewhere may still be on its way when this view opens.
   let expected = untrack(() => follow);

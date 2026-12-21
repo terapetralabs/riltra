@@ -39,7 +39,7 @@
   const place = (e: any) => (e.byte_start == null ? e.path : `${e.path} bytes ${e.byte_start}–${e.byte_end}`);
   const at = (a: { path: string; line: number; col: number }) => `${a.path}:${a.line}:${a.col}`;
 
-  // Below 1200 px the note replaces the results; "Back to results" brings them back.
+  // Below 760 px the note replaces the results; "Back to results" brings them back.
   let away = $state(untrack(() => follow));
   let chosen = $state<{ list: number; index: number } | null>(null);
   let lastMove = untrack(() => view.history_move);
@@ -169,7 +169,7 @@
     <section id="note-view" class="detail" aria-labelledby="note-title">
       <button id="back-notes" class="back" onclick={back}>Back to results</button>
       <!-- Kept in every state, so focus has a place while the note is on its way. -->
-      {#if noteOwn || view.note.state !== "done"}
+      {#if !note}
         {@render title()}
       {/if}
 

@@ -28,8 +28,8 @@
   const n = (value: number | boolean | null) => (value === null ? "unavailable" : String(value));
 </script>
 
-<div class="overview">
-  <section aria-labelledby="areas-title" class="areas">
+<div class="overview cols">
+  <section aria-labelledby="areas-title" class="areas results col">
     <h2 id="areas-title" tabindex="-1">Overview</h2>
     <p class="muted">{map.grouping.note}</p>
     {#if incompatible}
@@ -53,17 +53,9 @@
         </li>
       {/each}
     </ul>
-    {#if map.omissions.length}
-      <h3>Omissions</h3>
-      <ul>
-        {#each map.omissions as o}
-          <li>{o.section}: {o.reason}, {o.omitted_count === null ? "Omitted count unavailable" : o.omitted_count}</li>
-        {/each}
-      </ul>
-    {/if}
   </section>
 
-  <aside aria-label="Details">
+  <section id="area-view" class="col middle" aria-label="Details">
     {#if area}
       <button class="back" id="back-areas" onclick={back}>Back to areas</button>
       <h3 class="mono" id="area-title" tabindex="-1">{area.area}</h3>
@@ -97,7 +89,17 @@
     {:else}
       <p class="muted">Select an area.</p>
     {/if}
+  </section>
 
+  <aside class="col" aria-label="Report">
+    {#if map.omissions.length}
+      <h3>Omissions</h3>
+      <ul>
+        {#each map.omissions as o}
+          <li>{o.section}: {o.reason}, {o.omitted_count === null ? "Omitted count unavailable" : o.omitted_count}</li>
+        {/each}
+      </ul>
+    {/if}
     <h4>Report</h4>
     <dl>
       <dt>snapshot</dt><dd>{map.snapshot.status} (id {n(map.snapshot.id)})</dd>

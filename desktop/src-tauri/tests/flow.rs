@@ -3324,3 +3324,39 @@ async fn a_search_from_the_palette_opens_its_own_tab() {
     assert_eq!(v.vault_query.text.as_deref(), Some("Target"));
     app.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tab_never_shows_the_note_another_tab_opened() {
+    let fx = Fixture::new("tabs-foreign-note");
+    fx.vault("home", "notes", &[("Wiki/a.md", "# A\n")]);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.send(Cmd::Navigate(Screen::Vault));
+    let v = app
+        .until("vault", |v| matches!(v.vault_list, Panel::Done { .. }))
+        .await;
+    app.send(Cmd::VaultOpen {
+        from: VaultRef::Row,
+        list: done(&v.vault_list).0,
+        index: 0,
+        path: 0,
+    });
+    let read = |v: &View| matches!(v.vault_note, Panel::Done { .. });
+    app.until("note", read).await;
+    app.send(Cmd::TabNew(Screen::Changes));
+    app.until("second tab", |v| v.active == 1 && both_done(v))
+        .await;
+    app.send(Cmd::TabSelect(0));
+    app.until("first tab", |v| v.active == 0 && read(v)).await;
+    app.send(Cmd::TabSelect(1));
+    let v = app
+        .until("second tab again", |v| v.active == 1 && both_done(v))
+        .await;
+    assert!(v.vault_path.is_none() && v.vault_note == Panel::Idle);
+    app.send(Cmd::Navigate(Screen::Vault));
+    let v = app.until("its vault", |v| v.screen == Screen::Vault).await;
+    assert!(v.vault_path.is_none() && v.vault_note == Panel::Idle);
+    app.stop().await;
+}

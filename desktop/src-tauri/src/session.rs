@@ -825,7 +825,8 @@ impl<E: Fn(View)> Session<E> {
             Target::Inbound,
         ])
         .await;
-        if location.screen == Screen::Vault {
+        // Another place may hold another note, or none: never keep the one on screen.
+        if self.view.vault_path != location.vault_path || location.screen == Screen::Vault {
             self.drop_panels(&[Target::VaultNote, Target::VaultLinks])
                 .await;
             self.view.vault_path = location.vault_path;

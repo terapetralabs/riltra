@@ -2244,6 +2244,42 @@ fn packet_mcp_rejects_unsafe_path_before_no_index_response() {
 }
 
 #[test]
+fn default_reads_preserve_repository_and_external_files() {
+    let h = home("b06-home");
+    let root = home("b06-repo");
+    let external = home("b06-external");
+    write_search_fixture(&root);
+    std::fs::write(external.join("canary.txt"), "outside canary").unwrap();
+    let before_repo = persistent_files_snapshot(&root);
+    let before_external = persistent_files_snapshot(&external);
+    let before_home = persistent_files_snapshot(&h);
+    indexed_repo(&h, &root, "r");
+    assert_ne!(
+        persistent_files_snapshot(&h),
+        before_home,
+        "registration and index must write app state"
+    );
+    assert_eq!(persistent_files_snapshot(&root), before_repo);
+    assert_eq!(persistent_files_snapshot(&external), before_external);
+    let scan = cli_json(&h, &["scan", "--repo", "r"]);
+    assert!(scan["files"].to_string().contains("alpha_one"), "{scan}");
+    let mut session = ready(&h);
+    let result = call_tool(
+        &mut session,
+        2,
+        "riltra_code_grep",
+        &json!({"repo":"r","pattern":"alpha_one"}),
+    );
+    assert!(!is_error(&result), "{result}");
+    assert!(doc(&result).to_string().contains("alpha_one"), "{result}");
+    assert_eq!(session.finish().0, 0);
+    assert_eq!(persistent_files_snapshot(&root), before_repo);
+    assert_eq!(persistent_files_snapshot(&external), before_external);
+    std::fs::remove_dir_all(h).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(external).unwrap();
+}
+#[test]
 fn packet_mcp_does_not_write_or_start_provider() {
     let h = home("packet-mcp-read-only");
     let root = home("packet-mcp-read-only-repo");

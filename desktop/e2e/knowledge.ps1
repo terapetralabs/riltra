@@ -13,7 +13,7 @@ function Set-QueryMode($mode) {
 }
 # Type into the search box, replacing what an earlier step left there, and press Enter.
 function Submit-Search($text) {
-    Key 'k' 2
+    Key 'l' 2
     Page-Eval "document.getElementById('query').value = ''; true" | Out-Null
     $null = Page-Send 'Input.insertText' @{ text = $text }
     Key 'Enter'
@@ -42,7 +42,7 @@ function Test-Knowledge($label, [bool]$narrow) {
 
     # --- by evidence path: a long one stays whole, a real one is found ---
     $long = 'src/' + ('a' * 194) + '.rs'
-    Key 'k' 2
+    Key 'l' 2
     Key 'Tab'
     Key 'ArrowDown'
     Check "$at : Path is chosen with the arrow keys" (Has "document.getElementById('query-mode').value === 'path'")

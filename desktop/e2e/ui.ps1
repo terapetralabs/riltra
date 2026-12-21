@@ -180,8 +180,8 @@ function Check-Copy($name, $expected) {
 
 # The whole flow with the keyboard. $label names the window size in the check lines.
 function Test-Flow($label, [bool]$narrow) {
-    Key 'k' 2
-    Check "$label : Ctrl+K focuses the search box" ((Focused) -eq 'query') (Focused)
+    Key 'l' 2
+    Check "$label : Ctrl+L focuses the search box" ((Focused) -eq 'query') (Focused)
     Page-Eval "document.getElementById('query').value = ''; true" | Out-Null
     # Name search: keyboard back to the mode first, in case an earlier round left Words.
     Page-Eval "(() => { const s = document.getElementById('query-mode'); s.value = 'name'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null
@@ -232,7 +232,7 @@ function Test-Flow($label, [bool]$narrow) {
     }
 
     # Words: two definitions of one name in one file, so the backend offers candidates.
-    Key 'k' 2
+    Key 'l' 2
     $null = Page-Send 'Input.insertText' @{ text = 'new' }
     Key 'Tab'
     Key 'ArrowDown'
@@ -368,7 +368,7 @@ function Test-R7Flow([string]$label) {
     Check "$label : Words selected by key" ((Page-Eval "document.getElementById('query-mode').value") -eq 'words')
     Key 'Home'
     Check "$label : Name selected by key" ((Page-Eval "document.getElementById('query-mode').value") -eq 'name')
-    Key 'k' 2
+    Key 'l' 2
     Check "$label : search has focus" ((Focused) -eq 'query') (Focused)
     R7-Focus "$label query"
     R7-Text 'load'
@@ -414,7 +414,7 @@ function Test-R7Long([string]$label) {
     R7-Focus "$label pending navigation"
     Key 'Enter'
     Check "$label : panel changes while request is pending" ((Has "document.getElementById('nav-code')?.getAttribute('aria-current') === 'page'" 5) -and $start.Elapsed.TotalSeconds -lt 8) "$($start.ElapsedMilliseconds) ms"
-    Key 'k' 2
+    Key 'l' 2
     R7-Text 'aes'
     Key 'Enter'
     Check "$label : search waits while earlier request runs" (Has "/Search: (Queued|Loading)/.test(document.getElementById('search-state')?.innerText ?? '')" 5)

@@ -527,6 +527,11 @@ pub enum Cmd {
     VaultShow,
     /// Load the notes of one zone for its folder tree.
     VaultTree(String),
+    /// A search in a tab of its own: code by `mode`, vault notes without one.
+    TabSearch {
+        text: String,
+        mode: Option<Mode>,
+    },
     /// Replace the request timeout (tests).
     Timeout(Duration),
     Shutdown,
@@ -1365,6 +1370,29 @@ impl<E: Fn(View)> Session<E> {
                 }
                 Cmd::OpenNote { from, list, index }
             }
+            // Refused before the tab is made, so no empty tab is left behind.
+            Cmd::TabSearch { text, mode } => {
+                let text = text.trim().to_string();
+                let screen = if mode.is_some() {
+                    Screen::Code
+                } else {
+                    Screen::Vault
+                };
+                let valid = !text.is_empty()
+                    && text.chars().count() <= 200
+                    && !text.chars().any(char::is_control);
+                if !valid || !self.reachable(screen) {
+                    return;
+                }
+                self.stash();
+                self.active += 1;
+                self.tabs.insert(self.active, Tab::new(screen));
+                self.fresh(screen).await;
+                match mode {
+                    Some(mode) => Cmd::Search { text, mode },
+                    None => Cmd::VaultSearch(text),
+                }
+            }
             other => other,
         };
         match cmd {
@@ -1776,6 +1804,7 @@ impl<E: Fn(View)> Session<E> {
                     self.publish();
                 }
             }
+            Cmd::TabSearch { .. } => unreachable!("made a search above"),
             Cmd::Timeout(timeout) => self.config.timeout = timeout,
             Cmd::Shutdown => unreachable!("handled by the loop"),
         }

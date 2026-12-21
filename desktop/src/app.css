@@ -155,6 +155,10 @@ header { padding: 4px 150px 4px 12px; user-select: none; }
 .tree { position: sticky; top: 0; height: 100vh; box-sizing: border-box; flex: 0 0 220px; min-width: 0; overflow: auto; overflow-wrap: anywhere; padding: 0 8px 8px; border-width: 0 1px 0 0; }
 .tree h3 { font-size: 12px; margin: 12px 0 4px; color: var(--muted); }
 .grow-left { margin-left: auto; }
+#palette { width: min(32em, 90vw); margin-top: 12vh; padding: 8px; color: var(--text); background: var(--panel); border: 1px solid var(--accent); border-radius: 6px; }
+#palette form { flex-wrap: nowrap; }
+#palette input { flex: 1; min-width: 0; }
+#palette::backdrop { background: rgb(0 0 0 / 0.4); }
 .no-details .code.cols aside { display: none; }
 .no-details .code.cols .body { grid-template-columns: minmax(0, 1fr); }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

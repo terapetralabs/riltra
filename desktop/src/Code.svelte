@@ -82,7 +82,7 @@
   <section id="results" class="results col" aria-labelledby="results-title">
     <h2 id="results-title" tabindex="-1">Results</h2>
     {#if !view.query}
-      <p class="muted">Search a definition with the box above (Ctrl+K), then press Enter.</p>
+      <p class="muted">Search a definition with the box above (Ctrl+L), then press Enter.</p>
     {:else if repair}
       <p id="search-state" class="warn">{repair.message}</p>
       <p class="command"><code>{repair.command}</code> <button onclick={() => copy(repair.command!)}>Copy command</button></p>

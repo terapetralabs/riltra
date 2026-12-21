@@ -302,6 +302,11 @@ fn vault_tree(app: State<'_, App>, zone: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn tab_search(app: State<'_, App>, text: String, mode: Option<Mode>) -> Result<(), String> {
+    send(&app, Cmd::TabSearch { text, mode })
+}
+
+#[tauri::command]
 fn tab_new(app: State<'_, App>, screen: Screen) -> Result<(), String> {
     send(&app, Cmd::TabNew(screen))
 }
@@ -391,6 +396,7 @@ fn main() {
             vault_open,
             vault_show,
             vault_tree,
+            tab_search,
             tab_new,
             tab_select,
             tab_close,

@@ -35,6 +35,8 @@ export interface NoteQuery {
 
 export type NoteFilters = Pick<NoteQuery, "kind" | "archived" | "superseded" | "retracted">;
 
+export type Mode = "name" | "words";
+
 export interface View {
   seq: number;
   folder_path: string;

@@ -190,7 +190,7 @@ c.close()
     Check 'proof : after that command the proof is current' ($p.ExitCode -eq 0 -and $healed) "exit $($p.ExitCode)"
     # --- word search on an index without its word table -------------------------------------
     Select-Repo 'concept'
-    Key 'k' 2
+    Key 'l' 2
     Page-Eval "(() => { document.getElementById('query').value = ''; const s = document.getElementById('query-mode'); s.value = 'words'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null
     $null = Page-Send 'Input.insertText' @{ text = 'load' }
     Key 'Enter'

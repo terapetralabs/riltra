@@ -3286,3 +3286,41 @@ async fn a_zone_tree_holds_every_path_up_to_the_cap_and_opens_a_note() {
     assert_eq!(v.vault_path.as_deref(), Some("Wiki/deep/sub/n01999.md"));
     app.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_from_the_palette_opens_its_own_tab() {
+    let fx = Fixture::new("palette");
+    fx.vault("home", "notes", &[("Wiki/target.md", "# Target\nbody\n")]);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.send(Cmd::TabSearch {
+        text: "   ".into(),
+        mode: None,
+    });
+    app.quiet().await;
+    app.send(Cmd::TabSearch {
+        text: "trim".into(),
+        mode: Some(Mode::Name),
+    });
+    let v = app
+        .until("code tab", |v| {
+            v.active == 1 && matches!(v.search, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!((v.screen, v.tabs.len()), (Screen::Code, 2));
+    assert_eq!(v.query.as_ref().unwrap().text, "trim");
+    app.send(Cmd::TabSearch {
+        text: "Target".into(),
+        mode: None,
+    });
+    let v = app
+        .until("note tab", |v| {
+            v.active == 2 && matches!(v.vault_list, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!((v.screen, v.tabs.len()), (Screen::Vault, 3));
+    assert_eq!(v.vault_query.text.as_deref(), Some("Target"));
+    app.stop().await;
+}

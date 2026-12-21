@@ -10,6 +10,7 @@
   import Knowledge from "./Knowledge.svelte";
   import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
+  import Palette from "./Palette.svelte";
   import Tree from "./Tree.svelte";
   import Vault from "./Vault.svelte";
   import type { NoteFilters, NoteQuery, View } from "./types";
@@ -23,6 +24,7 @@
   let treeChoice = $state<boolean | null>(null);
   let width = $state(1280);
   let detailsOpen = $state(true);
+  let palette = $state<ReturnType<typeof Palette>>();
   // The window has no native title bar: the header is it, and these are its buttons.
   const windowDo = (action: "minimize" | "toggleMaximize" | "close") =>
     getCurrentWindow()[action]().catch((e) => (problem = String(e)));
@@ -160,6 +162,11 @@
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
+      palette?.open();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") {
+      event.preventDefault();
       document.querySelector<HTMLInputElement>("#query")?.select();
       focusLater("#query");
     }
@@ -240,6 +247,9 @@
   {/if}
 {/snippet}
 
+<Palette bind:this={palette} canNotes={openable} canCode={!!view?.repo && ready}
+  search={(text, mode) => { if (mode === null) treeChoice = true; call("tab_search", { text, mode }); }} />
+
 <nav class="rail" aria-label="Views" data-tauri-drag-region>
   {#each views as [id, label] (id)}
     <button
@@ -279,9 +289,9 @@
   <form role="search" onsubmit={search}>
     <input
       id="query"
-      aria-label={vault ? "Search vault (Ctrl+K)" : notes ? "Search notes (Ctrl+K)" : "Search definitions (Ctrl+K)"}
+      aria-label={vault ? "Search vault (Ctrl+L)" : notes ? "Search notes (Ctrl+L)" : "Search definitions (Ctrl+L)"}
       aria-describedby={asPath ? "query-hint" : undefined}
-      placeholder={vault ? "Search vault (Ctrl+K)" : "Search (Ctrl+K)"}
+      placeholder={vault ? "Search vault (Ctrl+L)" : "Search (Ctrl+L)"}
       maxlength={asPath ? 4096 : 200}
       disabled={!view?.repo && !vault}
       bind:value={text}

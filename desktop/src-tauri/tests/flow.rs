@@ -3388,3 +3388,77 @@ async fn back_from_the_first_note_returns_to_the_start_page() {
     assert_eq!(v.vault_note, Panel::Idle);
     app.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_repository_keeps_the_vault_history_of_the_tab_on_screen() {
+    let fx = Fixture::new("tabs-repo-vault");
+    fx.vault(
+        "home",
+        "notes",
+        &[("Wiki/a.md", "# A\n"), ("Wiki/b.md", "# B\n")],
+    );
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.send(Cmd::Navigate(Screen::Vault));
+    let v = app
+        .until("vault", |v| matches!(v.vault_list, Panel::Done { .. }))
+        .await;
+    let list = done(&v.vault_list).0;
+    for (index, path) in [(0, "Wiki/a.md"), (1, "Wiki/b.md")] {
+        app.send(Cmd::VaultOpen {
+            from: VaultRef::Row,
+            list,
+            index,
+            path: 0,
+        });
+        app.until(path, |v| {
+            v.vault_path.as_deref() == Some(path) && matches!(v.vault_note, Panel::Done { .. })
+        })
+        .await;
+    }
+    app.send(Cmd::Select("two".into()));
+    let v = app.loaded("two").await;
+    assert_eq!(v.vault_path.as_deref(), Some("Wiki/b.md"));
+    assert!(v.can_go_back && !v.can_go_forward);
+    app.send(Cmd::Back);
+    let v = app
+        .until("back to a", |v| {
+            v.vault_path.as_deref() == Some("Wiki/a.md")
+        })
+        .await;
+    assert_eq!(v.screen, Screen::Vault);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_palette_search_arrives_with_its_query_and_nothing_behind_it() {
+    let fx = Fixture::new("palette-sync");
+    fx.vault("home", "notes", &[("Wiki/target.md", "# Target\n")]);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let before = app.loaded("one").await.history_move;
+    app.send(Cmd::TabSearch {
+        text: "trim".into(),
+        mode: Some(Mode::Words),
+    });
+    // The window copies the query into its box when the history move changes, so the first
+    // snapshot that carries the move must carry the query too.
+    let v = app.until("moved", |v| v.history_move > before).await;
+    let query = v.query.as_ref().expect("the query comes with the move");
+    assert_eq!((query.text.as_str(), query.mode), ("trim", Mode::Words));
+    let v = app
+        .until("results", |v| matches!(v.search, Panel::Done { .. }))
+        .await;
+    assert!(!v.can_go_back);
+    let before = v.history_move;
+    app.send(Cmd::TabSearch {
+        text: "Target".into(),
+        mode: None,
+    });
+    let v = app.until("moved again", |v| v.history_move > before).await;
+    assert_eq!(v.vault_query.text.as_deref(), Some("Target"));
+    app.stop().await;
+}

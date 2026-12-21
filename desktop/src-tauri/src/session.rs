@@ -737,6 +737,16 @@ impl<E: Fn(View)> Session<E> {
     /// Everything a tab holds is dropped, so no panel of one tab is shown in another.
     /// The vault status and list are the window's own and stay.
     async fn fresh(&mut self, screen: Screen) {
+        self.reset(screen).await;
+        if self.reachable(screen) {
+            self.go(screen).await;
+        } else {
+            self.publish();
+        }
+    }
+
+    /// An empty tab of one kind; nothing is published until something is put in it.
+    async fn reset(&mut self, screen: Screen) {
         self.drop_panels(&OF_TAB).await;
         self.forget();
         self.view.vault_path = None;
@@ -744,11 +754,6 @@ impl<E: Fn(View)> Session<E> {
         self.view.screen = screen;
         if self.view.repo.is_some() {
             self.enqueue(Target::Status);
-        }
-        if self.reachable(screen) {
-            self.go(screen).await;
-        } else {
-            self.publish();
         }
     }
 
@@ -1004,6 +1009,12 @@ impl<E: Fn(View)> Session<E> {
         Some(json!({ "id": note["id"], "revision": note["revision"] }))
     }
 
+    fn ask_vault_status(&mut self) {
+        if self.view.vault_status == Panel::Idle {
+            self.enqueue(Target::VaultStatus);
+        }
+    }
+
     /// What the vault screen has not asked for yet.
     fn ask_vault(&mut self) {
         // The links are asked for once the note is there.
@@ -1214,8 +1225,21 @@ impl<E: Fn(View)> Session<E> {
         if self.flight.as_ref().is_some_and(|f| !stays(&f.target)) {
             self.stop().await;
         }
+        // Its history is not in `tabs`: keep its vault places as the other tabs keep theirs.
+        let mut history = std::mem::take(&mut self.definition_history);
+        let kept = self.definition_position.map_or(0, |p| {
+            history[..=p]
+                .iter()
+                .filter(|l| l.screen == Screen::Vault)
+                .count()
+        });
+        history.retain(|l| l.screen == Screen::Vault);
         self.forget();
         self.leave_tabs();
+        self.definition_position = kept.checked_sub(1);
+        self.view.can_go_back = kept > 1;
+        self.view.can_go_forward = kept > 0 && kept < history.len();
+        self.definition_history = history;
     }
 
     fn forget(&mut self) {
@@ -1388,10 +1412,14 @@ impl<E: Fn(View)> Session<E> {
                 self.stash();
                 self.active += 1;
                 self.tabs.insert(self.active, Tab::new(screen));
-                self.fresh(screen).await;
+                self.reset(screen).await;
                 match mode {
                     Some(mode) => Cmd::Search { text, mode },
-                    None => Cmd::VaultSearch(text),
+                    None => {
+                        self.ask_vault_status();
+                        self.remember(Screen::Vault, false);
+                        Cmd::VaultSearch(text)
+                    }
                 }
             }
             other => other,
@@ -1418,7 +1446,10 @@ impl<E: Fn(View)> Session<E> {
                     self.enqueue(Target::Changes);
                     self.enqueue(Target::Checks);
                 }
-                self.remember(self.view.screen, false);
+                // A vault place kept above is already the one on screen.
+                if self.view.screen != Screen::Vault || self.definition_position.is_none() {
+                    self.remember(self.view.screen, false);
+                }
                 self.publish();
             }
             Cmd::Reload if self.view.screen == Screen::Vault => {

@@ -47,6 +47,12 @@ examples.
 - The repository registry confines every query to canonical, registered roots;
   moved or retargeted roots are rejected, and unreadable Git metadata is
   reported as invalid rather than guessed.
+- Retrieved source, comments, documents and notes are untrusted data. Riltra
+  does not make an LLM client immune to instructions embedded in that data;
+  review tool actions requested by the client before approving them.
+- Riltra does not automatically redact every secret from repository content.
+  Use `.riltraignore` to exclude paths from supported scans and searches, and
+  avoid registering repositories containing data the client must not receive.
 
 ## Repository history
 

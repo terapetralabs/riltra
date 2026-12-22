@@ -46,3 +46,22 @@ if grep -En "$network_attempts" "$work/smoke"; then
   exit 1
 fi
 echo 'offline check: CLI/MCP smoke passed with no IPv4, IPv6 or known resolver socket attempts observed'
+
+# Run the adversarial retrieved-content fixture under the same process-tree
+# monitor: a blocked connection alone would not establish absence of attempts.
+cargo_bin="$(command -v cargo)"
+trace_offline "$work/b09-trace" env PATH="$PATH" HOME="$HOME" \
+  CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}" \
+  CARGO_NET_OFFLINE=true "$cargo_bin" test --locked --test mcp \
+  retrieved_instructions_remain_data_and_do_not_mutate_files -- --exact \
+  > "$work/b09-result"
+if ! grep -Eq '^test retrieved_instructions_remain_data_and_do_not_mutate_files \.\.\. ok' "$work/b09-result"; then
+  echo 'offline check: B09 test did not report execution and success' >&2
+  exit 1
+fi
+if grep -En "$network_attempts" "$work/b09-trace"; then
+  echo 'offline check: B09 test process tree attempted network access' >&2
+  exit 1
+fi
+echo 'offline check: B09 fixture passed with no IPv4, IPv6 or known resolver socket attempts observed'

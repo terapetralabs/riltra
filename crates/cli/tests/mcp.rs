@@ -2198,7 +2198,18 @@ fn knowledge_update_changes_only_selected_store() {
     let before_a = persistent_files_snapshot(&a);
     let before_b = persistent_files_snapshot(&b);
     let before_external = persistent_files_snapshot(&external);
-    let before_home = persistent_files_snapshot(&h);
+    std::fs::write(external.join("unrelated.db-wal"), b"wal canary").unwrap();
+    std::fs::write(external.join("unrelated.db-shm"), b"shm canary").unwrap();
+    let snapshot_home = || {
+        listing(&h)
+            .into_iter()
+            .map(|path| {
+                let bytes = std::fs::read(h.join(&path)).unwrap();
+                (path, bytes)
+            })
+            .collect::<Vec<_>>()
+    };
+    let before_home = snapshot_home();
     let update =
         br#"{"title":"updated","body":"changed","status":"active","author":"a","evidence":[]}"#;
     let (code, _, err) = run_cli_stdin(
@@ -2218,7 +2229,7 @@ fn knowledge_update_changes_only_selected_store() {
         update,
     );
     assert_eq!(code, 0, "{err}");
-    let after_home = persistent_files_snapshot(&h);
+    let after_home = snapshot_home();
     let target = std::path::Path::new("knowledge")
         .join("a.db")
         .to_string_lossy()
@@ -2230,12 +2241,24 @@ fn knowledge_update_changes_only_selected_store() {
     let unrelated = |files: Vec<(String, Vec<u8>)>| {
         files
             .into_iter()
-            .filter(|(p, _)| p != &target)
+            .filter(|(p, _)| {
+                p != &target && p != &format!("{target}-wal") && p != &format!("{target}-shm")
+            })
             .collect::<Vec<_>>()
     };
     assert_eq!(unrelated(before_home), unrelated(after_home));
     assert_eq!(persistent_files_snapshot(&a), before_a);
     assert_eq!(persistent_files_snapshot(&b), before_b);
+    assert_eq!(
+        std::fs::read(external.join("unrelated.db-wal")).unwrap(),
+        b"wal canary"
+    );
+    assert_eq!(
+        std::fs::read(external.join("unrelated.db-shm")).unwrap(),
+        b"shm canary"
+    );
+    std::fs::remove_file(external.join("unrelated.db-wal")).unwrap();
+    std::fs::remove_file(external.join("unrelated.db-shm")).unwrap();
     assert_eq!(persistent_files_snapshot(&external), before_external);
     let shown = cli_json(&h, &["knowledge", "show", "--repo", "a", "--id", "record"]);
     assert!(shown.to_string().contains("updated"), "{shown}");

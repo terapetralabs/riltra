@@ -3214,6 +3214,20 @@ fn port_import_rejections_are_classified_and_atomic() {
         assert_eq!(code, want_code, "{tag}: {err}");
         assert!(err.contains(needle), "{tag}: {err}");
     }
+    // A non-UTF-8 import is refused before any records are written.
+    let invalid_utf8 = h.join("invalid-utf8.jsonl");
+    let mut invalid_bytes = format!("{}\n", meta_line(0, 0)).into_bytes();
+    invalid_bytes.extend_from_slice(&[0xff, b'\n']);
+    std::fs::write(&invalid_utf8, invalid_bytes).unwrap();
+    let (code, out, err) = import(&h, "krepo", &invalid_utf8);
+    assert_eq!(code, 2, "invalid UTF-8: {err}");
+    assert!(
+        out.is_empty(),
+        "invalid UTF-8 must not emit a success document"
+    );
+    assert!(err.contains("not valid UTF-8"), "{err}");
+    assert_eq!(std::fs::read(db_path(&h, "krepo")).unwrap(), before);
+
     // Oversized line and oversized file are refused before any parse or write.
     let long = h.join("longline.jsonl");
     write_text(

@@ -2182,6 +2182,68 @@ fn packet_mcp_rejects_unsafe_path_before_no_index_response() {
 }
 
 #[test]
+fn knowledge_update_changes_only_selected_store() {
+    let h = home("b06-writes");
+    let a = home("b06-write-repo-a");
+    let b = home("b06-write-repo-b");
+    let external = home("b06-write-external");
+    write_search_fixture(&a);
+    write_search_fixture(&b);
+    std::fs::write(external.join("canary"), "outside").unwrap();
+    indexed_repo(&h, &a, "a");
+    indexed_repo(&h, &b, "b");
+    let payload = r#"{"id":"record","kind":"decision","title":"initial","body":"body","status":"active","author":"a","evidence":[]}"#;
+    kcreate(&h, "a", payload);
+    kcreate(&h, "b", payload);
+    let before_a = persistent_files_snapshot(&a);
+    let before_b = persistent_files_snapshot(&b);
+    let before_external = persistent_files_snapshot(&external);
+    let before_home = persistent_files_snapshot(&h);
+    let update =
+        br#"{"title":"updated","body":"changed","status":"active","author":"a","evidence":[]}"#;
+    let (code, _, err) = run_cli_stdin(
+        &h,
+        &[
+            "knowledge",
+            "update",
+            "--repo",
+            "a",
+            "--id",
+            "record",
+            "--expected-revision",
+            "1",
+            "--input",
+            "-",
+        ],
+        update,
+    );
+    assert_eq!(code, 0, "{err}");
+    let after_home = persistent_files_snapshot(&h);
+    let target = std::path::Path::new("knowledge")
+        .join("a.db")
+        .to_string_lossy()
+        .into_owned();
+    assert_ne!(
+        std::fs::read(knowledge_db(&h, "a")).unwrap(),
+        before_home.iter().find(|(p, _)| p == &target).unwrap().1
+    );
+    let unrelated = |files: Vec<(String, Vec<u8>)>| {
+        files
+            .into_iter()
+            .filter(|(p, _)| p != &target)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(unrelated(before_home), unrelated(after_home));
+    assert_eq!(persistent_files_snapshot(&a), before_a);
+    assert_eq!(persistent_files_snapshot(&b), before_b);
+    assert_eq!(persistent_files_snapshot(&external), before_external);
+    let shown = cli_json(&h, &["knowledge", "show", "--repo", "a", "--id", "record"]);
+    assert!(shown.to_string().contains("updated"), "{shown}");
+    for path in [h, a, b, external] {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+#[test]
 fn default_reads_preserve_repository_and_external_files() {
     let h = home("b06-home");
     let root = home("b06-repo");

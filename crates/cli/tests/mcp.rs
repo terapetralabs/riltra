@@ -2182,6 +2182,78 @@ fn packet_mcp_rejects_unsafe_path_before_no_index_response() {
 }
 
 #[test]
+fn explicit_export_and_backup_preserve_unrelated_files() {
+    let h = home("b06-explicit-home");
+    let root = home("b06-explicit-repo");
+    let output = home("b06-explicit-output");
+    write_search_fixture(&root);
+    std::fs::write(output.join("canary.db-wal"), b"outside wal").unwrap();
+    std::fs::write(output.join("canary.db-shm"), b"outside shm").unwrap();
+    indexed_repo(&h, &root, "r");
+    kcreate(
+        &h,
+        "r",
+        r#"{"id":"d1","kind":"decision","title":"decision","body":"body","status":"active","author":"a","evidence":[]}"#,
+    );
+    let before_repo = persistent_files_snapshot(&root);
+    let before_home = persistent_files_snapshot(&h);
+    let export_path = output.join("export.jsonl");
+    let backup_path = output.join("backup");
+    let (code, out, err) = run_cli(
+        &h,
+        &[
+            "knowledge",
+            "export",
+            "--repo",
+            "r",
+            "--out",
+            export_path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"operation\":\"export\""), "{out}");
+    assert!(std::fs::read_to_string(&export_path)
+        .unwrap()
+        .contains("decision"));
+    let (code, out, err) = run_cli(
+        &h,
+        &[
+            "knowledge",
+            "backup",
+            "--repo",
+            "r",
+            "--out",
+            backup_path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"operation\":\"backup\""), "{out}");
+    let names = listing(&output);
+    assert_eq!(
+        names,
+        vec![
+            "backup.db",
+            "backup.manifest.json",
+            "canary.db-shm",
+            "canary.db-wal",
+            "export.jsonl"
+        ]
+    );
+    assert_eq!(
+        std::fs::read(output.join("canary.db-wal")).unwrap(),
+        b"outside wal"
+    );
+    assert_eq!(
+        std::fs::read(output.join("canary.db-shm")).unwrap(),
+        b"outside shm"
+    );
+    assert_eq!(persistent_files_snapshot(&root), before_repo);
+    assert_eq!(persistent_files_snapshot(&h), before_home);
+    for path in [h, root, output] {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+#[test]
 fn knowledge_update_changes_only_selected_store() {
     let h = home("b06-writes");
     let a = home("b06-write-repo-a");

@@ -7,6 +7,7 @@
 # Riltra
 
 [![CI](https://github.com/terapetralabs/riltra/actions/workflows/ci.yml/badge.svg)](https://github.com/terapetralabs/riltra/actions)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/terapetralabs/riltra/badge)](https://scorecard.dev/viewer/?uri=github.com%2Fterapetralabs%2Friltra)
 
 Riltra is a local code map and project notebook for developers and AI coding
 agents. It indexes source code on your machine, helps you search symbols and

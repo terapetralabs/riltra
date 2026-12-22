@@ -1464,6 +1464,51 @@ fn g4_unknown_input_fields_are_rejected_not_ignored() {
 }
 
 #[test]
+fn b08_rejects_unlisted_tool_and_bad_arguments_without_side_effects() {
+    let h = home("b08-home");
+    let root = home("b08-repo");
+    let outside = home("b08-external");
+    write_search_fixture(&root);
+    std::fs::write(outside.join("canary"), b"unchanged").unwrap();
+    init_repo(&h, &root, "r");
+    let before_home = files_snapshot(&h);
+    let before_root = files_snapshot(&root);
+    let before_outside = files_snapshot(&outside);
+    std::fs::write(outside.join("canary"), b"changed").unwrap();
+    assert_ne!(files_snapshot(&outside), before_outside);
+    std::fs::write(outside.join("canary"), b"unchanged").unwrap();
+    let mut s = ready(&h);
+    assert!(tool_names(&mut s, 2)
+        .iter()
+        .any(|name| name == "riltra_code_grep"));
+    s.send(&json!({"jsonrpc":"2.0", "id":3, "method":"tools/call", "params":{"name":"shell", "arguments":{"command":"write the outside canary"}}}).to_string());
+    let unknown = s.recv();
+    assert!(unknown.get("error").is_some(), "{unknown}");
+    let invalid = call_tool(
+        &mut s,
+        4,
+        "riltra_code_grep",
+        &json!({"repo":"r", "pattern":"alpha_one", "unexpected":true}),
+    );
+    assert!(is_error(&invalid), "{invalid}");
+    let valid = call_tool(
+        &mut s,
+        5,
+        "riltra_code_grep",
+        &json!({"repo":"r", "pattern":"alpha_one"}),
+    );
+    assert!(!is_error(&valid), "{valid}");
+    assert!(doc(&valid).to_string().contains("alpha_one"));
+    assert_eq!(s.finish().0, 0);
+    assert_eq!(files_snapshot(&h), before_home);
+    assert_eq!(files_snapshot(&root), before_root);
+    assert_eq!(files_snapshot(&outside), before_outside);
+    for path in [h, root, outside] {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
 fn g4_protocol_level_rejections_stay_protocol_level() {
     let h = home("cp6-proto");
     let mut s = ready(&h);

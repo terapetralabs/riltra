@@ -763,6 +763,57 @@ fn cli_import_is_atomic_and_binds_live_snapshot() {
         );
         assert_eq!(code, 3, "cut at {cut} must fail");
     }
+    // A valid prefix followed by a document outside the registered root must
+    // fail the whole import rather than commit its earlier documents.
+    let mut escaping = full.clone();
+    len_field(
+        2,
+        &document("../outside.ts", &[], &[], false),
+        &mut escaping,
+    );
+    let escape_path = h.join("escaping.scip");
+    std::fs::write(&escape_path, escaping).unwrap();
+    let (code, out, err) = run(
+        &h,
+        &[
+            "semantic",
+            "import",
+            "--repo",
+            "sem",
+            "--scip",
+            &escape_path.to_string_lossy(),
+        ],
+    );
+    assert_eq!(code, 3, "out-of-root document: {err}");
+    assert!(
+        out.is_empty(),
+        "rejected import must not emit success: {out}"
+    );
+    assert!(err.contains("non-canonical document path"), "{err}");
+
+    // Exercise the actual CLI's file-size guard without writing fixture content.
+    let oversized = h.join("oversized.scip");
+    let file = std::fs::File::create(&oversized).unwrap();
+    file.set_len(64 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    let (code, out, err) = run(
+        &h,
+        &[
+            "semantic",
+            "import",
+            "--repo",
+            "sem",
+            "--scip",
+            &oversized.to_string_lossy(),
+        ],
+    );
+    std::fs::remove_file(&oversized).unwrap();
+    assert_eq!(code, 3, "oversized import: {err}");
+    assert!(
+        out.is_empty(),
+        "rejected import must not emit success: {out}"
+    );
+    assert!(err.contains("max_bytes"), "{err}");
     let (code, out, _) = run(&h, &["semantic", "status", "--repo", "sem"]);
     assert_eq!(code, 0);
     assert!(out.contains("\"imports\":[]"), "no import committed: {out}");

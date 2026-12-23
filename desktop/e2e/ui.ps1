@@ -215,9 +215,10 @@ function Check-Copy($name, $expected) {
     Set-Clipboard -Value 'before-copy'
     Key 'Enter'
     $got = Wait-Until { $c = Get-Clipboard -Raw; if ($c -ne 'before-copy') { $c } } 5
-    Check $name ($got -eq $expected) "$got"
+    Check $name ($got -ceq $expected) "$got"
     if ($null -ne $old) { Set-Clipboard -Value $old } else { Set-Clipboard -Value '' }
-    $got
+    # The caller may run what comes back: only the expected text, never whatever is there.
+    if ($got -ceq $expected) { $got }
 }
 
 # The whole flow with the keyboard. $label names the window size in the check lines; $narrow

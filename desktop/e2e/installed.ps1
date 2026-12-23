@@ -311,8 +311,8 @@ function Outside-State {
 
 # The user's saved folder choice and web view data: moved whole, and moved back at the end.
 # Before `try`, so a failed move never reaches the cleanup, which removes $data.
-$held = Test-Path $data
-if ($held) { Rename-Item -LiteralPath $data (Split-Path $aside -Leaf); Note "data folder set aside: $aside" }
+$ownerDataSetAside = Test-Path $data
+if ($ownerDataSetAside) { Rename-Item -LiteralPath $data (Split-Path $aside -Leaf); Note "data folder set aside: $aside" }
 
 try {
     # --- 0. fixtures ------------------------------------------------------------------
@@ -791,7 +791,7 @@ finally { try {
     }
 } finally {
     # Put back even when the cleanup above failed.
-    if ($held) {
+    if ($ownerDataSetAside) {
         if (Test-Path $data) { Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue }
         if (-not (Test-Path $data)) { Rename-Item -LiteralPath $aside (Split-Path $data -Leaf) -ErrorAction SilentlyContinue }
         Check 'data folder set aside for the run is back' ((Test-Path $data) -and -not (Test-Path $aside)) $(if (Test-Path $aside) { "NOT restored, it is at $aside" } else { $data })

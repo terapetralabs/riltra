@@ -48,7 +48,6 @@
 
   function filter(command: "vault_zone" | "vault_project", args: Record<string, unknown>) {
     clearSearch();
-    call("navigate", { screen: "vault" });
     call(command, args);
   }
   function toggleZone(zone: string) {

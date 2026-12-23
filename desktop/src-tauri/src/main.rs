@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use riltra_desktop::session::{
-    self, Cmd, CodeTab, Config, Mode, NoteQuery, NoteRef, Pick, Scope, Screen, Target, VaultRef,
-    View,
+    self, Cmd, CodeTab, Config, Mode, NoteQuery, NoteRef, Pick, Place, Scope, Screen, Target,
+    VaultRef, View,
 };
 use riltra_desktop::sidecar::{self, Launch};
 use riltra_desktop::{folder, temp};
@@ -102,6 +102,16 @@ fn view(app: State<'_, App>) -> Option<View> {
 #[tauri::command]
 fn select(app: State<'_, App>, name: String) -> Result<(), String> {
     send(&app, Cmd::Select(name))
+}
+
+#[tauri::command]
+fn open_project(app: State<'_, App>, repo: String, screen: Screen) -> Result<(), String> {
+    send(&app, Cmd::OpenProject { repo, screen })
+}
+
+#[tauri::command]
+fn show_map(app: State<'_, App>) -> Result<(), String> {
+    send(&app, Cmd::ShowMap)
 }
 
 #[tauri::command]
@@ -302,13 +312,30 @@ fn vault_tree(app: State<'_, App>, zone: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn tab_search(app: State<'_, App>, text: String, mode: Option<Mode>) -> Result<(), String> {
-    send(&app, Cmd::TabSearch { text, mode })
+fn tab_search(
+    app: State<'_, App>,
+    text: String,
+    mode: Option<Mode>,
+    new_tab: bool,
+) -> Result<(), String> {
+    send(
+        &app,
+        Cmd::TabSearch {
+            text,
+            mode,
+            new_tab,
+        },
+    )
 }
 
 #[tauri::command]
 fn tab_new(app: State<'_, App>, screen: Screen) -> Result<(), String> {
     send(&app, Cmd::TabNew(screen))
+}
+
+#[tauri::command]
+fn new_tab_at(app: State<'_, App>, place: Place) -> Result<(), String> {
+    send(&app, Cmd::NewTabAt(place))
 }
 
 #[tauri::command]
@@ -374,6 +401,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             view,
             select,
+            open_project,
+            show_map,
             reload,
             search,
             open,
@@ -398,6 +427,7 @@ fn main() {
             vault_tree,
             tab_search,
             tab_new,
+            new_tab_at,
             tab_select,
             tab_close,
             tab_move,

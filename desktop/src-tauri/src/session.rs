@@ -95,6 +95,27 @@ struct Location {
     inspector: bool,
     area: Option<String>,
     vault_path: Option<String>,
+    vault_query: VaultQuery,
+}
+
+impl Location {
+    /// A screen with nothing opened on it.
+    fn empty(screen: Screen) -> Location {
+        Location {
+            screen,
+            query: None,
+            selector: None,
+            tab: CodeTab::Relations,
+            changeset: None,
+            note_query: None,
+            note_selector: None,
+            binding: None,
+            inspector: false,
+            area: None,
+            vault_path: None,
+            vault_query: VaultQuery::default(),
+        }
+    }
 }
 
 /// A tab that is not on screen. The slot of the active one is only a placeholder.
@@ -202,6 +223,10 @@ pub enum Pick {
     Callees,
     /// A definition of the `changes` list, counted across its files.
     Changes,
+    /// A row of the selected area's `entry_points`.
+    Entries,
+    /// A row of the selected area's `hubs`.
+    Hubs,
 }
 
 /// Where a note to open is named. As with `Pick`, the window names a row only: the id and
@@ -240,6 +265,15 @@ const OF_DEFINITION: [Target; 4] = [
     Target::Impact,
 ];
 
+/// The selector of an entry point or hub row. Without a position or a name nothing is guessed.
+fn area_selector(row: &Value) -> Option<Value> {
+    let path = row["path"].as_str()?;
+    if let (Some(line), Some(col)) = (row["line"].as_u64(), row["col"].as_u64()) {
+        return Some(json!({ "path": path, "line": line, "col": col }));
+    }
+    Some(json!({ "target": row["name"].as_str()?, "in": path }))
+}
+
 /// Where the vault note to open is named. As with `Pick`, the window names a row only.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -253,6 +287,38 @@ pub enum VaultRef {
     Scratch,
     Workspace,
     Wiki,
+}
+
+/// What a new tab opens. A list's row is named as in the command that opens it here.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Place {
+    Open {
+        from: Pick,
+        list: u64,
+        index: usize,
+    },
+    Vault {
+        from: VaultRef,
+        list: u64,
+        index: usize,
+        path: usize,
+    },
+    Note {
+        from: NoteRef,
+        list: u64,
+        index: usize,
+    },
+    /// An area of the map.
+    Area {
+        list: u64,
+        index: usize,
+    },
+    /// A tree row of a project.
+    Project {
+        repo: String,
+        screen: Screen,
+    },
 }
 
 /// Every panel that belongs to the place a tab shows.
@@ -410,6 +476,13 @@ pub enum Cmd {
     Folder(Result<Option<PathBuf>, String>),
     Retry,
     Select(String),
+    /// A tree row: the root of one screen of a project, in one history entry.
+    OpenProject {
+        repo: String,
+        screen: Screen,
+    },
+    /// The map of the project on screen, for the tree's code areas.
+    ShowMap,
     Reload,
     Search {
         text: String,
@@ -517,6 +590,8 @@ pub enum Cmd {
     },
     /// Open a tab after the active one and go there.
     TabNew(Screen),
+    /// The same, at the place a row or a tree row names.
+    NewTabAt(Place),
     TabSelect(usize),
     TabClose(usize),
     TabMove {
@@ -531,6 +606,7 @@ pub enum Cmd {
     TabSearch {
         text: String,
         mode: Option<Mode>,
+        new_tab: bool,
     },
     /// Replace the request timeout (tests).
     Timeout(Duration),
@@ -701,6 +777,143 @@ impl<E: Fn(View)> Session<E> {
         self.publish();
     }
 
+    fn registered(&self, repo: &str) -> bool {
+        self.view.repos.iter().any(|r| r.name == repo)
+    }
+
+    /// Leave the project on screen for another and ask what every screen of it shows.
+    async fn switch_repo(&mut self, name: String) {
+        self.leave_repo().await;
+        self.view.repo = Some(name);
+        self.enqueue(Target::Status);
+        self.enqueue(Target::Map);
+    }
+
+    /// Whether the tree has a row for this screen of this project.
+    fn has_row(&self, repo: &str, screen: Screen) -> bool {
+        let row = matches!(
+            screen,
+            Screen::Overview | Screen::Changes | Screen::Knowledge
+        );
+        row && self.registered(repo)
+    }
+
+    /// A tree row opens the root of its screen; `go` alone would keep what was open there.
+    async fn open_project(&mut self, repo: String, screen: Screen) {
+        if !self.has_row(&repo, screen) {
+            return;
+        }
+        let other = self.view.repo.as_deref() != Some(&repo);
+        let deeper = match screen {
+            Screen::Overview => self.view.selected_area.is_some(),
+            Screen::Knowledge => self.note_selector.is_some() || self.view.note_binding.is_some(),
+            Screen::Changes => self
+                .view
+                .changeset
+                .as_ref()
+                .is_some_and(|c| c.scope != Scope::All),
+            _ => false,
+        };
+        if !other && !deeper && self.view.screen == screen {
+            return;
+        }
+        if other {
+            self.switch_repo(repo).await;
+        }
+        match screen {
+            Screen::Overview => self.view.selected_area = None,
+            Screen::Knowledge => {
+                self.drop_panels(&OF_NOTE).await;
+                self.note_selector = None;
+                self.view.note_binding = None;
+            }
+            // Without a changeset `go` asks for the root one.
+            Screen::Changes if deeper => {
+                self.drop_panels(&[Target::Changes, Target::Checks]).await;
+                self.view.changeset = None;
+            }
+            _ => {}
+        }
+        self.go(screen).await;
+    }
+
+    fn area_named(&self, list: u64, index: usize) -> Option<String> {
+        let data = Self::shown_data(&self.view.map, list)?;
+        data["areas"].get(index)?["area"].as_str().map(String::from)
+    }
+
+    /// The history entry a new tab starts with, read from the panels on screen.
+    fn place(&self, place: Place) -> Option<Location> {
+        let location = match place {
+            Place::Open { from, list, index } => Location {
+                selector: Some(self.picked(from, list, index)?),
+                inspector: true,
+                ..Location::empty(Screen::Code)
+            },
+            Place::Vault {
+                from,
+                list,
+                index,
+                path,
+            } => Location {
+                vault_path: Some(self.vault_named(from, list, index, path)?),
+                inspector: true,
+                ..Location::empty(Screen::Vault)
+            },
+            Place::Note { from, list, index } => {
+                let (note, binding) = self.noted(from, list, index)?;
+                Location {
+                    note_selector: Some(note),
+                    binding,
+                    // The code binding of a linked note is read from its definition.
+                    selector: binding.and(self.selector.clone()),
+                    inspector: true,
+                    ..Location::empty(Screen::Knowledge)
+                }
+            }
+            Place::Area { list, index } => Location {
+                area: Some(self.area_named(list, index)?),
+                inspector: true,
+                ..Location::empty(Screen::Overview)
+            },
+            Place::Project { repo, screen } => {
+                if !self.has_row(&repo, screen) {
+                    return None;
+                }
+                Location {
+                    changeset: (screen == Screen::Changes).then_some(Changeset {
+                        scope: Scope::All,
+                        base: None,
+                    }),
+                    ..Location::empty(screen)
+                }
+            }
+        };
+        Some(location)
+    }
+
+    async fn new_tab_at(&mut self, place: Place) {
+        let project = match &place {
+            Place::Project { repo, .. } => Some(repo.clone()),
+            _ => None,
+        };
+        // Read first: another project drops the panels.
+        let Some(location) = self.place(place) else {
+            return;
+        };
+        if let Some(repo) = project.filter(|r| self.view.repo.as_ref() != Some(r)) {
+            self.leave_repo().await;
+            self.view.repo = Some(repo);
+        }
+        self.stash();
+        self.active += 1;
+        let mut tab = Tab::new(location.screen);
+        tab.history.push(location);
+        tab.position = Some(0);
+        self.tabs.insert(self.active, tab);
+        self.show_tab(self.active).await;
+    }
+
     /// What the tab strip says about the tab on screen.
     fn info(&self) -> TabInfo {
         let text = |v: &Value| v.as_str().map(String::from);
@@ -713,10 +926,17 @@ impl<E: Fn(View)> Session<E> {
                 .and_then(|s| text(&s["target"]).or_else(|| text(&s["path"])))
                 .or_else(|| self.view.query.as_ref().map(|q| q.text.clone())),
             Screen::Knowledge => self.view.note_query.as_ref().map(|q| q.text.clone()),
-            Screen::Vault => self.view.vault_path.as_ref().map(|path| {
-                let name = path.rsplit('/').next().unwrap_or(path);
-                name.strip_suffix(".md").unwrap_or(name).to_string()
-            }),
+            Screen::Vault => match &self.view.vault_path {
+                Some(path) => {
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    Some(name.strip_suffix(".md").unwrap_or(name).to_string())
+                }
+                None => {
+                    let query = &self.view.vault_query;
+                    let asked = query.text.as_ref().or(query.project.as_ref());
+                    asked.or(query.zone.as_ref()).cloned()
+                }
+            },
         };
         TabInfo {
             screen: self.view.screen,
@@ -735,7 +955,7 @@ impl<E: Fn(View)> Session<E> {
     }
 
     /// Everything a tab holds is dropped, so no panel of one tab is shown in another.
-    /// The vault status and list are the window's own and stay.
+    /// The vault status is the window's own and stays, as does an unfiltered list.
     async fn fresh(&mut self, screen: Screen) {
         self.reset(screen).await;
         if self.reachable(screen) {
@@ -750,6 +970,7 @@ impl<E: Fn(View)> Session<E> {
         self.drop_panels(&OF_TAB).await;
         self.forget();
         self.view.vault_path = None;
+        self.set_vault_query(VaultQuery::default()).await;
         self.view.history_move += 1;
         self.view.screen = screen;
         if self.view.repo.is_some() {
@@ -794,6 +1015,7 @@ impl<E: Fn(View)> Session<E> {
             inspector,
             area: self.view.selected_area.clone(),
             vault_path: self.view.vault_path.clone(),
+            vault_query: self.view.vault_query.clone(),
         };
         let keep = self.definition_position.map_or(0, |n| n + 1);
         self.definition_history.truncate(keep);
@@ -836,6 +1058,7 @@ impl<E: Fn(View)> Session<E> {
                 .await;
             self.view.vault_path = location.vault_path;
         }
+        self.set_vault_query(location.vault_query).await;
         self.definition_position = Some(position);
         self.view.history_move += 1;
         self.view.navigation_generation += 1;
@@ -884,6 +1107,13 @@ impl<E: Fn(View)> Session<E> {
                     self.enqueue(Target::Note);
                 }
             }
+        }
+        // The tree lists a search on every screen; `ask_vault` covers only the vault one.
+        if self.view.vault_query.text.is_some()
+            && self.view.vault_list == Panel::Idle
+            && self.reachable(Screen::Vault)
+        {
+            self.enqueue(Target::VaultList);
         }
         self.view.can_go_back = position > 0;
         self.view.can_go_forward = position + 1 < self.definition_history.len();
@@ -1009,12 +1239,6 @@ impl<E: Fn(View)> Session<E> {
         Some(json!({ "id": note["id"], "revision": note["revision"] }))
     }
 
-    fn ask_vault_status(&mut self) {
-        if self.view.vault_status == Panel::Idle {
-            self.enqueue(Target::VaultStatus);
-        }
-    }
-
     /// What the vault screen has not asked for yet.
     fn ask_vault(&mut self) {
         // The links are asked for once the note is there.
@@ -1029,11 +1253,33 @@ impl<E: Fn(View)> Session<E> {
         }
     }
 
-    /// A new vault query: the list in flight is for the old one.
-    async fn list_vault(&mut self, query: VaultQuery) {
-        self.drop_panels(&[Target::VaultList]).await;
+    /// The list of another query is dropped, never shown under the new one.
+    async fn set_vault_query(&mut self, query: VaultQuery) {
+        if self.view.vault_query != query {
+            self.drop_panels(&[Target::VaultList]).await;
+            self.view.vault_query = query;
+            self.vault_page = Page::default();
+        }
+    }
+
+    /// A filter or a search: its list takes the screen, in one history entry.
+    async fn show_list(&mut self, query: VaultQuery) {
+        if !self.reachable(Screen::Vault) {
+            return;
+        }
+        // The list already shown is asked again, but is not a new place to go back over.
+        let same = self.view.screen == Screen::Vault
+            && self.view.vault_path.is_none()
+            && self.view.vault_query == query;
+        self.drop_panels(&[Target::VaultList, Target::VaultNote, Target::VaultLinks])
+            .await;
+        self.view.vault_path = None;
         self.view.vault_query = query;
-        self.enqueue(Target::VaultList);
+        self.vault_page = Page::default();
+        if !same {
+            self.remember(Screen::Vault, false);
+        }
+        self.ask_vault();
         self.publish();
     }
 
@@ -1113,6 +1359,7 @@ impl<E: Fn(View)> Session<E> {
             Pick::Candidates => &self.view.detail,
             Pick::Callees => &self.view.callees,
             Pick::Changes => &self.view.changes,
+            Pick::Entries | Pick::Hubs => &self.view.map,
         };
         let Panel::Done {
             list: shown,
@@ -1153,6 +1400,16 @@ impl<E: Fn(View)> Session<E> {
                     })
                     .nth(index)?;
                 json!({ "target": row["name"], "in": file["path"], "kind": row["kind"] })
+            }
+            Pick::Entries | Pick::Hubs => {
+                let chosen = self.view.selected_area.as_deref()?;
+                let areas = data["areas"].as_array()?;
+                let area = areas.iter().find(|a| a["area"] == chosen)?;
+                let rows = match from {
+                    Pick::Entries => "entry_points",
+                    _ => "hubs",
+                };
+                area_selector(area[rows].get(index)?)?
             }
         };
         Some(selector)
@@ -1374,10 +1631,10 @@ impl<E: Fn(View)> Session<E> {
                 Cmd::Changes { scope, base }
             }
             Cmd::UiOpen { from, list, index } => {
-                let source = if matches!(from, Pick::Changes) {
-                    Screen::Changes
-                } else {
-                    Screen::Code
+                let source = match from {
+                    Pick::Changes => Screen::Changes,
+                    Pick::Entries | Pick::Hubs => Screen::Overview,
+                    Pick::Results | Pick::Candidates | Pick::Callees => Screen::Code,
                 };
                 if self.view.screen != source {
                     return;
@@ -1396,7 +1653,11 @@ impl<E: Fn(View)> Session<E> {
                 Cmd::OpenNote { from, list, index }
             }
             // Refused before the tab is made, so no empty tab is left behind.
-            Cmd::TabSearch { text, mode } => {
+            Cmd::TabSearch {
+                text,
+                mode,
+                new_tab,
+            } => {
                 let text = text.trim().to_string();
                 let screen = if mode.is_some() {
                     Screen::Code
@@ -1409,17 +1670,15 @@ impl<E: Fn(View)> Session<E> {
                 if !valid || !self.reachable(screen) {
                     return;
                 }
-                self.stash();
-                self.active += 1;
-                self.tabs.insert(self.active, Tab::new(screen));
-                self.reset(screen).await;
+                if new_tab {
+                    self.stash();
+                    self.active += 1;
+                    self.tabs.insert(self.active, Tab::new(screen));
+                    self.reset(screen).await;
+                }
                 match mode {
                     Some(mode) => Cmd::Search { text, mode },
-                    None => {
-                        self.ask_vault_status();
-                        self.remember(Screen::Vault, false);
-                        Cmd::VaultSearch(text)
-                    }
+                    None => Cmd::VaultSearch(text),
                 }
             }
             other => other,
@@ -1431,13 +1690,10 @@ impl<E: Fn(View)> Session<E> {
             }
             Cmd::Retry => self.open_folder().await,
             Cmd::Select(name) => {
-                if !self.view.repos.iter().any(|r| r.name == name) {
+                if !self.registered(&name) {
                     return;
                 }
-                self.leave_repo().await;
-                self.view.repo = Some(name);
-                self.enqueue(Target::Status);
-                self.enqueue(Target::Map);
+                self.switch_repo(name).await;
                 if self.view.screen == Screen::Changes {
                     self.view.changeset = Some(Changeset {
                         scope: Scope::All,
@@ -1451,6 +1707,13 @@ impl<E: Fn(View)> Session<E> {
                     self.remember(self.view.screen, false);
                 }
                 self.publish();
+            }
+            Cmd::OpenProject { repo, screen } => self.open_project(repo, screen).await,
+            Cmd::ShowMap => {
+                if self.view.repo.is_some() && self.view.map == Panel::Idle {
+                    self.enqueue(Target::Map);
+                    self.publish();
+                }
             }
             Cmd::Reload if self.view.screen == Screen::Vault => {
                 self.drop_panels(&OF_VAULT).await;
@@ -1580,17 +1843,7 @@ impl<E: Fn(View)> Session<E> {
                 }
             }
             Cmd::SelectArea { list, index } => {
-                let area = match &self.view.map {
-                    Panel::Done {
-                        list: shown,
-                        data: Some(data),
-                        ..
-                    } if *shown == list => data["areas"]
-                        .get(index)
-                        .and_then(|a| a["area"].as_str())
-                        .map(str::to_owned),
-                    _ => None,
-                };
+                let area = self.area_named(list, index);
                 if self.view.screen == Screen::Overview {
                     if let Some(area) =
                         area.filter(|area| self.view.selected_area.as_ref() != Some(area))
@@ -1659,6 +1912,7 @@ impl<E: Fn(View)> Session<E> {
                     self.fresh(screen).await;
                 }
             }
+            Cmd::NewTabAt(place) => self.new_tab_at(place).await,
             Cmd::TabSelect(index) => {
                 if index < self.tabs.len() && index != self.active {
                     self.stash();
@@ -1737,8 +1991,7 @@ impl<E: Fn(View)> Session<E> {
             Cmd::VaultZone(zone) => {
                 if zone.as_deref().is_none_or(|z| ZONES.contains(&z)) {
                     let project = self.view.vault_query.project.clone();
-                    self.vault_page = Page::default();
-                    self.list_vault(VaultQuery {
+                    self.show_list(VaultQuery {
                         zone,
                         project,
                         ..VaultQuery::default()
@@ -1759,8 +2012,7 @@ impl<E: Fn(View)> Session<E> {
                     None => None,
                 };
                 let zone = self.view.vault_query.zone.clone();
-                self.vault_page = Page::default();
-                self.list_vault(VaultQuery {
+                self.show_list(VaultQuery {
                     zone,
                     project,
                     ..VaultQuery::default()
@@ -1780,11 +2032,14 @@ impl<E: Fn(View)> Session<E> {
                     false if offset > 0 => offset.saturating_sub(limit),
                     _ => return,
                 };
-                let query = VaultQuery {
-                    offset,
-                    ..self.view.vault_query.clone()
-                };
-                self.list_vault(query).await;
+                self.drop_panels(&[Target::VaultList]).await;
+                self.view.vault_query.offset = offset;
+                // The page is part of the place shown, not a place of its own.
+                if let Some(position) = self.definition_position {
+                    self.definition_history[position].vault_query = self.view.vault_query.clone();
+                }
+                self.enqueue(Target::VaultList);
+                self.publish();
             }
             Cmd::VaultSearch(text) => {
                 let text = text.trim().to_string();
@@ -1792,8 +2047,7 @@ impl<E: Fn(View)> Session<E> {
                     && text.chars().count() <= 200
                     && !text.chars().any(char::is_control)
                 {
-                    self.vault_page = Page::default();
-                    self.list_vault(VaultQuery {
+                    self.show_list(VaultQuery {
                         text: Some(text),
                         ..VaultQuery::default()
                     })
@@ -2338,4 +2592,26 @@ pub async fn run(
         }
     }
     session.stop().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn area_selector_rule() {
+        let at = json!({ "path": "a.rs", "line": 3, "col": 1, "name": "main" });
+        assert_eq!(
+            area_selector(&at),
+            Some(json!({ "path": "a.rs", "line": 3, "col": 1 }))
+        );
+        // A conventional entry file: no position, so only its name can be looked up.
+        let named = json!({ "path": "a.rs", "line": null, "col": null, "name": "run" });
+        assert_eq!(
+            area_selector(&named),
+            Some(json!({ "target": "run", "in": "a.rs" }))
+        );
+        let bare = json!({ "path": "a.rs", "line": null, "col": null, "name": null });
+        assert_eq!(area_selector(&bare), None);
+    }
 }

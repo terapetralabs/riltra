@@ -257,7 +257,7 @@
 {/snippet}
 
 <Palette bind:this={palette} canNotes={openable} canCode={!!view?.repo && ready}
-  search={(text, mode) => { if (mode === null) treeChoice = true; call("tab_search", { text, mode }); }} />
+  search={(text, mode) => { if (mode === null) treeChoice = true; call("tab_search", { text, mode, newTab: true }); }} />
 
 <nav class="rail" aria-label="Views" data-tauri-drag-region>
   {#each views as [id, label] (id)}

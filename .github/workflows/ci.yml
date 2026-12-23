@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 # A superseded pull-request run is cancelled. Every other run gets a group of
 # its own: with the default queue a newer pending run cancels an older pending
 # one, which would drop the CI result of a master commit.

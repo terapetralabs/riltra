@@ -105,6 +105,16 @@ fn select(app: State<'_, App>, name: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_project(app: State<'_, App>, repo: String, screen: Screen) -> Result<(), String> {
+    send(&app, Cmd::OpenProject { repo, screen })
+}
+
+#[tauri::command]
+fn show_map(app: State<'_, App>) -> Result<(), String> {
+    send(&app, Cmd::ShowMap)
+}
+
+#[tauri::command]
 fn reload(app: State<'_, App>) -> Result<(), String> {
     send(&app, Cmd::Reload)
 }
@@ -374,6 +384,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             view,
             select,
+            open_project,
+            show_map,
             reload,
             search,
             open,

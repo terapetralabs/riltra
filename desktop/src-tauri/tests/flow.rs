@@ -3462,3 +3462,110 @@ async fn a_palette_search_arrives_with_its_query_and_nothing_behind_it() {
     assert_eq!(v.vault_query.text.as_deref(), Some("Target"));
     app.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_project_switches_in_one_step() {
+    let fx = Fixture::new("open-project");
+    fx.vault("home", "notes", &[("Wiki/a.md", "# A\n")]);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    let open = |repo: &str, screen| Cmd::OpenProject {
+        repo: repo.into(),
+        screen,
+    };
+    app.send(open("two", Screen::Changes));
+    let v = app
+        .until("changes of two", |v| {
+            v.repo.as_deref() == Some("two")
+                && [&v.status, &v.map, &v.changes, &v.checks]
+                    .into_iter()
+                    .all(answered)
+        })
+        .await;
+    assert_eq!(v.screen, Screen::Changes);
+    assert!(matches!(v.changes, Panel::Done { .. }));
+    assert!(!v.can_go_back);
+    // Already at the root: nothing.
+    app.send(open("two", Screen::Changes));
+    app.quiet().await;
+
+    app.send(Cmd::Navigate(Screen::Vault));
+    app.until("vault", |v| {
+        answered(&v.vault_status) && answered(&v.vault_list)
+    })
+    .await;
+    app.send(open("one", Screen::Changes));
+    let v = app
+        .until("changes of one", |v| {
+            v.repo.as_deref() == Some("one")
+                && [&v.status, &v.map, &v.changes, &v.checks]
+                    .into_iter()
+                    .all(answered)
+        })
+        .await;
+    assert!(v.can_go_back);
+    app.send(Cmd::Back);
+    let v = app
+        .until("the vault place stays", |v| {
+            v.screen == Screen::Vault && answered(&v.status) && answered(&v.vault_list)
+        })
+        .await;
+
+    // The place shown has no map; the tree asks for it from here, once.
+    assert_eq!(v.map, Panel::Idle);
+    app.send(Cmd::ShowMap);
+    app.until("map", |v| matches!(v.map, Panel::Done { .. }))
+        .await;
+    app.send(Cmd::ShowMap);
+    app.quiet().await;
+
+    app.send(open("nope", Screen::Changes));
+    app.send(open("one", Screen::Code));
+    app.quiet().await;
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tree_row_opens_the_root() {
+    let fx = Fixture::new("tree-root");
+    fx.notes("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    app.send(Cmd::SelectArea {
+        list: done(&v.map).0,
+        index: 0,
+    });
+    app.until("area", |v| v.selected_area.is_some()).await;
+    let root = |screen| Cmd::OpenProject {
+        repo: "one".into(),
+        screen,
+    };
+    app.send(root(Screen::Overview));
+    let v = app
+        .until("overview root", |v| v.selected_area.is_none())
+        .await;
+    assert!(v.can_go_back);
+
+    app.send(Cmd::Navigate(Screen::Knowledge));
+    app.until("records", |v| v.screen == Screen::Knowledge)
+        .await;
+    let v = app.noted(query("title", NoteBy::Text)).await;
+    app.note_opened(NoteRef::Hits, done(&v.notes).0, 0).await;
+    app.send(root(Screen::Knowledge));
+    let v = app.until("records root", |v| v.note == Panel::Idle).await;
+    assert_eq!(v.screen, Screen::Knowledge);
+    assert_eq!(v.note_query, Some(query("title", NoteBy::Text)));
+    assert!(matches!(v.notes, Panel::Done { .. }));
+    app.send(Cmd::Back);
+    let v = app
+        .until("the note again", |v| matches!(v.note, Panel::Done { .. }))
+        .await;
+    assert_eq!(shown(&v), ("d1", 2));
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}

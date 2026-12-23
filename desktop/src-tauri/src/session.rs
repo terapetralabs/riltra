@@ -410,6 +410,13 @@ pub enum Cmd {
     Folder(Result<Option<PathBuf>, String>),
     Retry,
     Select(String),
+    /// A tree row: the root of one screen of a project, in one history entry.
+    OpenProject {
+        repo: String,
+        screen: Screen,
+    },
+    /// The map of the project on screen, for the tree's code areas.
+    ShowMap,
     Reload,
     Search {
         text: String,
@@ -699,6 +706,56 @@ impl<E: Fn(View)> Session<E> {
         }
         self.remember(screen, false);
         self.publish();
+    }
+
+    fn registered(&self, repo: &str) -> bool {
+        self.view.repos.iter().any(|r| r.name == repo)
+    }
+
+    /// Leave the project on screen for another and ask what every screen of it shows.
+    async fn switch_repo(&mut self, name: String) {
+        self.leave_repo().await;
+        self.view.repo = Some(name);
+        self.enqueue(Target::Status);
+        self.enqueue(Target::Map);
+    }
+
+    /// Whether the tree has a row for this screen of this project.
+    fn has_row(&self, repo: &str, screen: Screen) -> bool {
+        let row = matches!(
+            screen,
+            Screen::Overview | Screen::Changes | Screen::Knowledge
+        );
+        row && self.registered(repo)
+    }
+
+    /// A tree row opens the root of its screen; `go` alone would keep what was open there.
+    async fn open_project(&mut self, repo: String, screen: Screen) {
+        if !self.has_row(&repo, screen) {
+            return;
+        }
+        let other = self.view.repo.as_deref() != Some(&repo);
+        let deeper = match screen {
+            Screen::Overview => self.view.selected_area.is_some(),
+            Screen::Knowledge => self.note_selector.is_some() || self.view.note_binding.is_some(),
+            _ => false,
+        };
+        if !other && !deeper && self.view.screen == screen {
+            return;
+        }
+        if other {
+            self.switch_repo(repo).await;
+        }
+        match screen {
+            Screen::Overview => self.view.selected_area = None,
+            Screen::Knowledge => {
+                self.drop_panels(&OF_NOTE).await;
+                self.note_selector = None;
+                self.view.note_binding = None;
+            }
+            _ => {}
+        }
+        self.go(screen).await;
     }
 
     /// What the tab strip says about the tab on screen.
@@ -1431,13 +1488,10 @@ impl<E: Fn(View)> Session<E> {
             }
             Cmd::Retry => self.open_folder().await,
             Cmd::Select(name) => {
-                if !self.view.repos.iter().any(|r| r.name == name) {
+                if !self.registered(&name) {
                     return;
                 }
-                self.leave_repo().await;
-                self.view.repo = Some(name);
-                self.enqueue(Target::Status);
-                self.enqueue(Target::Map);
+                self.switch_repo(name).await;
                 if self.view.screen == Screen::Changes {
                     self.view.changeset = Some(Changeset {
                         scope: Scope::All,
@@ -1451,6 +1505,13 @@ impl<E: Fn(View)> Session<E> {
                     self.remember(self.view.screen, false);
                 }
                 self.publish();
+            }
+            Cmd::OpenProject { repo, screen } => self.open_project(repo, screen).await,
+            Cmd::ShowMap => {
+                if self.view.repo.is_some() && self.view.map == Panel::Idle {
+                    self.enqueue(Target::Map);
+                    self.publish();
+                }
             }
             Cmd::Reload if self.view.screen == Screen::Vault => {
                 self.drop_panels(&OF_VAULT).await;

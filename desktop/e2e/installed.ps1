@@ -479,7 +479,7 @@ try {
     $areas = Wait-Until { $n = Page-Eval "document.querySelectorAll('.areas .row').length"; if ($n -gt 0) { $n } }
     Check 'overview : areas listed' ($areas -ge 2) "$areas areas"
     Page-Eval "document.querySelector('.areas .row').click(); true" | Out-Null
-    Check 'overview : the chosen area is shown in the middle' ([bool](Wait-Until { if ((Page-Eval "document.querySelector('#area-view').innerText") -match 'Entry points[\s\S]*main') { $true } }))
+    Check 'overview : the chosen area is shown in the middle' ([bool](Wait-Until { if ((Shown-Text '#area-view') -match 'Entry points[\s\S]*main') { $true } }))
     Shot '3-overview'
 
     # --- 3. switching while a query runs ------------------------------------------------------
@@ -547,8 +547,9 @@ try {
     New-Item -ItemType Directory $appData -Force | Out-Null
     $default = Join-Path $appData 'riltra'
     $app = Start-App $null $appData
-    Check 'default folder absent : empty registry' (Wait-Text 'folder-state' 'No registered repositories') (Text 'folder-state')
-    Check 'default folder : source says Default and it stays absent' ((Text 'folder-origin') -eq 'Default' -and (Text 'folder-path') -eq $default -and -not (Test-Path $default)) (Text 'folder-path')
+    # The card leaves the Notes screen while the vault is asked for: read the dialog.
+    Check 'default folder absent : empty registry' (Wait-Folder 'folder-state' 'No registered repositories') (Folder-Text 'folder-state')
+    Check 'default folder : source says Default and it stays absent' ((Folder-Text 'folder-origin') -eq 'Default' -and (Folder-Text 'folder-path') -eq $default -and -not (Test-Path $default)) (Folder-Text 'folder-path')
     Close-App $app
 
     # --- 6. code flow, relations, impact: keyboard, 1024x720, zoom 200% -------------------------

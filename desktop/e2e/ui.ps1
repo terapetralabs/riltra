@@ -321,7 +321,8 @@ function Test-Overview($label) {
     Shot "ui-$label-overview"
     $null = Tab-To "e.id === 'history-back'"
     Key 'Enter'
-    Check "$label overview : Back returns to the area list" (Has "document.activeElement.id === 'areas-title' && document.querySelector('.areas .row')") "$area / $(Focused)"
+    Check "$label overview : Back returns to the area list" (Has "document.querySelector('.areas .row') && !document.getElementById('area-view')") "$area / $(Focused)"
+    Check "$label overview : Back focuses the list heading" (Has "document.activeElement.id === 'areas-title'" 5) (Focused)
 }
 
 # Owner task 4 and the project switch: several things open at once, then another project.
@@ -386,7 +387,7 @@ function Test-R4Report {
         $counts = Page-Eval "(() => { const r = $json; const side = document.querySelector('.overview .side'); const t = side.innerText.replace(/\s+/g,' '); return side.checkVisibility() && t.includes('edges read / total ' + r.completeness.edges_read + ' / ' + r.completeness.edges_total) && t.includes('proven_total ' + r.completeness.proven_total) && t.includes('proven_complete ' + r.completeness.proven_complete); })()"
         Check "R4 $($a.area) : entries, hubs, relations and report counts match core" ($middle -and $relations -and $counts) "middle=$middle relations=$relations counts=$counts"
         Key 'ArrowLeft' 1
-        Check "R4 $($a.area) : Back returns to the area list" (Has "document.activeElement.id === 'areas-title'") (Focused)
+        Check "R4 $($a.area) : Back returns to the area list" (Has "document.querySelector('.areas .row') && !document.getElementById('area-view')") (Focused)
     }
     # gamma has a real name-match candidate in the same report.
     $candidate = @($report.candidate_links)[0]
@@ -409,7 +410,8 @@ function Test-R4Report {
     Start-Sleep -Milliseconds 500
     Check 'R4 : Back reachable by keyboard' (Tab-To "e.id === 'history-back'") (Focused)
     Key 'Enter'
-    Check 'R4 : Back returns to the area list in a narrow window' (Has "document.activeElement.id === 'areas-title'") (Focused)
+    Check 'R4 : Back returns to the area list in a narrow window' (Has "document.querySelector('.areas .row') && !document.getElementById('area-view')") (Focused)
+    Check 'R4 : Back focuses the list heading in a narrow window' (Has "document.activeElement.id === 'areas-title'" 5) (Focused)
     $null = [W.V]::SetWindowPos($app.MainWindowHandle, [IntPtr]::Zero, 20, 20, [int](1024 * $dpi), [int](720 * $dpi), 4)
     Start-Sleep -Milliseconds 500
 }

@@ -82,7 +82,7 @@ function mcp(repo,anchor) { return new Promise((resolve,reject)=>{ const env={..
    append({kind:'ui',repo,iteration:i+1,search,detail,anchor});
   }
   // Between the definition and the Overview, as a reader goes back and forth.
-  await tabTo('nav-overview');await key('Enter');
+  await tabTo('nav-overview');await key('Enter');await wait(()=>evaluate("document.getElementById('nav-overview')?.getAttribute('aria-current')==='page'"));
   for(let i=0;i<50;i++){await key(i%2?'ArrowRight':'ArrowLeft',1);await wait(()=>evaluate(i%2?"document.getElementById('nav-overview')?.getAttribute('aria-current')==='page'":"!!document.getElementById('detail-title')"));}
   await sleep(12000);memory('after-50',repo);await mcp(repo,anchor);
  }

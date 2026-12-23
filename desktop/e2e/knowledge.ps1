@@ -16,10 +16,11 @@ function Submit-Search($text) {
 }
 # The open note, by the first two entries of its Details tab: id and revision.
 function Shows-Note($id, $revision) {
-    [bool](Wait-Until {
-        Side-Tab 'details'
-        if (Page-Eval "(() => { const m = document.getElementById('note-meta'); const d = m?.querySelectorAll('dd') ?? []; return !!m?.checkVisibility() && d[0]?.innerText === '$id' && d[1]?.innerText === '$revision' })()") { $true }
-    })
+    # The adapter says when the note is there. The panel is opened only then, so a move still
+    # on its way cannot close it again.
+    $null = Wait-Until { if (Page-Eval "window.__TAURI_INTERNALS__.invoke('view').then(v => v.note.state === 'done' && v.note.data.result.id === '$id' && v.note.data.result.revision === $revision)") { $true } }
+    Side-Tab 'details'
+    Has "(() => { const m = document.getElementById('note-meta'); const d = m?.querySelectorAll('dd') ?? []; return !!m?.checkVisibility() && d[0]?.innerText === '$id' && d[1]?.innerText === '$revision' })()"
 }
 
 # $label names the window size in the check lines. It starts anywhere and ends on Overview.

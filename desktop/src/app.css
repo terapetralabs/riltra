@@ -41,7 +41,6 @@ dd { margin: 0; }
 .row[aria-pressed="true"] { background: var(--selected); border-color: var(--accent); }
 nav, form { display: flex; flex-wrap: wrap; gap: 4px; }
 input#query { width: 16em; max-width: 100%; }
-[aria-current="page"] { border-color: var(--accent); background: var(--selected); }
 pre { margin: 0; padding: 8px; overflow: auto; max-height: 50vh; background: var(--canvas); border: 1px solid var(--line); tab-size: 4; font-family: ui-monospace, Consolas, monospace; }
 h2[tabindex] { overflow-wrap: anywhere; }
 dd { overflow-wrap: anywhere; }
@@ -66,7 +65,7 @@ aside { background: var(--chrome); padding: 0 16px 16px; border: 1px solid var(-
 .rail button, button.icon { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 28px; padding: 0; flex: none; background: transparent; border-color: transparent; color: var(--muted); }
 .rail button:hover:not(:disabled), button.icon:hover { color: var(--text); background: var(--selected); }
 .rail button:disabled { color: var(--disabled); }
-.rail button[aria-current="page"], .rail button[aria-expanded="true"] { color: var(--text); border-color: var(--accent); background: var(--selected); }
+.rail button[aria-expanded="true"] { color: var(--text); border-color: var(--accent); background: var(--selected); }
 .rail-end { margin-top: auto; }
 .content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 /* The header is the title bar; the window buttons sit in its right corner. */
@@ -180,10 +179,13 @@ header .history button { padding: 0; }
 .tree .v-item > span, .tree .v-item > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tree .v-item > .muted { flex: none; max-width: 45%; font-size: 11px; font-weight: 400; }
 .tree .v-folder { font-weight: 600; }
+.tree .v-item[aria-current] { border-color: var(--accent); background: var(--selected); }
+.tree h3:has(button) { padding: 0; }
 .tree .v-twist { width: 1.3em; }
 .tree .v-notes { margin: 0 0 0 11px; padding-left: 6px; }
 .tree .v-notes .v-row { flex-direction: row; align-items: center; gap: 8px; }
 .tree .v-row bdi { flex: 1; }
+.notice { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .grow-left { margin-left: auto; }
 #palette { width: min(32em, 90vw); margin-top: 12vh; padding: 8px; color: var(--text); background: var(--panel); border: 1px solid var(--accent); border-radius: 6px; }
 #palette form { flex-wrap: nowrap; }

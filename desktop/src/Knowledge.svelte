@@ -101,7 +101,7 @@
 <!-- Without a note there is nothing to give way to. -->
 <div class="code cols" class:away={away && view.note.state !== "idle"}>
   <section class="results col" aria-labelledby="notes-title">
-    <h2 id="notes-title" tabindex="-1">Notes</h2>
+    <h2 id="notes-title" tabindex="-1">Project records</h2>
     <fieldset class="filters">
       <legend class="visually-hidden">Filters</legend>
       <label>

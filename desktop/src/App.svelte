@@ -8,18 +8,20 @@
   import Code from "./Code.svelte";
   import Icon from "./Icon.svelte";
   import Knowledge from "./Knowledge.svelte";
+  import { projectChange } from "./nav";
   import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
   import Palette from "./Palette.svelte";
   import Tree from "./Tree.svelte";
   import Vault from "./Vault.svelte";
   import type { NoteFilters, NoteQuery, View } from "./types";
-  import { busy, focusLater, indexWords, stateWords as words } from "./words";
+  import { busy, focusLater, indexWords, listedMap, stateWords as words, statusWords } from "./words";
 
   // The window renders snapshots from the adapter and keeps no results of its own.
   let view = $state<View | null>(null);
   let settings = $state(false);
   let problem = $state("");
+  let notice = $state("");
   // The explorer starts closed where there is no room beside the page.
   let treeChoice = $state<boolean | null>(null);
   let width = $state(1280);
@@ -30,7 +32,10 @@
     getCurrentWindow()[action]().catch((e) => (problem = String(e)));
 
   const show = (next: View | null) => {
-    if (next && (!view || next.seq > view.seq)) view = next;
+    if (next && (!view || next.seq > view.seq)) {
+      if (view && next.repo !== view.repo) notice = projectChange(view.repo, next.repo) ?? "";
+      view = next;
+    }
   };
   const call = (name: string, args?: Record<string, unknown>) =>
     invoke(name, ["search", "search_notes", "changes"].includes(name) ? {
@@ -176,8 +181,18 @@
   // The vault is global: it needs a readable data folder, not a repository.
   const openable = $derived(view?.folder.state === "ready" || view?.folder.state === "empty");
   const vault = $derived(screen === "vault" && openable);
-  const noRepo = $derived(screen === "vault" && !view?.repo);
-  const views = [["overview", "Overview"], ["changes", "Changes"], ["code", "Code"], ["knowledge", "Knowledge"], ["vault", "Vault"]] as const;
+  const views = [["overview", "Overview"], ["changes", "Changes"], ["code", "Code"], ["knowledge", "Project records"], ["vault", "Notes"]] as const;
+  // The first tab is the notes list. Once: a later folder keeps the screen on show.
+  let started = false;
+  $effect(() => {
+    if (started || !view || !openable) return;
+    started = true;
+    if (!view.repo && view.screen !== "vault") call("navigate", { screen: "vault" });
+  });
+  function dismiss() {
+    notice = "";
+    focusLater("#workspace");
+  }
   const treeOpen = $derived(treeChoice ?? width >= 760);
   function showTree(on: boolean) {
     treeChoice = on;
@@ -193,7 +208,6 @@
     const name = views.find(([id]) => id === tab.screen)?.[1] ?? tab.screen;
     return tab.label ? `${name}: ${tab.label}` : name;
   };
-  const repo = $derived(view?.repos.find((r) => r.name === view?.repo));
   // Where the tab is: a note by its folders, anything else by its screen and label.
   const crumbs = $derived.by(() => {
     if (!view) return [];
@@ -202,7 +216,6 @@
     const name = views.find(([id]) => id === screen)?.[1] ?? screen;
     return tab?.label ? [name, tab.label] : [name];
   });
-  const plain = (path: string) => path.replace(/^\\\\\?\\/, "");
   const sameHome = $derived(view && view.folder_origin !== "Default");
   const strip = $derived(
     view?.status.state === "done" && view.status.index.kind !== "fresh" ? view.status.index : null,
@@ -230,7 +243,7 @@
     if (vault) {
       const list = view.vault_list;
       return list.state === "done" ? `${list.data.total} notes.`
-        : list.state === "failed" ? `${list.error}: ${list.message}` : `Vault ${list.state}.`;
+        : list.state === "failed" ? `${list.error}: ${list.message}` : `Notes ${list.state}.`;
     }
     const found = !notes
       ? ""
@@ -259,17 +272,8 @@
 <Palette bind:this={palette} canNotes={openable} canCode={!!view?.repo && ready}
   search={(text, mode) => { if (mode === null) treeChoice = true; call("tab_search", { text, mode, newTab: true }); }} />
 
-<nav class="rail" aria-label="Views" data-tauri-drag-region>
-  {#each views as [id, label] (id)}
-    <button
-      id={`nav-${id}`}
-      title={label}
-      aria-label={label}
-      disabled={id === "vault" ? !openable : noRepo}
-      aria-current={screen === id ? "page" : undefined}
-      onclick={() => call("navigate", { screen: id })}
-    ><Icon name={id} /></button>
-  {/each}
+<nav class="rail" aria-label="Search and settings" data-tauri-drag-region>
+  <button id="nav-search" title="Search (Ctrl+K)" aria-label="Search" disabled={!openable} onclick={() => palette?.open()}><Icon name="search" /></button>
   <button id="settings" class="rail-end" title="Settings" aria-label="Settings" aria-expanded={settings} onclick={() => (settings = !settings)}><Icon name="settings" /></button>
 </nav>
 
@@ -306,18 +310,6 @@
   <span class="crumbs" data-tauri-drag-region title={crumbs.join(" / ")}>
     {#each crumbs as part, i}{#if i}<span class="muted">/</span>{/if}<bdi class:muted={i < crumbs.length - 1}>{part}</bdi>{/each}
   </span>
-  <label title={plain(repo?.root ?? "")}>
-    <span class="visually-hidden">Repository</span>
-    <select
-      id="repo"
-      disabled={!ready}
-      value={view?.repo ?? ""}
-      onchange={(e) => call("select", { name: e.currentTarget.value })}
-    >
-      <option value="" disabled>Choose…</option>
-      {#each view?.repos ?? [] as r (r.name)}<option value={r.name}>{r.name}</option>{/each}
-    </select>
-  </label>
   <form role="search" onsubmit={search}>
     <input
       id="query"
@@ -346,9 +338,7 @@
   <span id="index-status" data-tauri-drag-region>
     {#if view?.repo && !vault}
       Index:
-      {view.status.state === "done"
-        ? indexWords(view.status.index)
-        : view.status.state === "failed" ? view.status.error : words[view.status.state]}
+      {statusWords(view.status)}
     {/if}
   </span>
   {#if view && busy(view.status)}<button id="cancel-status" onclick={() => call("cancel", { target: "status" })}>Cancel status</button>{/if}
@@ -362,6 +352,11 @@
 
 <p class="visually-hidden" aria-live="polite">{announcement}</p>
 {#if problem}<p class="strip err" role="alert">{problem}</p>{/if}
+<!-- The status element stays: a live region that arrives with its text is often not read. -->
+<div class="notice" class:strip={!!notice}>
+  <span id="notice" role="status">{notice}</span>
+  {#if notice}<button class="icon" title="Dismiss" aria-label="Dismiss" onclick={dismiss}><Icon name="close" /></button>{/if}
+</div>
 
 {#if view && (settings || (!ready && !vault))}
   <section id="folder" aria-labelledby="folder-title" class="card">
@@ -420,7 +415,7 @@
 
   <main id="workspace" tabindex="-1">
     {#if !view.repo}
-      <p>Choose a repository.</p>
+      <p>Choose a project on the left.</p>
     {:else}
       {#if screen === "code"}
         {#key view.repo}<Code {view} {call} {copy} follow={view.history_inspector} openNote={openLinked} />{/key}
@@ -429,7 +424,7 @@
       {:else if screen === "knowledge"}
         {#key view.repo}<Knowledge {view} {call} {copy} {filters} {filter} follow={view.history_inspector} {toDefinition} />{/key}
       {:else if view.map.state === "done"}
-        {#if view.map.data && (view.map.index.kind === "fresh" || view.map.index.kind === "stale" || view.map.index.kind === "unknown")}
+        {#if listedMap(view.map)}
           {#key view.repo}<Overview map={view.map.data} list={view.map.list} chosen={view.selected_area} {call} />{/key}
         {:else}
           <p id="map-state">Map unavailable. {indexWords(view.map.index)}</p>

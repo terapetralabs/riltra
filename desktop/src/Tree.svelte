@@ -1,12 +1,13 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
+  import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import Waiting from "./Waiting.svelte";
   import { folders, type TreeRow } from "./tree";
   import type { Area, Panel, View } from "./types";
-  import { focusLater } from "./words";
+  import { focusLater, indexWords, listedMap, stateWords, statusWords } from "./words";
 
-  // The window's left panel: vault zones with their folders, projects, and repositories.
+  // The window's left panel: notes by zone and folder, then each project and its screens.
   // Every name and number is the core's own; the folders are read from the note paths.
   let { view, call, clearSearch, hide }: {
     view: View;
@@ -22,7 +23,10 @@
   const rows = $derived((listing?.notes ?? []) as any[]);
   const query = $derived(view.vault_query);
   const missing = $derived(view.vault_status.state === "failed" && view.vault_status.error === "vault_missing");
-  const areas = $derived((view.map.state === "done" ? ((view.map.data as any)?.areas ?? []) : []) as Area[]);
+  // Where Overview lists no areas the tree says why, rather than showing none.
+  const map = $derived(listedMap(view.map) as any);
+  const areas = $derived((map?.areas ?? []) as Area[]);
+  const screens = [["overview", "Overview"], ["changes", "Changes"], ["knowledge", "Project records"]] as const;
   // A search or a project is a flat list; without one the zones show their folders.
   const flat = $derived(!!query.text || !!query.project || query.zone === null);
 
@@ -37,13 +41,26 @@
   // Zones opened and folders closed, by name: what the reader folded stays folded.
   let openZones = $state<Record<string, boolean>>({});
   let closed = $state<Record<string, boolean>>({});
-  let areasOpen = $state(true);
+  // Project folds by name; untouched, only the active project is open. Folding never switches.
+  let projectFolds = $state<Record<string, boolean>>({});
+  let areaFolds = $state<Record<string, boolean>>({});
+  const unfolded = (name: string) => projectFolds[name] ?? view.repo === name;
 
   $effect(() => {
     if (view.vault_status.state === "idle") call("vault_show");
     zones.forEach((zone, i) => {
       if (openZones[zone] && view.vault_tree[i].state === "idle") call("vault_tree", { zone });
     });
+  });
+  // A project that was active stays open: a switch must not move the rows under the pointer.
+  $effect(() => {
+    const name = view.repo;
+    if (name) untrack(() => (projectFolds[name] ??= true));
+  });
+  // Back and a tab switch leave the map idle while the fold stays open.
+  $effect(() => {
+    const name = view.repo;
+    if (name && unfolded(name) && areaFolds[name] && view.map.state === "idle") call("show_map");
   });
 
   function filter(command: "vault_zone" | "vault_project", args: Record<string, unknown>) {
@@ -73,14 +90,6 @@
     if (next) {
       event.preventDefault();
       next.focus();
-    }
-  }
-  // The chosen repository folds its areas; another one is chosen, which opens them.
-  function repository(name: string) {
-    if (view.repo === name) areasOpen = !areasOpen;
-    else {
-      areasOpen = true;
-      call("select", { name });
     }
   }
   function area(index: number) {
@@ -155,8 +164,10 @@
   </div>
 
   {#if query.text}{@render list()}{/if}
+  <!-- Outside the status check: a missing vault is explained on the Notes screen. -->
+  <h3><button id="nav-vault" class="v-item" aria-current={view.screen === "vault" ? "page" : undefined}
+    onclick={() => call("navigate", { screen: "vault" })}>Notes</button></h3>
   {#if status}
-    <h3>Vault</h3>
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <ul onkeydown={arrows}>
       <li>
@@ -186,7 +197,7 @@
     </ul>
 
     <details class="v-projects">
-      <summary>Projects{#if query.project}: <bdi>{query.project}</bdi>{/if}</summary>
+      <summary>Project filter{#if query.project}: <bdi>{query.project}</bdi>{/if}</summary>
       <ul>
         <li><button class="v-item" aria-pressed={!query.text && query.project === null} onclick={() => filter("vault_project", { pick: null })}>All projects</button></li>
         {#each status.projects as project, i}
@@ -214,24 +225,56 @@
       </dl>
     </details>
   {:else if !missing}
-    <Waiting panel={view.vault_status} name="vaultstatus" label="Vault" {call} retry={again("vaultstatus")} />
+    <Waiting panel={view.vault_status} name="vaultstatus" label="Notes" {call} retry={again("vaultstatus")} />
   {/if}
 
-  <h3>Repositories</h3>
+  <h3>Projects</h3>
   <ul>
-    {#each view.repos as r (r.name)}
+    {#each view.repos as r, at (r.name)}
+      {@const active = view.repo === r.name}
       <li>
-        <button class="v-item v-folder" aria-pressed={view.repo === r.name} aria-expanded={view.repo === r.name && areasOpen} title={plain(r.root)} onclick={() => repository(r.name)}>
-          <span><span class="v-twist" aria-hidden="true">{view.repo === r.name && areasOpen ? "▾" : "▸"}</span><bdi>{r.name}</bdi></span>
+        <button class="v-item v-folder" aria-current={active ? "true" : undefined} aria-expanded={unfolded(r.name)} title={plain(r.root)}
+          onclick={() => (projectFolds[r.name] = !unfolded(r.name))}>
+          <span><span class="v-twist" aria-hidden="true">{unfolded(r.name) ? "▾" : "▸"}</span><bdi>{r.name}</bdi></span>
+          {#if active}<span class="muted" title={statusWords(view.status)}>{statusWords(view.status)}</span>{/if}
         </button>
-        {#if view.repo === r.name && areasOpen && areas.length}
+        {#if unfolded(r.name)}
           <ul class="v-notes">
-            {#each areas as a, i (a.area)}
-              <li><button class="v-item" aria-pressed={view.selected_area === a.area} onclick={() => area(i)}><bdi>{a.area}</bdi></button></li>
+            {#each screens as [screen, label]}
+              <li>
+                <button id={active ? `nav-${screen}` : undefined} class="v-item"
+                  aria-current={active && view.screen === screen && !(screen === "overview" && view.selected_area) ? "page" : undefined}
+                  onclick={() => call("open_project", { repo: r.name, screen })}>{label}</button>
+              </li>
             {/each}
+            <li>
+              <button id={`areas-fold-${at}`} class="v-item" aria-expanded={!!areaFolds[r.name]} onclick={() => (areaFolds[r.name] = !areaFolds[r.name])}>
+                <span><span class="v-twist" aria-hidden="true">{areaFolds[r.name] ? "▾" : "▸"}</span>Code areas</span>
+              </button>
+              {#if areaFolds[r.name]}
+                <ul class="v-notes">
+                  {#if !active}
+                    <!-- This row goes when the areas arrive; focus stays on their fold. -->
+                    <li><button class="v-item" onclick={() => { call("open_project", { repo: r.name, screen: "overview" }); focusLater(`#areas-fold-${at}`); }}>Open this project to list areas</button></li>
+                  {:else if map}
+                    {#each areas as a, i (a.area)}
+                      <li><button class="v-item" aria-pressed={view.screen === "overview" && view.selected_area === a.area} onclick={() => area(i)}><bdi>{a.area}</bdi></button></li>
+                    {/each}
+                  {:else if view.map.state === "failed"}
+                    <li class="err v-small">{view.map.error}: {view.map.message}</li>
+                  {:else if view.map.state === "done"}
+                    <li class="muted v-small">Map unavailable. {indexWords(view.map.index)}</li>
+                  {:else}
+                    <li class="muted v-small">{stateWords[view.map.state]}</li>
+                  {/if}
+                </ul>
+              {/if}
+            </li>
           </ul>
         {/if}
       </li>
+    {:else}
+      <li class="muted v-small">No registered repositories</li>
     {/each}
   </ul>
 </aside>

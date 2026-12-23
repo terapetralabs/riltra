@@ -63,7 +63,7 @@
     {/if}
     <div class="v-read">
       {#if missing}
-        <Waiting panel={view.vault_status} name="vaultstatus" label="Vault" {call} />
+        <Waiting panel={view.vault_status} name="vaultstatus" label="Notes" {call} />
       {:else if !view.vault_path}
         <p class="muted">Choose a note on the left.</p>
       {:else}

@@ -25,6 +25,14 @@ export function indexWords(index: IndexState): string {
   }
 }
 
+/** The state of a project's index, for the line that names it. */
+export const statusWords = (p: Panel) =>
+  p.state === "done" ? indexWords(p.index) : p.state === "failed" ? p.error : stateWords[p.state];
+
+/** The map when its index state lets areas be listed, else null. */
+export const listedMap = (p: Panel) =>
+  p.state === "done" && p.data && ["fresh", "stale", "unknown"].includes(p.index.kind) ? p.data : null;
+
 /** Coverage counts from the core; a bounded traversal does not establish an exact total. */
 export function coverageWords(completeness: { covered?: unknown; total?: unknown; total_exact?: unknown } | null | undefined): string | null {
   if (!completeness || (completeness.covered == null && completeness.total == null)) return null;

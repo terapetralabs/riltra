@@ -77,7 +77,7 @@ jobs:
           fi
           git diff --exit-code -- inventory-windows.txt
           rm notices.log
-      - run: node --test notices.test.mjs notes.test.mjs coverage.test.mjs tree.test.mjs
+      - run: node --test notices.test.mjs notes.test.mjs coverage.test.mjs tree.test.mjs nav.test.mjs
       - run: python -B e2e/test_scan_paths.py
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings

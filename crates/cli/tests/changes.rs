@@ -1171,9 +1171,7 @@ fn entries(doc: &Value, path: &str) -> usize {
 
 #[test]
 fn index_freshness_runs_no_repository_hook_and_reports_a_real_status() {
-    if !git_available() {
-        return;
-    }
+    assert!(git_available(), "this boundary test requires Git");
     let dir = repo(&[("m.py", "def alpha():\n    return 1\n")]);
     let home = setup(&dir);
     let (code, _, err) = riltra(&home, &["index", "--repo", "r"]);
@@ -1242,6 +1240,12 @@ fn index_freshness_runs_no_repository_hook_and_reports_a_real_status() {
             doc["index_freshness"]["status"], "stale",
             "{extra:?}: {doc}"
         );
+    }
+    let (code, out, err) = riltra(&home, &["index", "--repo", "r"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"status_at_write\":\"fresh\""), "{out}");
+    for name in ["clean", "textconv", "external", "fsmonitor"] {
+        assert!(!marker(name).exists(), "index ran the {name} helper");
     }
 }
 
@@ -2893,6 +2897,90 @@ fn traced_argvs(trace: &Path) -> Vec<Vec<String>> {
                 .collect()
         })
         .collect()
+}
+
+#[test]
+fn changes_disables_lazy_fetch_in_git_children() {
+    assert!(git_available(), "this boundary test requires Git");
+    let dir = repo(&[("m.py", "def alpha():\n    return 1\n")]);
+    let home = setup(&dir);
+    write(&dir, "m.py", "def alpha():\n    return 2\n");
+    let trace = home.join("offline-git.jsonl");
+    let env = [
+        ("GIT_TRACE2_EVENT", trace.display().to_string()),
+        (
+            "GIT_TRACE2_ENV_VARS",
+            "GIT_NO_LAZY_FETCH,GIT_ALLOW_PROTOCOL".to_string(),
+        ),
+        ("GIT_NO_LAZY_FETCH", "0".to_string()),
+        ("GIT_ALLOW_PROTOCOL", "https".to_string()),
+    ];
+    let (code, out, err) = riltra_env(&home, &["changes", "--repo", "r"], &env);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("m.py"), "{out}");
+
+    let events = std::fs::read_to_string(trace).expect("Git wrote its trace");
+    let events: Vec<Value> = events
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("parse Git trace event"))
+        .collect();
+    let mut checked = 0;
+    for child in events.iter().filter(|event| event["event"] == "start") {
+        checked += 1;
+        for (name, value) in [("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", ":")] {
+            assert!(
+                events.iter().any(|event| {
+                    event["sid"] == child["sid"]
+                        && event["event"] == "def_param"
+                        && event["param"] == name
+                        && event["value"] == value
+                }),
+                "Git child did not set {name}={value:?}: {child}"
+            );
+        }
+    }
+    assert!(checked > 0, "no Git child observed");
+}
+
+#[cfg(unix)]
+#[test]
+fn changes_does_not_fetch_missing_partial_clone_blob() {
+    assert!(git_available(), "this boundary test requires Git");
+    let origin = repo(&[("m.py", "def alpha():\n    return 1\n")]);
+    git(&origin, &["config", "uploadpack.allowFilter", "true"]);
+    let blob = git_out(&origin, &["rev-parse", "HEAD:m.py"]);
+    let dir = scratch("partial-clone");
+    let url = format!("file://{}", origin.display());
+    git(
+        &dir,
+        &["clone", "--filter=blob:none", "--no-checkout", &url, "."],
+    );
+    git(&dir, &["reset", "--mixed", "HEAD"]);
+    write(&dir, "m.py", "def alpha():\n    return 2\n");
+    let home = setup(&dir);
+    let missing = || {
+        git_out(&dir, &["rev-list", "--objects", "--all", "--missing=print"])
+            .lines()
+            .any(|line| line == format!("?{blob}"))
+    };
+    assert!(missing(), "fixture must start with a missing blob");
+    let (code, out, err) = riltra_env(
+        &home,
+        &["changes", "--repo", "r"],
+        &[
+            ("GIT_ALLOW_PROTOCOL", "file".to_string()),
+            ("GIT_NO_LAZY_FETCH", "0".to_string()),
+        ],
+    );
+    assert_eq!(code, 3, "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("git failed:"), "{err}");
+    assert!(missing(), "Riltra fetched the missing object");
+    git(&dir, &["cat-file", "-e", &blob]);
+    assert!(!missing(), "plain Git must fetch the fixture blob");
+    let (code, doc, err) = changes(&home, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(file(&doc, "m.py")["path"], "m.py");
 }
 
 /// One content read and one hunk diff for the whole change, and one live

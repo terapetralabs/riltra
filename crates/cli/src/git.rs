@@ -4,6 +4,7 @@
 //! and `--no-optional-locks` keeps status read-only.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::changes::TempDir;
 use crate::json::escape;
@@ -21,7 +22,7 @@ pub struct GitInfo {
 }
 
 pub fn git_available() -> bool {
-    std::process::Command::new("git")
+    offline_command()
         .arg("--version")
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
@@ -29,10 +30,21 @@ pub fn git_available() -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn offline_command() -> Command {
+    let mut command = Command::new("git");
+    // Object reads in a partial clone can otherwise fetch missing objects.
+    // A colon-separated allowlist with no protocol names also denies transports
+    // on older Git. A nonempty value survives Windows subprocess environments.
+    command
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", ":");
+    command
+}
+
 /// Command-scope config that stops git from running configured helpers: fsmonitor,
 /// and every filter driver listed for `root` (reading config runs nothing).
 fn inert_overrides(root: &Path) -> Result<Vec<(String, String)>, String> {
-    let listed = std::process::Command::new("git")
+    let listed = offline_command()
         .arg("-C")
         .arg(root)
         .args([
@@ -94,7 +106,7 @@ fn git_out(root: &Path, args: &[&str]) -> Option<String> {
     } else {
         vec![("core.fsmonitor".to_string(), String::new())]
     };
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = offline_command();
     cmd.arg("--no-optional-locks")
         .arg("-C")
         .arg(root)
@@ -330,7 +342,7 @@ impl DiffGit {
 
     /// Runs a hardened call in the repository at `root`.
     pub fn run(&self, root: &Path, args: &[String]) -> Result<GitRun, String> {
-        let mut cmd = std::process::Command::new("git");
+        let mut cmd = offline_command();
         cmd.arg("-C")
             .arg(root)
             .args(["--no-optional-locks", "--no-pager"]);
@@ -346,7 +358,7 @@ impl DiffGit {
         args: &[String],
         extra: &[(&str, &str)],
     ) -> Result<GitRun, String> {
-        let mut cmd = std::process::Command::new("git");
+        let mut cmd = offline_command();
         cmd.current_dir(cwd)
             .args(["--no-optional-locks", "--no-pager"]);
         self.collect(cmd, args, extra, None)
@@ -354,7 +366,7 @@ impl DiffGit {
 
     /// Runs a hardened call in `root` with `input` on its standard input.
     pub fn run_stdin(&self, root: &Path, args: &[String], input: &[u8]) -> Result<GitRun, String> {
-        let mut cmd = std::process::Command::new("git");
+        let mut cmd = offline_command();
         cmd.arg("-C")
             .arg(root)
             .args(["--no-optional-locks", "--no-pager"]);
@@ -428,7 +440,7 @@ impl DiffGit {
 /// index file. A repository without an index file leaves the copy absent, which git reads
 /// as an empty index.
 fn copy_index(root: &Path, to: &Path) -> Result<(), String> {
-    let out = std::process::Command::new("git")
+    let out = offline_command()
         .arg("-C")
         .arg(root)
         .args(["--no-optional-locks", "rev-parse", "--git-path", "index"])
@@ -538,7 +550,7 @@ fn kill_and_reap(child: &mut std::process::Child) {
 /// repository of its own would otherwise borrow a parent's. The call reads
 /// repository discovery only and runs no repository code.
 pub fn is_worktree_top(root: &Path) -> bool {
-    let found = std::process::Command::new("git")
+    let found = offline_command()
         .arg("-C")
         .arg(root)
         .args(["rev-parse", "--show-toplevel"])

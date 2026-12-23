@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
   import Impact from "./Impact.svelte";
+  import { opens } from "./nav";
   import Relations from "./Relations.svelte";
   import Side, { getSide } from "./Side.svelte";
   import Waiting from "./Waiting.svelte";
@@ -49,6 +50,8 @@
     call("open", { from: "candidates", list: view.detail.list, index });
     focusLater("#detail-title");
   }
+  const inTab = (kind: "open" | "note", from: "candidates" | "linked", index: number) => () => view.detail.state === "done" &&
+    call("new_tab_at", { place: { kind, from, list: view.detail.list, index } });
 </script>
 
 <section class="definition col middle" aria-labelledby="detail-title">
@@ -65,7 +68,7 @@
     <ul id="candidates">
       {#each anchor.candidates as c, i}
         <li>
-          <button class="row" onclick={() => choose(i)}>
+          <button class="row" {...opens(() => choose(i), inTab("open", "candidates", i))}>
             <span class="mono">{at(c)}</span>
             <span class="muted">{c.kind} · {c.reason}</span>
           </button>
@@ -113,7 +116,7 @@
           <ul>
             {#each linked.bindings as note, i}
               <li class="edge">
-                <button id={`linked-${i}`} class="row" onclick={() => openNote(i)}><bdi>{note.record.title}</bdi></button>
+                <button id={`linked-${i}`} class="row" {...opens(() => openNote(i), inTab("note", "linked", i))}><bdi>{note.record.title}</bdi></button>
                 <span class="muted">
                   {note.record.kind} · {note.record.status} · revision {note.record_revision} · {note.relation}
                   · binding {note.freshness} {note.freshness_reason ?? ""} · {note.verification}{#if note.retracted} · retracted{/if}

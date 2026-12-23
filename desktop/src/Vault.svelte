@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
+  import { opens } from "./nav";
   import Side from "./Side.svelte";
   import Waiting from "./Waiting.svelte";
   import type { Panel, View } from "./types";
@@ -32,6 +33,9 @@
     call("vault_open", { from, list, index, path });
     focusLater("#vault-note-title");
   }
+  const openRow = (from: "row" | "link" | "backlink", panel: Panel, index: number, path = 0) => opens(
+    () => panel.state === "done" && open(from, panel.list, index, path),
+    () => panel.state === "done" && call("new_tab_at", { place: { kind: "vault", from, list: panel.list, index, path } }));
   function page(forward: boolean) {
     if (view.vault_list.state !== "done") return;
     call("vault_page", { list: view.vault_list.list, forward });
@@ -69,7 +73,7 @@
           <ul id="vault-rows" class="v-list" onkeydown={(e) => stepRows(e, "#vault-rows")}>
             {#each rows as row, i}
               <li>
-                <button id={`vault-row-${i}`} class="v-item v-row" title={row.path} onclick={() => view.vault_list.state === "done" && open("row", view.vault_list.list, i)}>
+                <button id={`vault-row-${i}`} class="v-item v-row" title={row.path} {...openRow("row", view.vault_list, i)}>
                   <bdi>{row.title}</bdi>
                   <span class="muted v-small">{row.origin}{#if row.projects.length}{" · "}<bdi>{shown(row.projects)}</bdi>{/if}</span>
                 </button>
@@ -107,7 +111,7 @@
                 <li class="edge">
                   <bdi>{link.target}</bdi> <span class="muted">{link.status}</span>
                   {#each link.paths as path, p}
-                    <button class="v-item" onclick={() => view.vault_links.state === "done" && open("link", view.vault_links.list, i, p)}><bdi>{path}</bdi></button>
+                    <button class="v-item" {...openRow("link", view.vault_links, i, p)}><bdi>{path}</bdi></button>
                   {/each}
                 </li>
               {:else}
@@ -117,7 +121,7 @@
             <h3>Backlinks</h3>
             <ul>
               {#each links.backlinks as path, i}
-                <li><button class="v-item" onclick={() => view.vault_links.state === "done" && open("backlink", view.vault_links.list, i)}><bdi>{path}</bdi></button></li>
+                <li><button class="v-item" {...openRow("backlink", view.vault_links, i)}><bdi>{path}</bdi></button></li>
               {:else}
                 <li class="muted">No backlinks returned.</li>
               {/each}

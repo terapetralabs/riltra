@@ -33,3 +33,59 @@ export function panelAfterMove(open: PanelOpen, width: number): PanelOpen {
 export function formKey(view: { history_move: number; changeset: { scope: string; base: string | null } | null }): string {
   return JSON.stringify([view.history_move, view.changeset?.scope, view.changeset?.base]);
 }
+
+type Press = { ctrlKey: boolean; metaKey: boolean; button?: number; preventDefault(): void };
+
+export const screenNames = { overview: "Overview", changes: "Changes", code: "Code", knowledge: "Project records", vault: "Notes" } as const;
+
+/** Whether what was pressed asks for a new tab: Ctrl or Cmd, or the middle button. */
+export function wantsTab(e: Press): boolean {
+  return e.ctrlKey || e.metaKey || e.button === 1;
+}
+
+/** The handlers of a row that opens something. The middle button raises `auxclick`, not
+ *  `click`, and so does the right one. */
+export function opens(here: () => void, tab: () => void) {
+  return {
+    onclick: (e: Press) => (wantsTab(e) ? tab() : here()),
+    onauxclick: (e: Press) => {
+      if (e.button === 1) tab();
+    },
+    onkeydown: (e: Press & { key?: string }) => {
+      if (e.key !== "Enter" || !wantsTab(e)) return;
+      e.preventDefault();
+      tab();
+    },
+    onmousedown: (e: Press) => {
+      if (e.button === 1) e.preventDefault();
+    },
+  };
+}
+
+/** Whether an entry point or hub can be opened: the adapter's `area_selector` rule. */
+export function canOpen(row: { line: number | null; col: number | null; name: string | null }): boolean {
+  return (row.line !== null && row.col !== null) || row.name !== null;
+}
+
+export type Crumb = { text: string; to: null | { repo: string } | { zone: string } };
+
+/** Where the tab is: a note by its folders, anything else by its project, screen and label.
+ *  The project and the zone are ways back; the last step is where the reader is. */
+export function crumbs(view: {
+  screen: keyof typeof screenNames; repo: string | null; vault_path: string | null;
+  tabs: { label: string | null }[]; active: number;
+}): Crumb[] {
+  const text = (text: string): Crumb => ({ text, to: null });
+  let trail: Crumb[];
+  if (view.screen === "vault" && view.vault_path) {
+    trail = view.vault_path.replace(/\.md$/, "").split("/").map((part, i) =>
+      i === 0 && ["Scratch", "Workspace", "Wiki"].includes(part) ? { text: part, to: { zone: part } } : text(part));
+  } else {
+    const label = view.tabs[view.active]?.label;
+    // The notes belong to no project.
+    const project = view.screen !== "vault" && view.repo ? [{ text: view.repo, to: { repo: view.repo } }] : [];
+    trail = [...project, text(screenNames[view.screen]), ...(label ? [text(label)] : [])];
+  }
+  trail[trail.length - 1].to = null;
+  return trail;
+}

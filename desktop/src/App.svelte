@@ -8,7 +8,7 @@
   import Code from "./Code.svelte";
   import Icon from "./Icon.svelte";
   import Knowledge from "./Knowledge.svelte";
-  import { overlays, panelAfterMove, panelShown, projectChange, setPanel } from "./nav";
+  import { crumbs, opens, overlays, panelAfterMove, panelShown, projectChange, screenNames, setPanel, type Crumb } from "./nav";
   import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
   import Palette from "./Palette.svelte";
@@ -167,7 +167,6 @@
   // The vault is global: it needs a readable data folder, not a repository.
   const openable = $derived(view?.folder.state === "ready" || view?.folder.state === "empty");
   const vault = $derived(screen === "vault" && openable);
-  const views = [["overview", "Overview"], ["changes", "Changes"], ["code", "Code"], ["knowledge", "Project records"], ["vault", "Notes"]] as const;
   // The first tab is the notes list. Once: a later folder keeps the screen on show.
   let started = false;
   $effect(() => {
@@ -185,17 +184,22 @@
     focusLater(on ? "#hide-left" : "#show-left");
   }
   const tabTitle = (tab: View["tabs"][number]) => {
-    const name = views.find(([id]) => id === tab.screen)?.[1] ?? tab.screen;
+    const name = screenNames[tab.screen];
     return tab.label ? `${name}: ${tab.label}` : name;
   };
-  // Where the tab is: a note by its folders, anything else by its screen and label.
-  const crumbs = $derived.by(() => {
-    if (!view) return [];
-    if (screen === "vault" && view.vault_path) return view.vault_path.replace(/\.md$/, "").split("/");
-    const tab = view.tabs[view.active];
-    const name = views.find(([id]) => id === screen)?.[1] ?? screen;
-    return tab?.label ? [name, tab.label] : [name];
-  });
+  const trail = $derived(view ? crumbs(view) : []);
+  // A step of the location that leads back: a project to its Overview, a zone to its list.
+  function way(to: NonNullable<Crumb["to"]>) {
+    if ("zone" in to) {
+      return { onclick: () => { call("vault_zone", { zone: to.zone }); focusLater("#vault-list-title"); } };
+    }
+    return opens(
+      () => {
+        call("open_project", { repo: to.repo, screen: "overview" });
+        focusLater("#areas-title");
+      },
+      () => call("new_tab_at", { place: { kind: "project", repo: to.repo, screen: "overview" } }));
+  }
   const sameHome = $derived(view && view.folder_origin !== "Default");
   const strip = $derived(
     view?.status.state === "done" && view.status.index.kind !== "fresh" ? view.status.index : null,
@@ -289,8 +293,15 @@
     <button id="history-back" class="icon" title="Back (Alt+Left)" aria-label="Back" disabled={!view?.can_go_back} onclick={() => call("back")}>←</button>
     <button id="history-forward" class="icon" title="Forward (Alt+Right)" aria-label="Forward" disabled={!view?.can_go_forward} onclick={() => call("forward")}>→</button>
   </nav>
-  <span class="crumbs" data-tauri-drag-region title={crumbs.join(" / ")}>
-    {#each crumbs as part, i}{#if i}<span class="muted">/</span>{/if}<bdi class:muted={i < crumbs.length - 1}>{part}</bdi>{/each}
+  <span class="crumbs" data-tauri-drag-region title={trail.map((part) => part.text).join(" / ")}>
+    {#each trail as part, i}
+      {#if i}<span class="muted">/</span>{/if}
+      {#if part.to}
+        <button class="crumb" {...way(part.to)}><bdi>{part.text}</bdi></button>
+      {:else}
+        <bdi class:muted={i < trail.length - 1}>{part.text}</bdi>
+      {/if}
+    {/each}
   </span>
   <span id="index-status" data-tauri-drag-region>
     {#if view?.repo && !vault}

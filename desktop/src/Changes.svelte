@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
   import { untrack } from "svelte";
-  import { formKey } from "./nav";
+  import { formKey, opens } from "./nav";
   import Side from "./Side.svelte";
   import Waiting from "./Waiting.svelte";
   import type { Panel, View } from "./types";
@@ -49,6 +49,10 @@
   const blind = $derived(
     view.checks.state === "done" && ["no-index", "schema-older", "schema-newer", "unavailable"].includes(view.checks.index.kind),
   );
+  const openRow = (index: number) => opens(
+    () => view.changes.state === "done" && open(view.changes.list, index),
+    () => view.changes.state === "done" &&
+      call("new_tab_at", { place: { kind: "open", from: "changes", list: view.changes.list, index } }));
   const loaded = (panel: Panel) => (panel.state === "done" ? new Date(panel.at).toLocaleTimeString() : "");
   const lines = (span: { start_line: number; end_line: number } | null) =>
     span ? (span.start_line === span.end_line ? `line ${span.start_line}` : `lines ${span.start_line}–${span.end_line}`) : "removed";
@@ -107,7 +111,7 @@
                 {#each file.rows as row (row.n)}
                   <li>
                     {#if row.new_span}
-                      <button id={`touched-${row.n}`} class="row" onclick={() => view.changes.state === "done" && open(view.changes.list, row.n)}>
+                      <button id={`touched-${row.n}`} class="row" {...openRow(row.n)}>
                         <span class="mono">{row.name}</span>
                         <span class="muted">{row.kind} · {row.change} · {lines(row.new_span)} · {row.callers ? `inbound_edges ${row.callers.inbound_edges}` : `callers: ${row.callers_reason}`}</span>
                       </button>

@@ -36,7 +36,9 @@ main, .card { padding: 16px; }
 .mono, code { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; }
 dd { margin: 0; }
-.row { display: block; width: 100%; text-align: left; margin-bottom: 4px; background: transparent; }
+.row { display: block; box-sizing: border-box; width: 100%; text-align: left; margin-bottom: 4px; background: transparent; }
+/* A row that opens something says so under the pointer. */
+button.row:hover { background: var(--selected); }
 .row span { display: block; }
 .row[aria-pressed="true"] { background: var(--selected); border-color: var(--accent); }
 nav, form { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -80,6 +82,9 @@ header button { font-size: 13px; padding: 2px 8px; }
 .history { flex: none; flex-wrap: nowrap; gap: 0; }
 header .history button { padding: 0; }
 .crumbs { flex: 1; min-width: 6em; display: flex; gap: 6px; overflow: hidden; white-space: nowrap; }
+header .crumbs button { flex: none; padding: 0 2px; background: transparent; border-color: transparent; color: var(--muted); text-decoration: underline; }
+/* The row clips what overflows it: the ring stays inside. */
+header .crumbs button:focus-visible { outline-offset: -2px; }
 .win { position: fixed; top: 0; right: 0; display: flex; z-index: 2; }
 .win button { display: inline-flex; align-items: center; justify-content: center; width: 46px; height: 32px; padding: 0; background: transparent; border: 0; border-radius: 0; }
 .win button:hover { background: var(--line); }

@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
+  import { canOpen, opens } from "./nav";
   import Side from "./Side.svelte";
   import type { Area } from "./types";
   import { focusLater } from "./words";
@@ -25,6 +26,15 @@
     call("select_area", { list, index });
     focusLater("#area-title");
   }
+  const openArea = (index: number) => opens(() => choose(index),
+    () => call("new_tab_at", { place: { kind: "area", list, index } }));
+  // `index` counts the rows of the chosen area, as the adapter does.
+  const definition = (from: "entries" | "hubs", index: number) => opens(
+    () => {
+      call("open", { from, list, index });
+      focusLater("#detail-title");
+    },
+    () => call("new_tab_at", { place: { kind: "open", from, list, index } }));
   // What the report leaves out, in the core's own keys.
   const leftOut = $derived([
     map.omissions.length ? `omissions: ${map.omissions.length}` : "",
@@ -37,6 +47,13 @@
   {#if leftOut}<p class={["warn", middle && "when-closed"]}>{leftOut}</p>{/if}
 {/snippet}
 
+{#snippet entry(e: Area["entry_points"][number])}
+  <span>{e.name ?? ""} {e.path}{e.line === null ? "" : `:${e.line}`}</span><span class="muted">{e.basis}</span>
+{/snippet}
+{#snippet hub(h: Area["hubs"][number])}
+  <span>{h.name ?? ""} {h.path}:{h.line}</span><span class="muted">{h.kind}, inbound_proven {h.inbound_proven}</span>
+{/snippet}
+
 <div class="overview cols">
   {#if area}
     <section id="area-view" class="col middle" aria-label="Area">
@@ -45,13 +62,21 @@
       <p class="muted">{area.languages.join(", ")}</p>
 
       <h4>Entry points</h4>
-      {#each area.entry_points as e}
-        <p class="mono">{e.name ?? ""} {e.path}{e.line === null ? "" : `:${e.line}`}<br /><span class="muted">{e.basis}</span></p>
+      {#each area.entry_points as e, i}
+        {#if canOpen(e)}
+          <button id={`entry-${i}`} class="row mono" {...definition("entries", i)}>{@render entry(e)}</button>
+        {:else}
+          <div class="row mono">{@render entry(e)}</div>
+        {/if}
       {:else}<p class="muted">None reported.</p>{/each}
 
       <h4>Hubs</h4>
-      {#each area.hubs as h}
-        <p class="mono">{h.name ?? ""} {h.path}:{h.line}<br /><span class="muted">{h.kind}, inbound_proven {h.inbound_proven}</span></p>
+      {#each area.hubs as h, i}
+        {#if canOpen(h)}
+          <button id={`hub-${i}`} class="row mono" {...definition("hubs", i)}>{@render hub(h)}</button>
+        {:else}
+          <div class="row mono">{@render hub(h)}</div>
+        {/if}
       {:else}<p class="muted">None reported.</p>{/each}
     </section>
   {:else}
@@ -68,7 +93,7 @@
       <ul>
         {#each areas as a, i (a.area)}
           <li>
-            <button class="row" data-area={a.area} onclick={() => choose(i)}>
+            <button class="row" data-area={a.area} {...openArea(i)}>
               <span class="mono">{a.area}</span>
               <span class="muted">
                 {a.files} files · {a.definitions} definitions

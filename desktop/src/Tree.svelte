@@ -3,6 +3,7 @@
   import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import Waiting from "./Waiting.svelte";
+  import { opens } from "./nav";
   import { folders, type TreeRow } from "./tree";
   import type { Area, Panel, View } from "./types";
   import { fields, focusLater, incomplete, indexWords, listedMap, shown, stateWords, statusWords, stepRows } from "./words";
@@ -62,11 +63,25 @@
     call("vault_open", { from, list, index, path: 0 });
     focusLater("#vault-note-title");
   }
-  function area(index: number) {
-    if (view.map.state !== "done") return;
-    call("select_area", { list: view.map.list, index });
-    focusLater("#area-title");
-  }
+  const newTab = (place: Record<string, unknown>) => call("new_tab_at", { place });
+  // The Notes rows have no place of their own: a new tab of notes is their list.
+  const notes = (here: () => void) => opens(here, () => call("tab_new", { screen: "vault" }));
+  const zoneNote = (zone: string, panel: Panel, index: number) => opens(
+    () => panel.state === "done" && open(zone.toLowerCase(), panel.list, index),
+    () => panel.state === "done" && newTab({ kind: "vault", from: zone.toLowerCase(), list: panel.list, index, path: 0 }));
+  const projectRow = (repo: string, screen: string, then?: () => void) => opens(
+    () => {
+      call("open_project", { repo, screen });
+      then?.();
+    },
+    () => newTab({ kind: "project", repo, screen }));
+  const area = (index: number) => opens(
+    () => {
+      if (view.map.state !== "done") return;
+      call("select_area", { list: view.map.list, index });
+      focusLater("#area-title");
+    },
+    () => view.map.state === "done" && newTab({ kind: "area", list: view.map.list, index }));
 </script>
 
 {#snippet folder(zone: string, panel: Panel, items: TreeRow[])}
@@ -82,7 +97,7 @@
       {:else}
         <li>
           <button id={`tree-${zone}-${item.index}`} class="v-item v-row" title={item.path} aria-pressed={view.vault_path === item.path}
-            onclick={() => panel.state === "done" && open(zone.toLowerCase(), panel.list, item.index)}>
+            {...zoneNote(zone, panel, item.index)}>
             <bdi>{item.name}</bdi>
           </button>
         </li>
@@ -99,12 +114,12 @@
 
   <!-- Outside the status check: a missing vault is explained on the Notes screen. -->
   <h3><button id="nav-vault" class="v-item" aria-current={view.screen === "vault" ? "page" : undefined}
-    onclick={() => call("navigate", { screen: "vault" })}>Notes</button></h3>
+    {...notes(() => call("navigate", { screen: "vault" }))}>Notes</button></h3>
   {#if status}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <ul onkeydown={(e) => stepRows(e, "#tree")}>
       <li>
-        <button id="zone-all" class="v-item v-folder" aria-pressed={view.screen === "vault" && !view.vault_path && !query.text && query.zone === null} onclick={allZones}>
+        <button id="zone-all" class="v-item v-folder" aria-pressed={view.screen === "vault" && !view.vault_path && !query.text && query.zone === null} {...notes(allZones)}>
           <span><span class="v-twist" aria-hidden="true"></span>All zones</span>
         </button>
       </li>
@@ -176,7 +191,7 @@
               <li>
                 <button id={active ? `nav-${screen}` : undefined} class="v-item"
                   aria-current={active && view.screen === screen && !(screen === "overview" && view.selected_area) ? "page" : undefined}
-                  onclick={() => call("open_project", { repo: r.name, screen })}>{label}</button>
+                  {...projectRow(r.name, screen)}>{label}</button>
               </li>
             {/each}
             <li>
@@ -187,10 +202,10 @@
                 <ul class="v-notes">
                   {#if !active}
                     <!-- This row goes when the areas arrive; focus stays on their fold. -->
-                    <li><button class="v-item" onclick={() => { call("open_project", { repo: r.name, screen: "overview" }); focusLater(`#areas-fold-${at}`); }}>Open this project to list areas</button></li>
+                    <li><button class="v-item" {...projectRow(r.name, "overview", () => focusLater(`#areas-fold-${at}`))}>Open this project to list areas</button></li>
                   {:else if map}
                     {#each areas as a, i (a.area)}
-                      <li><button class="v-item" aria-pressed={view.screen === "overview" && view.selected_area === a.area} onclick={() => area(i)}><bdi>{a.area}</bdi></button></li>
+                      <li><button class="v-item" aria-pressed={view.screen === "overview" && view.selected_area === a.area} {...area(i)}><bdi>{a.area}</bdi></button></li>
                     {/each}
                   {:else if view.map.state === "failed"}
                     <li class="err v-small">{view.map.error}: {view.map.message}</li>

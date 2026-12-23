@@ -3,8 +3,9 @@
   import { untrack } from "svelte";
   import Side from "./Side.svelte";
   import Waiting from "./Waiting.svelte";
+  import { opens } from "./nav";
   import { bindingOf, definitionPending, noteError, notesEmpty, searchRefusal } from "./notes";
-  import type { NoteFilters, NoteQuery, View } from "./types";
+  import type { NoteFilters, NoteQuery, Panel, View } from "./types";
   import { focusLater } from "./words";
 
   // One page of the backend's note search, in backend order, or the note opened from a row.
@@ -66,9 +67,9 @@
     call("open_note", { from, list, index });
     focusLater("#note-title");
   }
-  function pick(index: number) {
-    if (view.notes.state === "done") open("hits", view.notes.list, index);
-  }
+  const record = (from: Parameters<typeof open>[0], panel: Panel, index: number) => opens(
+    () => panel.state === "done" && open(from, panel.list, index),
+    () => panel.state === "done" && call("new_tab_at", { place: { kind: "note", from, list: panel.list, index } }));
   function more() {
     if (view.notes.state !== "done") return;
     call("more_notes", { list: view.notes.list });
@@ -146,7 +147,7 @@
       <ul>
         {#each hits as hit, i}
           <li class="hit">
-            <button id={`note-hit-${i}`} class="row" onclick={() => pick(i)}>
+            <button id={`note-hit-${i}`} class="row" {...record("hits", view.notes, i)}>
               <span><bdi>{hit.title}</bdi></span>
               <span class="muted">{hit.kind} · {hit.status} · revision {hit.revision}</span>
             </button>
@@ -176,10 +177,10 @@
           </dl>
         {/if}
         <p>
-          <button id="open-current" onclick={() => view.note.state === "done" && open("current", view.note.list, 0)}>Open current revision</button>
+          <button id="open-current" {...record("current", view.note, 0)}>Open current revision</button>
           {#if note.superseded_by}
             superseded by <span class="mono">{note.superseded_by.id}</span> revision {note.superseded_by.revision}
-            <button id="open-superseded" onclick={() => view.note.state === "done" && open("superseded", view.note.list, 0)}>Open</button>
+            <button id="open-superseded" {...record("superseded", view.note, 0)}>Open</button>
           {/if}
         </p>
 
@@ -251,7 +252,7 @@
                         <div class="note-text muted" dir="auto">{relation.rationale}</div>
                         <button
                           aria-label={`Open ${relation[`${end}_id`]} revision ${relation[`${end}_revision`]}`}
-                          onclick={() => open(target, panel.list, i)}
+                          {...record(target, panel, i)}
                         >Open</button>
                       </li>
                     {:else}

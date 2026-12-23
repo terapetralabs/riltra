@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
   import Detail from "./Detail.svelte";
+  import { opens } from "./nav";
   import Waiting from "./Waiting.svelte";
   import type { View } from "./types";
   import { focusLater, indexWords } from "./words";
@@ -27,6 +28,8 @@
     call("open", { from: "results", list: view.search.list, index });
     focusLater("#detail-title");
   }
+  const openRow = (index: number) => opens(() => pick(index), () => view.search.state === "done" &&
+    call("new_tab_at", { place: { kind: "open", from: "results", list: view.search.list, index } }));
 </script>
 
 <div class="code cols">
@@ -64,7 +67,7 @@
         <ul>
           {#each rows as row, i}
             <li class="hit">
-              <button id={`result-${i}`} class="row" onclick={() => pick(i)}>
+              <button id={`result-${i}`} class="row" {...openRow(i)}>
                 <span class="mono">{row.name}</span>
                 <span class="muted">{row.kind} · <span class="mono">{row.path}:{line(row)}</span></span>
                 {#if row.why}<span class="muted">matched: {row.why.join(", ")}</span>{/if}

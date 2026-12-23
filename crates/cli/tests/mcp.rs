@@ -1815,15 +1815,25 @@ fn listing(dir: &Path) -> Vec<String> {
     out
 }
 
-/// SQLite's read-only WAL path may create `-wal`/`-shm` sidecars; compare every other file byte-for-byte.
-fn persistent_files_snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+fn files_snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
     listing(dir)
         .into_iter()
-        .filter(|path| !path.ends_with("-wal") && !path.ends_with("-shm"))
         .map(|path| {
             let bytes = std::fs::read(dir.join(&path)).unwrap();
             (path, bytes)
         })
+        .collect()
+}
+
+/// SQLite's read-only WAL path may recreate the selected stores' sidecars.
+fn persistent_files_snapshot(dir: &Path, stores: &[&str]) -> Vec<(String, Vec<u8>)> {
+    let allowed: Vec<_> = stores
+        .iter()
+        .flat_map(|folder| ["r.db-wal", "r.db-shm"].map(|name| Path::new(folder).join(name)))
+        .collect();
+    files_snapshot(dir)
+        .into_iter()
+        .filter(|(path, _)| !allowed.iter().any(|a| a == Path::new(path)))
         .collect()
 }
 
@@ -2181,6 +2191,243 @@ fn packet_mcp_rejects_unsafe_path_before_no_index_response() {
     assert_eq!(session.finish().0, 0);
 }
 
+#[test]
+fn explicit_export_and_backup_preserve_unrelated_files() {
+    let h = home("b06-explicit-home");
+    let root = home("b06-explicit-repo");
+    let output = home("b06-explicit-output");
+    write_search_fixture(&root);
+    std::fs::write(output.join("canary.db-wal"), b"outside wal").unwrap();
+    std::fs::write(output.join("canary.db-shm"), b"outside shm").unwrap();
+    indexed_repo(&h, &root, "r");
+    kcreate(
+        &h,
+        "r",
+        r#"{"id":"d1","kind":"decision","title":"decision","body":"body","status":"active","author":"a","evidence":[]}"#,
+    );
+    let before_repo = files_snapshot(&root);
+    let before_home = persistent_files_snapshot(&h, &["index", "knowledge"]);
+    let export_path = output.join("export.jsonl");
+    let backup_path = output.join("backup");
+    let (code, out, err) = run_cli(
+        &h,
+        &[
+            "knowledge",
+            "export",
+            "--repo",
+            "r",
+            "--out",
+            export_path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"operation\":\"export\""), "{out}");
+    assert!(std::fs::read_to_string(&export_path)
+        .unwrap()
+        .contains("decision"));
+    let (code, out, err) = run_cli(
+        &h,
+        &[
+            "knowledge",
+            "backup",
+            "--repo",
+            "r",
+            "--out",
+            backup_path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"operation\":\"backup\""), "{out}");
+    let names = listing(&output);
+    assert_eq!(
+        names,
+        vec![
+            "backup.db",
+            "backup.manifest.json",
+            "canary.db-shm",
+            "canary.db-wal",
+            "export.jsonl"
+        ]
+    );
+    assert_eq!(
+        std::fs::read(output.join("canary.db-wal")).unwrap(),
+        b"outside wal"
+    );
+    assert_eq!(
+        std::fs::read(output.join("canary.db-shm")).unwrap(),
+        b"outside shm"
+    );
+    assert_eq!(files_snapshot(&root), before_repo);
+    assert_eq!(
+        persistent_files_snapshot(&h, &["index", "knowledge"]),
+        before_home
+    );
+    for path in [h, root, output] {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+#[test]
+fn knowledge_update_changes_only_selected_store() {
+    let h = home("b06-writes");
+    let a = home("b06-write-repo-a");
+    let b = home("b06-write-repo-b");
+    let external = home("b06-write-external");
+    write_search_fixture(&a);
+    write_search_fixture(&b);
+    std::fs::write(external.join("canary"), "outside").unwrap();
+    indexed_repo(&h, &a, "a");
+    indexed_repo(&h, &b, "b");
+    let payload = r#"{"id":"record","kind":"decision","title":"initial","body":"body","status":"active","author":"a","evidence":[]}"#;
+    kcreate(&h, "a", payload);
+    kcreate(&h, "b", payload);
+    let before_a = files_snapshot(&a);
+    let before_b = files_snapshot(&b);
+    let before_external = files_snapshot(&external);
+    std::fs::write(external.join("unrelated.db-wal"), b"wal canary").unwrap();
+    std::fs::write(external.join("unrelated.db-shm"), b"shm canary").unwrap();
+    let snapshot_home = || {
+        listing(&h)
+            .into_iter()
+            .map(|path| {
+                let bytes = std::fs::read(h.join(&path)).unwrap();
+                (path, bytes)
+            })
+            .collect::<Vec<_>>()
+    };
+    let before_home = snapshot_home();
+    let update =
+        br#"{"title":"updated","body":"changed","status":"active","author":"a","evidence":[]}"#;
+    let (code, _, err) = run_cli_stdin(
+        &h,
+        &[
+            "knowledge",
+            "update",
+            "--repo",
+            "a",
+            "--id",
+            "record",
+            "--expected-revision",
+            "1",
+            "--input",
+            "-",
+        ],
+        update,
+    );
+    assert_eq!(code, 0, "{err}");
+    let after_home = snapshot_home();
+    let target = std::path::Path::new("knowledge")
+        .join("a.db")
+        .to_string_lossy()
+        .into_owned();
+    assert_ne!(
+        std::fs::read(knowledge_db(&h, "a")).unwrap(),
+        before_home.iter().find(|(p, _)| p == &target).unwrap().1
+    );
+    let unrelated = |files: Vec<(String, Vec<u8>)>| {
+        files
+            .into_iter()
+            .filter(|(p, _)| {
+                p != &target && p != &format!("{target}-wal") && p != &format!("{target}-shm")
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(unrelated(before_home), unrelated(after_home));
+    assert_eq!(files_snapshot(&a), before_a);
+    assert_eq!(files_snapshot(&b), before_b);
+    assert_eq!(
+        std::fs::read(external.join("unrelated.db-wal")).unwrap(),
+        b"wal canary"
+    );
+    assert_eq!(
+        std::fs::read(external.join("unrelated.db-shm")).unwrap(),
+        b"shm canary"
+    );
+    std::fs::remove_file(external.join("unrelated.db-wal")).unwrap();
+    std::fs::remove_file(external.join("unrelated.db-shm")).unwrap();
+    assert_eq!(files_snapshot(&external), before_external);
+    let shown = cli_json(&h, &["knowledge", "show", "--repo", "a", "--id", "record"]);
+    assert!(shown.to_string().contains("updated"), "{shown}");
+    for path in [h, a, b, external] {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+#[test]
+fn default_reads_preserve_repository_and_external_files() {
+    let h = home("b06-home");
+    let root = home("b06-repo");
+    let external = home("b06-external");
+    write_search_fixture(&root);
+    std::fs::write(external.join("canary.txt"), "outside canary").unwrap();
+    for dir in [&root, &external] {
+        for suffix in ["wal", "shm"] {
+            std::fs::write(dir.join(format!("canary.db-{suffix}")), suffix).unwrap();
+        }
+    }
+    std::fs::create_dir_all(h.join("index")).unwrap();
+    std::fs::write(h.join("index").join("unrelated.db-wal"), b"home canary").unwrap();
+    let before_repo = files_snapshot(&root);
+    let before_external = files_snapshot(&external);
+    // Negative control: the snapshot must detect changes even to a sidecar name.
+    std::fs::write(external.join("canary.db-wal"), b"changed").unwrap();
+    assert_ne!(files_snapshot(&external), before_external);
+    std::fs::write(external.join("canary.db-wal"), b"wal").unwrap();
+    assert_eq!(files_snapshot(&external), before_external);
+    let before_init = files_snapshot(&h);
+    init_repo(&h, &root, "r");
+    assert!(
+        h.join("registry.json").is_file(),
+        "init must create the registry"
+    );
+    let after_init = files_snapshot(&h);
+    let without = |files: Vec<(String, Vec<u8>)>, allowed: &[PathBuf]| {
+        files
+            .into_iter()
+            .filter(|(p, _)| !allowed.iter().any(|a| a == Path::new(p)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        without(after_init.clone(), &[PathBuf::from("registry.json")]),
+        before_init
+    );
+    assert_eq!(files_snapshot(&root), before_repo);
+    assert_eq!(files_snapshot(&external), before_external);
+    let (code, _, err) = run_cli(&h, &["index", "--repo", "r"]);
+    assert_eq!(code, 0, "index r: {err}");
+    assert!(db_path(&h, "r").is_file(), "index must create its database");
+    let allowed_index = [
+        "r.db",
+        "r.db-wal",
+        "r.db-shm",
+        "r.db.lock",
+        "r.db.staging",
+        "r.db.staging-wal",
+        "r.db.staging-shm",
+    ]
+    .map(|name| Path::new("index").join(name));
+    assert_eq!(
+        without(files_snapshot(&h), &allowed_index),
+        without(after_init, &allowed_index)
+    );
+    assert_eq!(files_snapshot(&root), before_repo);
+    assert_eq!(files_snapshot(&external), before_external);
+    let scan = cli_json(&h, &["scan", "--repo", "r"]);
+    assert!(scan["files"].to_string().contains("alpha_one"), "{scan}");
+    let mut session = ready(&h);
+    let result = call_tool(
+        &mut session,
+        2,
+        "riltra_code_grep",
+        &json!({"repo":"r","pattern":"alpha_one"}),
+    );
+    assert!(!is_error(&result), "{result}");
+    assert!(doc(&result).to_string().contains("alpha_one"), "{result}");
+    assert_eq!(session.finish().0, 0);
+    assert_eq!(files_snapshot(&root), before_repo);
+    assert_eq!(files_snapshot(&external), before_external);
+    std::fs::remove_dir_all(h).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(external).unwrap();
+}
 #[test]
 fn packet_mcp_does_not_write_or_start_provider() {
     let h = home("packet-mcp-read-only");
@@ -8423,7 +8670,7 @@ fn assert_project_overview_parity(modern: bool, tag: &str) {
     assert_eq!(code, 0, "warm up indexed overview read path: {err}");
     let before_index = std::fs::read(&db).unwrap();
     let before_index_files = listing(&h);
-    let before_persistent_files = persistent_files_snapshot(&h);
+    let before_persistent_files = persistent_files_snapshot(&h, &["index"]);
     let (code, cli_text, err) = run_cli(&h, &["overview", "--repo", "r"]);
     assert_eq!(code, 0, "indexed overview CLI: {err}");
     assert!(
@@ -8455,7 +8702,7 @@ fn assert_project_overview_parity(modern: bool, tag: &str) {
         "indexed overview changed home files"
     );
     assert_eq!(
-        persistent_files_snapshot(&h),
+        persistent_files_snapshot(&h, &["index"]),
         before_persistent_files,
         "indexed overview changed a persistent home file"
     );

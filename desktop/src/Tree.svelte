@@ -94,7 +94,6 @@
   }
   function area(index: number) {
     if (view.map.state !== "done") return;
-    call("navigate", { screen: "overview" });
     call("select_area", { list: view.map.list, index });
     focusLater("#area-title");
   }

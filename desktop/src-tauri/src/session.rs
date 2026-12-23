@@ -1827,11 +1827,11 @@ impl<E: Fn(View)> Session<E> {
                     self.restore(position).await;
                 }
             }
+            // The tree names an area from any screen: one step there, one step back.
             Cmd::SelectArea { list, index } => {
-                let area = self.area_named(list, index);
-                if self.view.screen == Screen::Overview {
-                    if let Some(area) =
-                        area.filter(|area| self.view.selected_area.as_ref() != Some(area))
+                if let Some(area) = self.area_named(list, index) {
+                    if self.view.screen != Screen::Overview
+                        || self.view.selected_area.as_ref() != Some(&area)
                     {
                         self.view.selected_area = Some(area);
                         self.remember(Screen::Overview, true);
@@ -1885,7 +1885,14 @@ impl<E: Fn(View)> Session<E> {
                 }
             }
             Cmd::Navigate(screen) => {
-                if self.reachable(screen) && self.view.screen != screen {
+                // The Notes row opens its root: the list, not the note left open there.
+                let note = screen == Screen::Vault && self.view.vault_path.is_some();
+                if self.reachable(screen) && (self.view.screen != screen || note) {
+                    if note {
+                        self.drop_panels(&[Target::VaultNote, Target::VaultLinks])
+                            .await;
+                        self.view.vault_path = None;
+                    }
                     self.go(screen).await;
                 }
             }

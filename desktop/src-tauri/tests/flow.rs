@@ -4020,3 +4020,102 @@ async fn a_project_screen_brings_back_its_own_tabs_list() {
     assert_lists_match_their_query(&app);
     app.stop().await;
 }
+
+impl App {
+    /// The first snapshot after `cmd`. A reload always publishes, so an ignored command
+    /// fails the caller's assertion instead of waiting for nothing.
+    async fn first_view_after(&mut self, cmd: Cmd) -> View {
+        self.send(cmd);
+        self.send(Cmd::Reload);
+        self.until("a snapshot", |_| true).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_area_opens_from_another_screen_in_one_step() {
+    let fx = Fixture::new("area-one-step");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    let list = done(&v.map).0;
+    app.send(Cmd::Navigate(Screen::Changes));
+    app.until("changes", |v| v.screen == Screen::Changes && both_done(v))
+        .await;
+
+    // The tree's row names the area; no screen change comes before it.
+    let v = app
+        .first_view_after(Cmd::SelectArea { list, index: 0 })
+        .await;
+    assert_eq!(v.screen, Screen::Overview);
+    let area = v.selected_area.clone();
+    assert!(area.is_some());
+    app.send(Cmd::Back);
+    app.until("one step back", |v| {
+        v.screen == Screen::Changes && both_done(v)
+    })
+    .await;
+
+    // The area stays selected behind another screen: its row still leads to it.
+    app.send(Cmd::Forward);
+    app.until("the area", |v| {
+        v.screen == Screen::Overview && answered(&v.map)
+    })
+    .await;
+    app.send(Cmd::Navigate(Screen::Changes));
+    let v = app
+        .until("changes again", |v| {
+            v.screen == Screen::Changes && both_done(v)
+        })
+        .await;
+    assert_eq!(v.selected_area, area);
+    let v = app
+        .first_view_after(Cmd::SelectArea {
+            list: done(&v.map).0,
+            index: 0,
+        })
+        .await;
+    assert_eq!((v.screen, v.selected_area), (Screen::Overview, area));
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_notes_row_shows_the_list_instead_of_the_note() {
+    let fx = Fixture::new("notes-root");
+    fx.vault("home", "notes", &[("Wiki/a.md", "# A\n")]);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.send(Cmd::Navigate(Screen::Vault));
+    let v = app.until("vault", |v| answered(&v.vault_list)).await;
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, 0, 0));
+    app.noted_vault("Wiki/a.md").await;
+
+    let v = app.first_view_after(Cmd::Navigate(Screen::Vault)).await;
+    assert_eq!(v.vault_path, None);
+    assert_eq!((v.vault_note, v.vault_links), (Panel::Idle, Panel::Idle));
+    app.send(Cmd::Back);
+    app.noted_vault("Wiki/a.md").await;
+
+    // From another screen it is one step to the list, and one step back.
+    app.send(Cmd::Navigate(Screen::Code));
+    app.until("code", |v| v.screen == Screen::Code).await;
+    app.send(Cmd::Navigate(Screen::Vault));
+    let v = app.until("notes", |v| v.screen == Screen::Vault).await;
+    assert_eq!(v.vault_path, None);
+    app.send(Cmd::Back);
+    app.until("back to code", |v| v.screen == Screen::Code)
+        .await;
+
+    // On the list already: nothing to do.
+    app.send(Cmd::Navigate(Screen::Vault));
+    app.until("notes again", |v| {
+        v.screen == Screen::Vault && answered(&v.vault_list) && answered(&v.vault_status)
+    })
+    .await;
+    app.send(Cmd::Navigate(Screen::Vault));
+    app.quiet().await;
+    app.stop().await;
+}

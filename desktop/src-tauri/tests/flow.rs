@@ -4232,3 +4232,90 @@ async fn the_list_already_shown_adds_no_history() {
     assert_eq!(v.vault_query.text, None);
     app.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_definition_tab_stays_chosen() {
+    let fx = Fixture::new("chosen-tab");
+    fx.notes("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    let v = app.searched("n", Mode::Name).await;
+    let (list, found) = done(&v.search);
+    let rows = found["results"].as_array().unwrap();
+    let main = rows.iter().position(|r| r["name"] == "main").unwrap();
+    let one = rows.iter().position(|r| r["name"] == "one").unwrap();
+    let choose = |tab, v: &View| Cmd::SetCodeTab {
+        tab,
+        list: done(&v.detail).0,
+    };
+
+    // Results, a definition, Impact, Back, another definition.
+    let v = app.opened(Pick::Results, list, main).await;
+    app.send(choose(CodeTab::Impact, &v));
+    let v = app.until("impact", |v| v.code_tab == CodeTab::Impact).await;
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("results", |v| {
+            v.history_move > before && answered(&v.search) && v.detail == Panel::Idle
+        })
+        .await;
+    let v = app.opened(Pick::Results, done(&v.search).0, one).await;
+    assert_eq!(
+        v.code_tab,
+        CodeTab::Impact,
+        "the next definition from results"
+    );
+
+    app.send(Cmd::NewTabAt(Place::Open {
+        from: Pick::Results,
+        list: done(&v.search).0,
+        index: main,
+    }));
+    let v = app
+        .until("a new tab", |v| v.tabs.len() == 2 && answered(&v.detail))
+        .await;
+    assert_eq!(v.code_tab, CodeTab::Impact, "a definition in a new tab");
+    app.send(choose(CodeTab::Source, &v));
+    app.until("details", |v| v.code_tab == CodeTab::Source)
+        .await;
+
+    // A place keeps the tab it was left with; the next one opened gets the choice.
+    app.send(Cmd::TabSelect(0));
+    let v = app
+        .until("the first tab", |v| v.active == 0 && answered(&v.detail))
+        .await;
+    assert_eq!(v.code_tab, CodeTab::Impact, "the place's own tab");
+    let detail_list = done(&v.detail).0;
+    let v = app.note_opened(NoteRef::Linked, detail_list, 0).await;
+    app.send(Cmd::LinkedDefinition {
+        note_list: done(&v.note).0,
+        detail_list,
+    });
+    let v = app
+        .until("linked definition", |v| v.screen == Screen::Code)
+        .await;
+    assert_eq!(v.code_tab, CodeTab::Source, "a definition from a note");
+
+    // A search in a new tab, which starts empty, keeps the choice too.
+    app.send(Cmd::TabSearch {
+        text: "one".into(),
+        mode: Some(Mode::Name),
+        new_tab: true,
+    });
+    let v = app
+        .until("the search in its tab", |v| {
+            v.tabs.len() == 3 && answered(&v.search)
+        })
+        .await;
+    let v = app.opened(Pick::Results, done(&v.search).0, 0).await;
+    assert_eq!(
+        v.code_tab,
+        CodeTab::Source,
+        "a definition in a searched tab"
+    );
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}

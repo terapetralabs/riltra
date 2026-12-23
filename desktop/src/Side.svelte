@@ -7,6 +7,8 @@
   export interface SideState {
     tab: SideTab;
     close: () => void;
+    /** Whether the reader has it open at this width. */
+    readonly shown: boolean;
     /** How many are on screen: the toggle is off without one. */
     panels: number;
   }

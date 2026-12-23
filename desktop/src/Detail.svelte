@@ -2,7 +2,7 @@
 <script lang="ts">
   import Impact from "./Impact.svelte";
   import Relations from "./Relations.svelte";
-  import Side from "./Side.svelte";
+  import Side, { getSide } from "./Side.svelte";
   import Waiting from "./Waiting.svelte";
   import type { View } from "./types";
   import { focusLater, indexWords, summaryWords } from "./words";
@@ -17,6 +17,7 @@
     copy: (text: string) => void;
   } = $props();
 
+  const side = getSide();
   const tab = $derived(view.code_tab);
   const packet = $derived(view.detail.state === "done" ? view.detail.data : null);
   const anchor = $derived(packet?.anchors?.[0] ?? null);
@@ -35,7 +36,8 @@
     if (tab === "relations" && (view.callers.state === "idle" || view.callees.state === "idle")) {
       call("ensure_code_tab", { tab, list: view.detail.list });
     }
-    if (tab === "impact" && view.impact.state === "idle") {
+    // The chosen tab is kept from one definition to the next: a closed panel asks for nothing.
+    if (tab === "impact" && view.impact.state === "idle" && side.shown) {
       call("ensure_code_tab", { tab, list: view.detail.list });
     }
   });

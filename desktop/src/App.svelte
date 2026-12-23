@@ -31,6 +31,9 @@
     open: { narrow: false, wide: true },
     tab: "connections" as SideTab,
     panels: 0,
+    get shown() {
+      return panelShown(this.open, width);
+    },
     close: () => {
       side.open = setPanel(side.open, width, false);
       // The button pressed goes away with its panel.
@@ -38,7 +41,7 @@
     },
   });
   setSide(side);
-  const detailsOpen = $derived(panelShown(side.open, width));
+  const detailsOpen = $derived(side.shown);
   let palette = $state<ReturnType<typeof Palette>>();
   // The window has no native title bar: the header is it, and these are its buttons.
   const windowDo = (action: "minimize" | "toggleMaximize" | "close") =>

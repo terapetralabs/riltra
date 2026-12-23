@@ -689,6 +689,9 @@ struct Session<E: Fn(View)> {
     selector: Option<Value>,
     definition_history: Vec<Location>,
     definition_position: Option<usize>,
+    /// The definition tab the reader chose last: the next definition opened shows it.
+    /// A preference, not data of a project, so `forget` leaves it.
+    chosen_tab: CodeTab,
     tabs: Vec<Tab>,
     active: usize,
     /// Rows of each tree so far, while its pages arrive.
@@ -843,6 +846,7 @@ impl<E: Fn(View)> Session<E> {
         let location = match place {
             Place::Open { from, list, index } => Location {
                 selector: Some(self.picked(from, list, index)?),
+                tab: self.chosen_tab,
                 inspector: true,
                 ..Location::empty(Screen::Code)
             },
@@ -1812,9 +1816,7 @@ impl<E: Fn(View)> Session<E> {
             Cmd::Open { from, list, index } => {
                 if let Some(selector) = self.picked(from, list, index) {
                     self.drop_panels(&OF_DEFINITION).await;
-                    if self.view.screen != Screen::Code {
-                        self.view.code_tab = CodeTab::Relations;
-                    }
+                    self.view.code_tab = self.chosen_tab;
                     self.selector = Some(selector);
                     self.remember(Screen::Code, true);
                     self.enqueue(Target::Detail);
@@ -1871,7 +1873,7 @@ impl<E: Fn(View)> Session<E> {
                     && binding_is_current
                     && self.selector.is_some()
                 {
-                    self.view.code_tab = CodeTab::Relations;
+                    self.view.code_tab = self.chosen_tab;
                     self.remember(Screen::Code, true);
                     self.publish();
                 }
@@ -1937,6 +1939,7 @@ impl<E: Fn(View)> Session<E> {
                     return;
                 }
                 self.view.code_tab = tab;
+                self.chosen_tab = tab;
                 if let Some(position) = self.definition_position {
                     self.definition_history[position].tab = tab;
                 }
@@ -2545,6 +2548,7 @@ pub async fn run(
         selector: None,
         definition_history: Vec::new(),
         definition_position: None,
+        chosen_tab: CodeTab::Relations,
         tabs: vec![Tab::new(Screen::Overview)],
         active: 0,
         tree_rows: Default::default(),

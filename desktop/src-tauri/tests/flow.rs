@@ -1161,32 +1161,41 @@ fn module_occurrence(symbol: &str) -> Vec<u8> {
     occurrence
 }
 
+impl Fixture {
+    /// The semantic index of repository `one`: its function is a hub. Returns the symbol.
+    fn import_one(&self) -> &'static str {
+        let fx = self;
+        let symbol = "scip-test test pkg 1.0.0 crate/one().";
+        let doc = document(
+            "src/main.rs",
+            &[
+                module_occurrence("scip-test test pkg 1.0.0 crate/"),
+                occurrence(symbol, 1, 1, 3, 6),
+                occurrence(symbol, 0, 0, 12, 15),
+            ],
+            &[symbol_info(symbol, "one")],
+        );
+        let scip = fx.path("semantic.scip");
+        std::fs::write(&scip, index_bytes(&fx.path("one"), &[doc])).unwrap();
+        fx.riltra(
+            "home",
+            &[
+                "semantic",
+                "import",
+                "--repo",
+                "one",
+                "--scip",
+                scip.to_str().unwrap(),
+            ],
+        );
+        symbol
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn semantic_import_with_enclosing_occurrence_exposes_proven_relations_and_map_hubs() {
     let fx = Fixture::new("semantic-map");
-    let symbol = "scip-test test pkg 1.0.0 crate/one().";
-    let doc = document(
-        "src/main.rs",
-        &[
-            module_occurrence("scip-test test pkg 1.0.0 crate/"),
-            occurrence(symbol, 1, 1, 3, 6),
-            occurrence(symbol, 0, 0, 12, 15),
-        ],
-        &[symbol_info(symbol, "one")],
-    );
-    let scip = fx.path("semantic.scip");
-    std::fs::write(&scip, index_bytes(&fx.path("one"), &[doc])).unwrap();
-    fx.riltra(
-        "home",
-        &[
-            "semantic",
-            "import",
-            "--repo",
-            "one",
-            "--scip",
-            scip.to_str().unwrap(),
-        ],
-    );
+    let symbol = fx.import_one();
     let mut app = fx.app(Some("home"));
     app.until("ready", |v| v.folder == FolderState::Ready).await;
     app.send(Cmd::Select("one".into()));
@@ -3904,5 +3913,57 @@ async fn two_tabs_keep_their_own_lists() {
     let v = app.listed("search", |q| q.text.is_some()).await;
     assert_eq!(v.tabs[1].label.as_deref(), Some("two"));
     assert_lists_match_their_query(&app);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hubs_and_entry_points_open() {
+    let fx = Fixture::new("area-rows");
+    fx.import_one();
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    let (list, map) = done(&v.map);
+    let areas = map["areas"].as_array().unwrap();
+    let index = areas.iter().position(|a| a["area"] == "src").unwrap();
+    let area = areas[index].clone();
+    let open = |from, list, index| Cmd::UiOpen { from, list, index };
+
+    // No area is selected yet: a row names nothing.
+    app.send(Cmd::Open {
+        from: Pick::Hubs,
+        list,
+        index: 0,
+    });
+    app.quiet().await;
+    app.send(Cmd::SelectArea { list, index });
+    app.until("area", |v| v.selected_area.is_some()).await;
+    app.send(open(Pick::Hubs, list + 1000, 0));
+    app.send(open(Pick::Hubs, list, 99));
+    app.quiet().await;
+
+    let mut list = list;
+    for (from, rows) in [(Pick::Hubs, "hubs"), (Pick::Entries, "entry_points")] {
+        let row = &area[rows][0];
+        app.send(open(from, list, 0));
+        let v = app.until(rows, |v| answered(&v.detail)).await;
+        assert_eq!(v.screen, Screen::Code);
+        let at = &done(&v.detail).1["anchors"][0]["resolved"];
+        assert_eq!(
+            (&at["path"], &at["line"]),
+            (&row["path"], &row["line"]),
+            "{rows}: {at}"
+        );
+        app.send(Cmd::Back);
+        let v = app
+            .until("the area again", |v| {
+                v.screen == Screen::Overview && answered(&v.map)
+            })
+            .await;
+        assert_eq!(v.selected_area.as_deref(), Some("src"));
+        list = done(&v.map).0;
+    }
+    app.assert_no_foreign_payload();
     app.stop().await;
 }

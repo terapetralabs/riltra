@@ -223,6 +223,10 @@ pub enum Pick {
     Callees,
     /// A definition of the `changes` list, counted across its files.
     Changes,
+    /// A row of the selected area's `entry_points`.
+    Entries,
+    /// A row of the selected area's `hubs`.
+    Hubs,
 }
 
 /// Where a note to open is named. As with `Pick`, the window names a row only: the id and
@@ -260,6 +264,15 @@ const OF_DEFINITION: [Target; 4] = [
     Target::Callees,
     Target::Impact,
 ];
+
+/// The selector of an entry point or hub row. Without a position or a name nothing is guessed.
+fn area_selector(row: &Value) -> Option<Value> {
+    let path = row["path"].as_str()?;
+    if let (Some(line), Some(col)) = (row["line"].as_u64(), row["col"].as_u64()) {
+        return Some(json!({ "path": path, "line": line, "col": col }));
+    }
+    Some(json!({ "target": row["name"].as_str()?, "in": path }))
+}
 
 /// Where the vault note to open is named. As with `Pick`, the window names a row only.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
@@ -1327,6 +1340,7 @@ impl<E: Fn(View)> Session<E> {
             Pick::Candidates => &self.view.detail,
             Pick::Callees => &self.view.callees,
             Pick::Changes => &self.view.changes,
+            Pick::Entries | Pick::Hubs => &self.view.map,
         };
         let Panel::Done {
             list: shown,
@@ -1367,6 +1381,16 @@ impl<E: Fn(View)> Session<E> {
                     })
                     .nth(index)?;
                 json!({ "target": row["name"], "in": file["path"], "kind": row["kind"] })
+            }
+            Pick::Entries | Pick::Hubs => {
+                let chosen = self.view.selected_area.as_deref()?;
+                let areas = data["areas"].as_array()?;
+                let area = areas.iter().find(|a| a["area"] == chosen)?;
+                let rows = match from {
+                    Pick::Entries => "entry_points",
+                    _ => "hubs",
+                };
+                area_selector(area[rows].get(index)?)?
             }
         };
         Some(selector)
@@ -1588,10 +1612,10 @@ impl<E: Fn(View)> Session<E> {
                 Cmd::Changes { scope, base }
             }
             Cmd::UiOpen { from, list, index } => {
-                let source = if matches!(from, Pick::Changes) {
-                    Screen::Changes
-                } else {
-                    Screen::Code
+                let source = match from {
+                    Pick::Changes => Screen::Changes,
+                    Pick::Entries | Pick::Hubs => Screen::Overview,
+                    Pick::Results | Pick::Candidates | Pick::Callees => Screen::Code,
                 };
                 if self.view.screen != source {
                     return;
@@ -2549,4 +2573,26 @@ pub async fn run(
         }
     }
     session.stop().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn area_selector_rule() {
+        let at = json!({ "path": "a.rs", "line": 3, "col": 1, "name": "main" });
+        assert_eq!(
+            area_selector(&at),
+            Some(json!({ "path": "a.rs", "line": 3, "col": 1 }))
+        );
+        // A conventional entry file: no position, so only its name can be looked up.
+        let named = json!({ "path": "a.rs", "line": null, "col": null, "name": "run" });
+        assert_eq!(
+            area_selector(&named),
+            Some(json!({ "target": "run", "in": "a.rs" }))
+        );
+        let bare = json!({ "path": "a.rs", "line": null, "col": null, "name": null });
+        assert_eq!(area_selector(&bare), None);
+    }
 }

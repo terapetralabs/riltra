@@ -189,6 +189,14 @@
           {/if}
         </p>
 
+        <!-- The details panel holds these too: closing it must not hide how fresh they are. -->
+        <ul id="note-freshness" class="when-closed muted">
+          {#each note.evidence as e}
+            <li><bdi class="mono path">{e.path}</bdi> · {e.freshness.status} {e.freshness.reason ?? ""}</li>
+          {/each}
+          {#if binding}<li>binding {binding.freshness} {binding.freshness_reason ?? ""}</li>{/if}
+        </ul>
+
         <div id="note-body" class="note-text" dir="auto">{note.body}</div>
 
         {#if note.measurement}

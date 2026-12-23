@@ -190,5 +190,7 @@ header .history button { padding: 0; }
 #palette input { flex: 1; min-width: 0; }
 #palette::backdrop { background: rgb(0 0 0 / 0.4); }
 .no-details .code.cols aside { display: none; }
+.when-closed { display: none; }
+.no-details .when-closed { display: block; }
 .no-details .code.cols > .detail:has(.body) { grid-template-columns: minmax(0, 1fr); }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

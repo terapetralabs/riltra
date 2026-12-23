@@ -9,10 +9,9 @@
 
   // The window's left panel: notes by zone and folder, then each project and its screens.
   // Every name and number is the core's own; the folders are read from the note paths.
-  let { view, call, clearSearch, hide }: {
+  let { view, call, hide }: {
     view: View;
     call: (command: string, args?: Record<string, unknown>) => void;
-    clearSearch: () => void;
     hide: () => void;
   } = $props();
 
@@ -53,15 +52,11 @@
     if (name && unfolded(name) && areaFolds[name] && view.map.state === "idle") call("show_map");
   });
 
-  function filter(command: "vault_zone" | "vault_project", args: Record<string, unknown>) {
-    clearSearch();
-    call(command, args);
-  }
   function toggleZone(zone: string) {
     openZones[zone] = !openZones[zone];
   }
   function allZones() {
-    filter("vault_zone", { zone: null });
+    call("vault_zone", { zone: null });
   }
   function open(from: string, list: number, index: number) {
     call("vault_open", { from, list, index, path: 0 });
@@ -137,11 +132,11 @@
     <details class="v-projects">
       <summary>Project filter{#if query.project}: <bdi>{query.project}</bdi>{/if}</summary>
       <ul>
-        <li><button class="v-item" aria-pressed={!query.text && query.project === null} onclick={() => filter("vault_project", { pick: null })}>All projects</button></li>
+        <li><button class="v-item" aria-pressed={!query.text && query.project === null} onclick={() => call("vault_project", { pick: null })}>All projects</button></li>
         {#each status.projects as project, i}
           <li>
             <button class="v-item" aria-pressed={query.project === project.name}
-              onclick={() => view.vault_status.state === "done" && filter("vault_project", { pick: [view.vault_status.list, i] })}>
+              onclick={() => view.vault_status.state === "done" && call("vault_project", { pick: [view.vault_status.list, i] })}>
               <bdi>{project.name}</bdi><span class="muted">{project.notes}</span>
             </button>
           </li>

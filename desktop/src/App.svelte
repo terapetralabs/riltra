@@ -15,7 +15,7 @@
   import { setSide, type SideTab } from "./Side.svelte";
   import Tree from "./Tree.svelte";
   import Vault from "./Vault.svelte";
-  import type { NoteFilters, NoteQuery, View } from "./types";
+  import type { Mode, NoteFilters, View } from "./types";
   import { busy, focusLater, indexWords, listedMap, stateWords as words, statusWords } from "./words";
 
   // The window renders snapshots from the adapter and keeps no results of its own.
@@ -55,7 +55,7 @@
     }
   };
   const call = (name: string, args?: Record<string, unknown>) =>
-    invoke(name, ["search", "search_notes", "changes"].includes(name) ? {
+    invoke(name, ["search_notes", "changes"].includes(name) ? {
       ...args, sourceScreen: view?.screen, sourceRepo: view?.repo, sourceFolder: view?.folder_path, sourceGeneration: view?.navigation_generation,
     } : args).then(
       () => (problem = ""),
@@ -65,10 +65,7 @@
   listen<string>("problem", (e) => (problem = e.payload));
 
   const screen = $derived(view?.screen ?? "overview");
-  let text = $state("");
-  let mode = $state<"name" | "words">("name");
-  // The Knowledge view has its own choice, so the others keep theirs.
-  let by = $state<NoteQuery["by"]>("text");
+  // The Knowledge view's filters; the other views keep theirs.
   let filters = $state<NoteFilters>({ kind: null, archived: false, superseded: false, retracted: false });
   let lastHistoryMove = 0;
   let lastScreen: View["screen"] | null = null;
@@ -76,19 +73,10 @@
     if (view && (view.history_move !== lastHistoryMove || view.screen !== lastScreen)) {
       lastScreen = view.screen;
       if (view.screen === "knowledge" && view.note_query) {
-        text = view.note_query.text;
-        by = view.note_query.by;
         filters = { kind: view.note_query.kind, archived: view.note_query.archived,
           superseded: view.note_query.superseded, retracted: view.note_query.retracted };
       } else if (view.screen === "knowledge") {
-        text = "";
-        by = "text";
         filters = { kind: null, archived: false, superseded: false, retracted: false };
-      } else if (view.screen === "vault") {
-        text = view.vault_query.text ?? "";
-      } else if (view.screen === "code" && view.query) {
-        text = view.query.text;
-        mode = view.query.mode;
       }
     }
     if (view && view.history_move !== lastHistoryMove) {
@@ -110,8 +98,6 @@
     }
   });
   const notes = $derived(screen === "knowledge");
-  // A path is compared byte for byte: it is not trimmed and may be long.
-  const asPath = $derived(notes && by === "path");
 
   // A changed filter repeats the search the backend holds, not what is being typed.
   function filter(change: Partial<NoteFilters>) {
@@ -119,24 +105,11 @@
     if (view?.note_query) call("search_notes", { query: { ...view.note_query, ...filters } });
   }
 
-  function search(event: Event) {
-    event.preventDefault();
-    if (!(view?.repo || vault) || (asPath ? text === "" : !text.trim())) return;
-    // The adapter drops a longer query without a word, and the box keeps its text across
-    // views with other limits. So say it here and stay.
-    if (asPath ? new TextEncoder().encode(text).length > 4096 : [...text.trim()].length > 200) {
-      problem = asPath ? "Path is longer than 4096 bytes." : "Search text is longer than 200 characters.";
-      return;
-    }
-    if (vault) {
-      call("vault_search", { text });
-      return;
-    }
-    if (notes) {
-      call("search_notes", { query: { text, by, ...filters } });
-      return;
-    }
-    call("search", { text, mode });
+  // In the same tab the page changes under the closed dialog, which gives focus back to what
+  // opened it; a new tab counts as a move, so its heading gets focus on its own.
+  function searchFromDialog(text: string, mode: Mode | null, newTab: boolean) {
+    call("tab_search", { text, mode, newTab });
+    if (!newTab) focusLater(mode ? "#results-title" : "#vault-list-title");
   }
   function openTouched(list: number, index: number) {
     call("open", { from: "changes", list, index });
@@ -184,15 +157,9 @@
       if (forward && view?.can_go_forward) call("forward");
       return;
     }
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    if ((event.ctrlKey || event.metaKey) && ["k", "l"].includes(event.key.toLowerCase())) {
       event.preventDefault();
       palette?.open();
-      return;
-    }
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") {
-      event.preventDefault();
-      document.querySelector<HTMLInputElement>("#query")?.select();
-      focusLater("#query");
     }
   }
 
@@ -287,15 +254,15 @@
 {/snippet}
 
 <Palette bind:this={palette} canNotes={openable} canCode={!!view?.repo && ready}
-  search={(text, mode) => call("tab_search", { text, mode, newTab: true })} />
+  search={searchFromDialog} />
 
 <nav class="rail" aria-label="Search and settings" data-tauri-drag-region>
-  <button id="nav-search" title="Search (Ctrl+K)" aria-label="Search" disabled={!openable} onclick={() => palette?.open()}><Icon name="search" /></button>
+  <button id="nav-search" title="Search (Ctrl+K or Ctrl+L)" aria-label="Search" disabled={!openable} onclick={() => palette?.open()}><Icon name="search" /></button>
   <button id="settings" class="rail-end" title="Settings" aria-label="Settings" aria-expanded={settings} onclick={() => (settings = !settings)}><Icon name="settings" /></button>
 </nav>
 
 {#if view && openable && treeOpen}
-  {#key view.folder_path}<Tree {view} {call} clearSearch={() => (text = "")} hide={() => showTree(false)} />{/key}
+  {#key view.folder_path}<Tree {view} {call} hide={() => showTree(false)} />{/key}
 {/if}
 
 <div class="content">
@@ -325,31 +292,6 @@
   <span class="crumbs" data-tauri-drag-region title={crumbs.join(" / ")}>
     {#each crumbs as part, i}{#if i}<span class="muted">/</span>{/if}<bdi class:muted={i < crumbs.length - 1}>{part}</bdi>{/each}
   </span>
-  <form role="search" onsubmit={search}>
-    <input
-      id="query"
-      aria-label={vault ? "Search vault (Ctrl+L)" : notes ? "Search notes (Ctrl+L)" : "Search definitions (Ctrl+L)"}
-      aria-describedby={asPath ? "query-hint" : undefined}
-      placeholder={vault ? "Search vault (Ctrl+L)" : "Search (Ctrl+L)"}
-      maxlength={asPath ? 4096 : 200}
-      disabled={!view?.repo && !vault}
-      bind:value={text}
-    />
-    {#if vault}
-      <span class="visually-hidden">Searches the whole vault</span>
-    {:else if notes}
-      <select id="query-mode" aria-label="Search by" disabled={!view?.repo} bind:value={by}>
-        <option value="text">Text</option>
-        <option value="path">Path</option>
-      </select>
-    {:else}
-      <select id="query-mode" aria-label="Search by" disabled={!view?.repo} bind:value={mode}>
-        <option value="name">Name</option>
-        <option value="words">Words</option>
-      </select>
-    {/if}
-    {#if asPath}<span id="query-hint" class="muted">Matched byte for byte</span>{/if}
-  </form>
   <span id="index-status" data-tauri-drag-region>
     {#if view?.repo && !vault}
       Index:
@@ -437,7 +379,7 @@
       {:else if screen === "changes"}
         {#key view.repo}<Changes {view} {call} {copy} open={openTouched} />{/key}
       {:else if screen === "knowledge"}
-        {#key view.repo}<Knowledge {view} {call} {copy} {filters} {filter} {toDefinition} />{/key}
+        {#key view.repo}<Knowledge {view} {call} {copy} {filters} {filter} {toDefinition} say={(message) => (problem = message)} />{/key}
       {:else if view.map.state === "done"}
         {#if listedMap(view.map)}
           {#key view.repo}<Overview map={view.map.data} list={view.map.list} chosen={view.selected_area} {call} />{/key}

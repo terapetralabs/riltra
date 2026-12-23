@@ -3,11 +3,11 @@
   import { tick } from "svelte";
   import type { Mode } from "./types";
 
-  // Ctrl+K: one box for the searches the window already has; the answer gets its own tab.
+  // Ctrl+K or Ctrl+L: one box for the searches. Enter answers here, Ctrl+Enter in a new tab.
   let { canNotes, canCode, search }: {
     canNotes: boolean;
     canCode: boolean;
-    search: (text: string, mode: Mode | null) => void;
+    search: (text: string, mode: Mode | null, newTab: boolean) => void;
   } = $props();
 
   let dialog = $state<HTMLDialogElement>();
@@ -24,21 +24,30 @@
     await tick();
     dialog.querySelector("input")?.focus();
   }
-  function submit(event: Event) {
-    event.preventDefault();
+  function go(newTab: boolean) {
     if (!usable || !text.trim()) return;
     dialog?.close();
-    search(text, kind === "notes" ? null : kind);
+    search(text, kind === "notes" ? null : kind, newTab);
+  }
+  function submit(event: Event) {
+    event.preventDefault();
+    go(false);
+  }
+  // Stopped here, so a browser that submits on Ctrl+Enter does not search twice.
+  function keys(event: KeyboardEvent) {
+    if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    go(true);
   }
 </script>
 
-<dialog bind:this={dialog} id="palette" aria-label="Search and open in a new tab">
+<dialog bind:this={dialog} id="palette" aria-label="Search">
   <form onsubmit={submit}>
     <select id="palette-kind" aria-label="Search in" bind:value={kind}>
       <option value="notes" disabled={!canNotes}>Notes</option>
       <option value="name" disabled={!canCode}>Code by name</option>
       <option value="words" disabled={!canCode}>Code by words</option>
     </select>
-    <input id="palette-text" aria-label="Search text" placeholder="Search, Enter opens a tab" maxlength="200" bind:value={text} />
+    <input id="palette-text" aria-label="Search text" placeholder="Search, Enter opens here, Ctrl+Enter in a new tab" maxlength="200" bind:value={text} onkeydown={keys} />
   </form>
 </dialog>

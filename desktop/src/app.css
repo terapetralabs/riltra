@@ -41,6 +41,7 @@ dd { margin: 0; }
 .row[aria-pressed="true"] { background: var(--selected); border-color: var(--accent); }
 nav, form { display: flex; flex-wrap: wrap; gap: 4px; }
 input#query { width: 16em; max-width: 100%; }
+.records-search { margin-bottom: 8px; }
 pre { margin: 0; padding: 8px; overflow: auto; background: var(--canvas); border: 1px solid var(--line); tab-size: 4; font-family: ui-monospace, Consolas, monospace; }
 h2[tabindex] { overflow-wrap: anywhere; }
 dd { overflow-wrap: anywhere; }
@@ -74,8 +75,7 @@ button.icon:disabled { color: var(--disabled); background: transparent; }
 .content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 /* The header is the title bar; the window buttons sit in its right corner. */
 header { padding: 3px 8px; gap: 6px; user-select: none; font-size: 13px; background: var(--panel); }
-header button, header select, header input { font-size: 13px; padding: 2px 8px; }
-header input#query { width: 12em; }
+header button { font-size: 13px; padding: 2px 8px; }
 .content > header:first-child { padding-right: 150px; }
 .history { flex: none; flex-wrap: nowrap; gap: 0; }
 header .history button { padding: 0; }
@@ -162,7 +162,7 @@ header .history button { padding: 0; }
 .tree .v-row bdi { flex: 1; }
 .notice { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .grow-left { margin-left: auto; }
-#palette { width: min(32em, 90vw); margin-top: 12vh; padding: 8px; color: var(--text); background: var(--panel); border: 1px solid var(--accent); border-radius: 6px; }
+#palette { width: min(38em, 90vw); margin-top: 12vh; padding: 8px; color: var(--text); background: var(--panel); border: 1px solid var(--accent); border-radius: 6px; }
 #palette form { flex-wrap: nowrap; }
 #palette input { flex: 1; min-width: 0; }
 #palette::backdrop { background: rgb(0 0 0 / 0.4); }

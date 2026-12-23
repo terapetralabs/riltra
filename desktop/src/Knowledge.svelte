@@ -1,21 +1,45 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
+  import { untrack } from "svelte";
   import Side from "./Side.svelte";
   import Waiting from "./Waiting.svelte";
-  import { bindingOf, definitionPending, noteError, notesEmpty } from "./notes";
-  import type { NoteFilters, View } from "./types";
+  import { bindingOf, definitionPending, noteError, notesEmpty, searchRefusal } from "./notes";
+  import type { NoteFilters, NoteQuery, View } from "./types";
   import { focusLater } from "./words";
 
   // One page of the backend's note search, in backend order, or the note opened from a row.
   // Note text is shown as text.
-  let { view, call, copy, filters, filter, toDefinition }: {
+  let { view, call, copy, filters, filter, toDefinition, say }: {
     view: View;
     call: (command: string, args?: Record<string, unknown>) => void;
     copy: (text: string) => void;
     filters: NoteFilters;
     filter: (change: Partial<NoteFilters>) => void;
     toDefinition: () => void;
+    say: (message: string) => void;
   } = $props();
+
+  let text = $state("");
+  let by = $state<NoteQuery["by"]>("text");
+  // Read again on a move or a new request, not on every snapshot: what is typed stays.
+  const asked = $derived(JSON.stringify([view.history_move, view.note_query?.text, view.note_query?.by]));
+  $effect(() => {
+    asked;
+    untrack(() => {
+      text = view.note_query?.text ?? "";
+      by = view.note_query?.by ?? "text";
+    });
+  });
+  const asPath = $derived(by === "path");
+
+  function search(event: Event) {
+    event.preventDefault();
+    // The adapter drops a longer query without a word, and the box keeps its text when
+    // the kind of search, with its other limit, is changed. So say it here and stay.
+    const refusal = searchRefusal(text, by);
+    if (refusal === null) call("search_notes", { query: { text, by, ...filters } });
+    else if (refusal) say(refusal);
+  }
 
   const data = $derived(view.notes.state === "done" ? view.notes.data : null);
   const hits = $derived((data?.result.hits ?? []) as any[]);
@@ -67,6 +91,15 @@
 {#if view.note.state === "idle"}
   <section class="results col middle" aria-labelledby="notes-title">
     <h2 id="notes-title" tabindex="-1">Project records</h2>
+    <form role="search" class="records-search" onsubmit={search}>
+      <input id="query" aria-label="Search notes" placeholder="Search notes"
+        aria-describedby={asPath ? "query-hint" : undefined} maxlength={asPath ? 4096 : 200} bind:value={text} />
+      <select id="query-mode" aria-label="Search by" bind:value={by}>
+        <option value="text">Text</option>
+        <option value="path">Path</option>
+      </select>
+      {#if asPath}<span id="query-hint" class="muted">Matched byte for byte</span>{/if}
+    </form>
     <fieldset class="filters">
       <legend class="visually-hidden">Filters</legend>
       <label>

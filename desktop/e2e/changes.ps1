@@ -108,10 +108,7 @@ function Load-Scope($scope) {
 function Wait-Reports($pattern, $seconds = 30) {
     [bool](Wait-Until { if ((Text 'changes-state') -match $pattern -and (Page-Eval "!!document.getElementById('disclaimer')")) { $true } } $seconds)
 }
-function Open-Changes {
-    $null = Tab-To "e.id === 'nav-changes'"
-    Key 'Enter'
-}
+function Open-Changes { Open-Row 'nav-changes' }
 
 function Test-Changes {
     $home9 = Join-Path $extra 'changes-home'
@@ -162,20 +159,25 @@ c.close()
 
     # --- graph proof ----------------------------------------------------------------------
     Select-Repo 'chg'
-    $null = Wait-Until { if (Page-Eval "!!document.querySelector('.areas .row')") { $true } } 20
-    Check 'control, proof : a healthy index shows no proof notice' (-not (Page-Eval "!!document.getElementById('proof-strip')"))
+    $mapped = Wait-Until { if (Page-Eval "!!document.querySelector('.areas .row')") { $true } } 20
+    Check 'control, proof : a healthy index shows no proof notice' ($mapped -and -not (Page-Eval "!!document.getElementById('proof-strip')"))
     Select-Repo 'proof'
-    Check 'proof : the window says why relations are withheld' (Wait-Text 'proof-strip' 'do not pass the current graph-proof check') (Text 'proof-strip')
+    Check 'proof : the window says why relations are withheld' ([bool](Wait-Until { if ((Proof-Text) -match 'do not pass the current graph-proof check') { $true } })) (Proof-Text)
     $rows = Page-Eval "[...document.querySelectorAll('.areas .row')].map(r => r.innerText).join(' / ')"
     Check 'proof : areas stay listed, without relation counts' ($rows -match 'src' -and $rows -match 'definitions' -and $rows -notmatch 'proven in') ($rows -replace '\s+', ' ')
     Page-Eval "document.querySelector('.areas .row').click(); true" | Out-Null
-    $side = Wait-Until { $t = Page-Eval "document.querySelector('.overview').innerText"; if ($t -match 'Withheld') { $t } } 10
-    Check 'proof : the inspector withholds relations and names the proof' ($side -match 'Withheld: graph_proof incompatible' -and $side -match 'graph_proof\s+incompatible') ($side -replace '\s+', ' ')
+    Side-Tab 'connections'
+    $relations = Wait-Until { $t = Shown-Text '.overview .side'; if ($t -match 'Withheld') { $t } } 10
+    Side-Tab 'details'
+    $report = Shown-Text '.overview .side'
+    Check 'proof : the panel withholds relations and names the proof' ($relations -match 'Withheld: graph_proof incompatible' -and $report -match 'graph_proof\s+incompatible') (("$relations $report") -replace '\s+', ' ')
     Check 'proof : the omission is listed' ((Body) -match 'graph_proof_incompatible')
     Shot '12-proof'
     # Without the repair contract the window has no button, and the fixture reindexes itself.
     $copied = 'riltra index --full --repo proof'
     if ($RepairContract) {
+        # The block starts closed for a proof alone: its button can be focused once it is open.
+        $null = Proof-Text
         $null = Page-Eval "document.querySelector('#proof-strip .command button').focus(); true"
         $copied = Check-Copy 'proof : the full reindex command is copied' $copied
     } else {
@@ -186,14 +188,11 @@ c.close()
     $p = Start-Process pwsh -ArgumentList '-NoProfile', '-File', 'line.ps1' -WorkingDirectory $extra -Wait -PassThru -WindowStyle Hidden
     $env:RILTRA_HOME = $null
     Click 'reload'
-    $healed = [bool](Wait-Until { if (Page-Eval "!document.getElementById('proof-strip') && /graph_proof\s+current/.test(document.querySelector('.content aside')?.innerText ?? '')") { $true } } 20)
+    $healed = [bool](Wait-Until { if ((Page-Eval "!document.getElementById('proof-strip')") -and (Shown-Text '.overview .side') -match 'graph_proof\s+current') { $true } } 20)
     Check 'proof : after that command the proof is current' ($p.ExitCode -eq 0 -and $healed) "exit $($p.ExitCode)"
     # --- word search on an index without its word table -------------------------------------
     Select-Repo 'concept'
-    Key 'l' 2
-    Page-Eval "(() => { document.getElementById('query').value = ''; const s = document.getElementById('query-mode'); s.value = 'words'; s.dispatchEvent(new Event('change', { bubbles: true })); return true })()" | Out-Null
-    $null = Page-Send 'Input.insertText' @{ text = 'load' }
-    Key 'Enter'
+    Search-Dialog 'load' 'words'
     Check 'concept : the window shows the core message' (Wait-Text 'results' 'concept search table .* was never built') (Text 'results')
     $copied = 'riltra index --repo concept'
     if ($RepairContract) {
@@ -209,8 +208,7 @@ c.close()
     Click 'reload'
     $built = Has "document.getElementById('result-0') && /\(words\)/.test(document.getElementById('search-state')?.innerText ?? '')" 20
     Check 'concept : after that command the words search answers' ($p.ExitCode -eq 0 -and $built) "exit $($p.ExitCode)"
-    $null = Tab-To "e.id === 'nav-overview'"
-    Key 'Enter'
+    Open-Row 'nav-overview'
 
     # From here on nothing may write to the data folder; the reindex above wrote by design.
     $stores = Snapshot $home9
@@ -224,15 +222,16 @@ c.close()
     Select-Repo 'cand'
     $null = Wait-Until { if (Page-Eval "!!document.querySelector('.areas .row[data-area=""$($link.from)""]')") { $true } } 20
     Page-Eval "document.querySelector('.areas .row[data-area=""$($link.from)""]').click(); true" | Out-Null
-    $side = Wait-Until { $t = Page-Eval "document.querySelector('#area-view').innerText"; if ($t -match 'Proven relations') { $t } } 10
+    Side-Tab 'connections'
+    $side = Wait-Until { $t = Shown-Text '.overview .side'; if ($t -match 'Proven relations') { $t } } 10
     Check 'candidates : hidden by default' ($side -match 'Show name-match candidates' -and $side -notmatch 'name_matches \d')
     $null = Tab-To "e.type === 'checkbox'"
     Key 'Space'
-    Check 'candidates : shown after asking, by keyboard' (Has "/name_matches \d/.test(document.querySelector('#area-view').innerText)")
+    Check 'candidates : shown after asking, by keyboard' (Has "/name_matches \d/.test(document.querySelector('.overview .side').innerText)")
 
     # --- changes and test candidates, by keyboard ------------------------------------------
     Select-Repo 'chg'
-    $null = Wait-Until { if ((Text 'index-status') -match 'Index: ') { $true } } 20
+    $null = Wait-Index 'Index: '
     Open-Changes
     Check 'changes : both reports load for scope all' (Wait-Reports 'scope all\s.*3 files') (Text 'changes-state')
     Check 'changes : freshness and load time are shown' ((Text 'changes-state') -match 'index_freshness: stale' -and (Text 'changes-state') -match 'loaded \d') (Text 'changes-state')
@@ -242,17 +241,19 @@ c.close()
     $candidates = Text 'candidates-list'
     Check 'checks : a candidate with its basis and reason' ($candidates -match 'tests/lib_test\.rs' -and $candidates -match 'basis path-convention' -and $candidates -match 'same-stem') ($candidates -replace '\s+', ' ')
     Check 'checks : the disclaimer is shown in full' ((Text 'disclaimer') -match 'riltra ran no test.*project''s required checks still apply\.')
+    # Coverage, limits, instructions and commands are in the right panel.
+    Show-Panel
     Check 'checks : traversed of total definitions' ((Text 'traversed') -match 'traversed_definitions \d+ of total_definitions 2') (Text 'traversed')
     Check 'checks : coverage limits are listed' ((Text 'limits') -match 'file-not-analysed')
     $limits = Text 'limits'
     Check 'checks : a limit count and its paths are apart' ($limits -match '× \d+ \S' -and $limits -notmatch '× \d+[^\d\s]') ($limits -replace '\s+', ' ')
-    $side = Page-Eval "document.querySelector('.content aside').innerText"
+    $side = Shown-Text '.changes .side'
     Check 'checks : the project instruction is quoted with its line' ($side -match 'AGENTS\.md:\d+' -and $side -match 'cargo test')
     if ($RepairContract) {
-        $null = Page-Eval "document.querySelector('.content aside .command button').focus(); true"
+        $null = Page-Eval "document.querySelector('.changes .side .command button').focus(); true"
         $null = Check-Copy 'checks : the command is copied, never run' 'riltra index --repo chg'
     } else {
-        Check 'checks : no command the core did not send' (-not (Page-Eval "!!document.querySelector('.content aside .command')"))
+        Check 'checks : no command the core did not send' (-not (Page-Eval "!!document.querySelector('.changes .side .command')"))
     }
     Shot '13-changes'
 
@@ -275,12 +276,15 @@ c.close()
     Check 'changes : Tab reaches a touched definition' (Tab-To "e.id === 'touched-0'") (Focused)
     Key 'Enter'
     Check 'changes : Enter opens that definition' (Has "document.activeElement.id === 'detail-title' && /src\/lib\.rs:1:/.test(document.activeElement.innerText)" 30) (Focused)
+    Key 'ArrowLeft' 1
+    Check 'changes owner task 3 : Back returns from the definition to Changes' (Has "document.activeElement.id === 'changes-title' && document.getElementById('touched-0')?.checkVisibility()" 30) (Focused)
 
     $scale = [W.V]::GetDpiForWindow($app.MainWindowHandle) / 96
     $null = [W.V]::SetWindowPos($app.MainWindowHandle, [IntPtr]::Zero, 20, 20, [int](1024 * $scale), [int](720 * $scale), 4)
     Start-Sleep -Milliseconds 500
     Open-Changes
     $null = Wait-Reports 'scope all\s'
+    Check '1024x720 changes : panel closed, coverage limits show in the middle' (Has "(() => { const l = document.querySelector('.changes ul.when-closed'); return !!l?.checkVisibility() && l.innerText.includes('file-not-analysed') && !document.querySelector('.changes .side').checkVisibility() })()")
     No-SideScroll '1024x720 changes'
     $null = Tab-To "e.id === 'touched-0'"
     Key 'Enter'
@@ -297,20 +301,22 @@ c.close()
     Shot '14-changes-zoom'
     $null = Press-Zoom $app 0x30
 
-    Select-Repo 'nocand'
+    Select-Repo 'nocand' 'changes'
     Check 'checks : an empty list says so, not that no test is needed' (Wait-Text 'no-candidates' '^\s*No test candidates returned\.\s*$' 40) (Text 'no-candidates')
     Check 'checks : the disclaimer stays with the empty list' ((Text 'disclaimer') -match 'empty or short list does not mean no test is needed')
     Check 'changes : a cut file list is said to be cut' ((Text 'changes-state') -match '60 files, list truncated') (Text 'changes-state')
 
-    Select-Repo 'chgold'
+    Select-Repo 'chgold' 'changes'
     Check 'changes, older schema : files stay, candidates are unavailable' (Wait-Text 'no-candidates' 'unavailable\. schema_outdated\.' 40) (Text 'no-candidates')
     Check 'changes, older schema : caller counts marked unavailable' ((Body) -match 'caller counts are not available' -and (Text 'files') -match 'callers: index-unavailable')
-    Select-Repo 'chgnew'
+    Select-Repo 'chgnew' 'changes'
     Check 'changes, newer schema : candidates are unavailable' (Wait-Text 'no-candidates' 'unavailable\. schema_ahead\.' 40) (Text 'no-candidates')
-    Check 'changes, newer schema : no reindex is offered' ((Page-Eval "document.querySelector('.content aside').innerText") -notmatch 'riltra index')
+    Show-Panel
+    $side = Shown-Text '.changes .side'
+    Check 'changes, newer schema : no reindex is offered' ($side -match 'Project instructions' -and $side -notmatch 'riltra index')
 
     # --- cancel, close and kill while Git reads the private copy of the index ----------------
-    Select-Repo 'chg'
+    Select-Repo 'chg' 'changes'
     $null = Wait-Reports 'scope all\s' 40
     Set-Content (Join-Path $shimDir 'hold_env.txt') 'GIT_INDEX_FILE'
     Hold 45000
@@ -340,7 +346,7 @@ c.close()
     Hold 0
     $app = Start-App $null
     Select-Repo 'chg'
-    $null = Wait-Until { if ((Text 'index-status') -match 'Index: ') { $true } } 20
+    $null = Wait-Index 'Index: '
     Hold 45000
     Open-Changes
     $procs = Wait-Git $app
@@ -359,11 +365,11 @@ c.close()
 
     # --- an answer larger than the app reads ------------------------------------------------
     Select-Repo 'big'
-    $null = Wait-Until { if ((Text 'index-status') -match 'Index: ') { $true } } 30
+    $null = Wait-Index 'Index: ' 30
     Open-Changes
     Check 'payload : an oversize answer is refused by name' (Wait-Text 'changes-state' 'payload_too_large' 60) (Text 'changes-state')
     Note "payload : app working set after refusing: $([math]::Round((Get-Process -Id $app.Id).WorkingSet64 / 1MB)) MiB"
-    Select-Repo 'chg'
+    Select-Repo 'chg' 'changes'
     Check 'payload : the next repository loads normally' (Wait-Reports 'scope all\s.*3 files' 40) (Text 'changes-state')
     Close-App $app
 

@@ -664,7 +664,6 @@ async fn definition_history_reloads_and_is_cleared_on_repo_change() {
     let main = rows.iter().position(|r| r["name"] == "main").unwrap();
     let one = rows.iter().position(|r| r["name"] == "one").unwrap();
     let v = app.opened(Pick::Results, search_list, main).await;
-    let stale_location = v.location_generation;
     let main_list = done(&v.detail).0;
     let main_anchor = done(&v.detail).1["anchors"][0]["resolved"].clone();
     app.send(Cmd::SetCodeTab {
@@ -675,10 +674,6 @@ async fn definition_history_reloads_and_is_cleared_on_repo_change() {
         .await;
     let v = app.opened(Pick::Results, search_list, one).await;
     let one_list = done(&v.detail).0;
-    app.send(Cmd::ShowResults {
-        screen: Screen::Code,
-        generation: stale_location,
-    });
     let one_anchor = done(&v.detail).1["anchors"][0]["resolved"].clone();
     app.send(Cmd::SetCodeTab {
         tab: CodeTab::Impact,
@@ -688,10 +683,7 @@ async fn definition_history_reloads_and_is_cleared_on_repo_change() {
         .until("impact tab", |v| v.code_tab == CodeTab::Impact)
         .await;
     assert!(v.can_go_back);
-    assert!(
-        v.history_inspector,
-        "stale pane action must not hide the new definition"
-    );
+    assert!(v.history_inspector);
     let first_move = v.history_move;
     app.send(Cmd::Back);
     let v = app
@@ -728,6 +720,16 @@ async fn definition_history_reloads_and_is_cleared_on_repo_change() {
         .await;
     assert_eq!(v.code_tab, CodeTab::Source);
     assert_eq!(done(&v.detail).1["anchors"][0]["resolved"], main_anchor);
+    // One step further back is the list the definitions were picked from.
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("the results", |v| {
+            v.history_move > before && matches!(v.search, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.detail, Panel::Idle);
+    assert!(!v.history_inspector);
 
     app.send(Cmd::Select("two".into()));
     let v = app.loaded("two").await;
@@ -848,11 +850,6 @@ async fn history_refreshes_index_status_and_preserves_results_pane() {
     let v = app.searched("one", Mode::Name).await;
     let v = app.opened(Pick::Results, done(&v.search).0, 0).await;
     assert!(v.history_inspector);
-    app.send(Cmd::ShowResults {
-        screen: Screen::Code,
-        generation: v.location_generation,
-    });
-    app.until("results pane", |v| !v.history_inspector).await;
     app.send(Cmd::Navigate(Screen::Overview));
     let v = app
         .until("overview", |v| v.screen == Screen::Overview)
@@ -872,12 +869,22 @@ async fn history_refreshes_index_status_and_preserves_results_pane() {
                 && matches!(v.detail, Panel::Done { .. })
         })
         .await;
-    assert!(!v.history_inspector);
+    assert!(v.history_inspector);
     assert!(matches!(index_of(&v.status), IndexState::Stale { .. }));
     assert_ne!(
         done(&v.detail).1["anchors"][0]["source_reason"],
         Value::Null
     );
+    // The step before it is the results page, asked again too.
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("the results", |v| {
+            v.history_move > before && matches!(v.search, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.detail, Panel::Idle);
+    assert!(!v.history_inspector);
     app.stop().await;
 }
 
@@ -3969,7 +3976,7 @@ async fn hubs_and_entry_points_open() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_project_screen_brings_back_its_own_tabs_list() {
+async fn a_tabs_search_is_asked_for_on_the_notes_screen() {
     let fx = Fixture::new("tab-list-project");
     fx.vault(
         "home",
@@ -4000,7 +4007,7 @@ async fn a_project_screen_brings_back_its_own_tabs_list() {
         .await;
     assert_eq!(v.vault_query, session::VaultQuery::default());
 
-    // A search is listed in the tree on every screen, so it is asked for there too.
+    // A search stays with its tab. Only the Notes screen lists it, so only it asks.
     app.send(Cmd::VaultSearch("two".into()));
     app.listed("search", |q| q.text.is_some()).await;
     app.send(Cmd::Navigate(Screen::Code));
@@ -4009,15 +4016,118 @@ async fn a_project_screen_brings_back_its_own_tabs_list() {
     app.listed("wiki again", |q| q.zone.is_some()).await;
     app.send(Cmd::TabSelect(0));
     let v = app
-        .until("the search on a project screen", |v| {
-            v.active == 0 && answered(&v.status) && answered(&v.vault_list)
+        .until("the project screen", |v| {
+            v.active == 0 && answered(&v.status)
         })
         .await;
     assert_eq!(
         (v.screen, v.vault_query.text.as_deref()),
         (Screen::Code, Some("two"))
     );
+    assert_eq!(v.vault_list, Panel::Idle);
+    app.send(Cmd::Navigate(Screen::Vault));
+    let v = app.listed("the search again", |q| q.text.is_some()).await;
+    assert_eq!(paths(&v.vault_list), ["Wiki/w.md"]);
     assert_lists_match_their_query(&app);
+    app.stop().await;
+}
+
+impl App {
+    /// The first snapshot after `cmd`. A reload always publishes, so an ignored command
+    /// fails the caller's assertion instead of waiting for nothing.
+    async fn first_view_after(&mut self, cmd: Cmd) -> View {
+        self.send(cmd);
+        self.send(Cmd::Reload);
+        self.until("a snapshot", |_| true).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_area_opens_from_another_screen_in_one_step() {
+    let fx = Fixture::new("area-one-step");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    let list = done(&v.map).0;
+    app.send(Cmd::Navigate(Screen::Changes));
+    app.until("changes", |v| v.screen == Screen::Changes && both_done(v))
+        .await;
+
+    // The tree's row names the area; no screen change comes before it.
+    let v = app
+        .first_view_after(Cmd::SelectArea { list, index: 0 })
+        .await;
+    assert_eq!(v.screen, Screen::Overview);
+    let area = v.selected_area.clone();
+    assert!(area.is_some());
+    app.send(Cmd::Back);
+    app.until("one step back", |v| {
+        v.screen == Screen::Changes && both_done(v)
+    })
+    .await;
+
+    // The area stays selected behind another screen: its row still leads to it.
+    app.send(Cmd::Forward);
+    app.until("the area", |v| {
+        v.screen == Screen::Overview && answered(&v.map)
+    })
+    .await;
+    app.send(Cmd::Navigate(Screen::Changes));
+    let v = app
+        .until("changes again", |v| {
+            v.screen == Screen::Changes && both_done(v)
+        })
+        .await;
+    assert_eq!(v.selected_area, area);
+    let v = app
+        .first_view_after(Cmd::SelectArea {
+            list: done(&v.map).0,
+            index: 0,
+        })
+        .await;
+    assert_eq!((v.screen, v.selected_area), (Screen::Overview, area));
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_notes_row_shows_the_list_instead_of_the_note() {
+    let fx = Fixture::new("notes-root");
+    fx.vault("home", "notes", &[("Wiki/a.md", "# A\n")]);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.send(Cmd::Navigate(Screen::Vault));
+    let v = app.until("vault", |v| answered(&v.vault_list)).await;
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, 0, 0));
+    app.noted_vault("Wiki/a.md").await;
+
+    let v = app.first_view_after(Cmd::Navigate(Screen::Vault)).await;
+    assert_eq!(v.vault_path, None);
+    assert_eq!((v.vault_note, v.vault_links), (Panel::Idle, Panel::Idle));
+    app.send(Cmd::Back);
+    app.noted_vault("Wiki/a.md").await;
+
+    // From another screen it is one step to the list, and one step back.
+    app.send(Cmd::Navigate(Screen::Code));
+    app.until("code", |v| v.screen == Screen::Code).await;
+    app.send(Cmd::Navigate(Screen::Vault));
+    let v = app.until("notes", |v| v.screen == Screen::Vault).await;
+    assert_eq!(v.vault_path, None);
+    app.send(Cmd::Back);
+    app.until("back to code", |v| v.screen == Screen::Code)
+        .await;
+
+    // On the list already: nothing to do.
+    app.send(Cmd::Navigate(Screen::Vault));
+    app.until("notes again", |v| {
+        v.screen == Screen::Vault && answered(&v.vault_list) && answered(&v.vault_status)
+    })
+    .await;
+    app.send(Cmd::Navigate(Screen::Vault));
+    app.quiet().await;
     app.stop().await;
 }
 
@@ -4120,5 +4230,92 @@ async fn the_list_already_shown_adds_no_history() {
         })
         .await;
     assert_eq!(v.vault_query.text, None);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_definition_tab_stays_chosen() {
+    let fx = Fixture::new("chosen-tab");
+    fx.notes("one");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    let v = app.searched("n", Mode::Name).await;
+    let (list, found) = done(&v.search);
+    let rows = found["results"].as_array().unwrap();
+    let main = rows.iter().position(|r| r["name"] == "main").unwrap();
+    let one = rows.iter().position(|r| r["name"] == "one").unwrap();
+    let choose = |tab, v: &View| Cmd::SetCodeTab {
+        tab,
+        list: done(&v.detail).0,
+    };
+
+    // Results, a definition, Impact, Back, another definition.
+    let v = app.opened(Pick::Results, list, main).await;
+    app.send(choose(CodeTab::Impact, &v));
+    let v = app.until("impact", |v| v.code_tab == CodeTab::Impact).await;
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("results", |v| {
+            v.history_move > before && answered(&v.search) && v.detail == Panel::Idle
+        })
+        .await;
+    let v = app.opened(Pick::Results, done(&v.search).0, one).await;
+    assert_eq!(
+        v.code_tab,
+        CodeTab::Impact,
+        "the next definition from results"
+    );
+
+    app.send(Cmd::NewTabAt(Place::Open {
+        from: Pick::Results,
+        list: done(&v.search).0,
+        index: main,
+    }));
+    let v = app
+        .until("a new tab", |v| v.tabs.len() == 2 && answered(&v.detail))
+        .await;
+    assert_eq!(v.code_tab, CodeTab::Impact, "a definition in a new tab");
+    app.send(choose(CodeTab::Source, &v));
+    app.until("details", |v| v.code_tab == CodeTab::Source)
+        .await;
+
+    // A place keeps the tab it was left with; the next one opened gets the choice.
+    app.send(Cmd::TabSelect(0));
+    let v = app
+        .until("the first tab", |v| v.active == 0 && answered(&v.detail))
+        .await;
+    assert_eq!(v.code_tab, CodeTab::Impact, "the place's own tab");
+    let detail_list = done(&v.detail).0;
+    let v = app.note_opened(NoteRef::Linked, detail_list, 0).await;
+    app.send(Cmd::LinkedDefinition {
+        note_list: done(&v.note).0,
+        detail_list,
+    });
+    let v = app
+        .until("linked definition", |v| v.screen == Screen::Code)
+        .await;
+    assert_eq!(v.code_tab, CodeTab::Source, "a definition from a note");
+
+    // A search in a new tab, which starts empty, keeps the choice too.
+    app.send(Cmd::TabSearch {
+        text: "one".into(),
+        mode: Some(Mode::Name),
+        new_tab: true,
+    });
+    let v = app
+        .until("the search in its tab", |v| {
+            v.tabs.len() == 3 && answered(&v.search)
+        })
+        .await;
+    let v = app.opened(Pick::Results, done(&v.search).0, 0).await;
+    assert_eq!(
+        v.code_tab,
+        CodeTab::Source,
+        "a definition in a searched tab"
+    );
+    app.assert_no_foreign_payload();
     app.stop().await;
 }

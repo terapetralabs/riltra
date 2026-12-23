@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
+  import { opens } from "./nav";
   import Waiting from "./Waiting.svelte";
   import type { View } from "./types";
   import { callSite, coverageWords, focusLater, indexWords } from "./words";
@@ -21,6 +22,8 @@
     call("open", { from: "callees", list: view.callees.list, index });
     focusLater("#detail-title");
   }
+  const openRow = (index: number) => opens(() => lookUp(index), () => view.callees.state === "done" &&
+    call("new_tab_at", { place: { kind: "open", from: "callees", list: view.callees.list, index } }));
 </script>
 
 {#each sections as s (s.name)}
@@ -49,7 +52,7 @@
               {#if edge.candidates != null}· name matches: {edge.candidates} ({edge.candidate_scope}){/if}
             </span>
             {#if s.name === "callees"}
-              <br /><button onclick={() => lookUp(i)}>Look up name {edge.callee_name}</button>
+              <br /><button {@attach openRow(i)}>Look up name {edge.callee_name}</button>
             {/if}
           </li>
         {:else}

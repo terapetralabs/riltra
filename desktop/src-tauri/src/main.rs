@@ -163,11 +163,6 @@ fn forward(app: State<'_, App>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn show_results(app: State<'_, App>, screen: Screen, generation: u64) -> Result<(), String> {
-    send(&app, Cmd::ShowResults { screen, generation })
-}
-
-#[tauri::command]
 fn linked_definition(app: State<'_, App>, note_list: u64, detail_list: u64) -> Result<(), String> {
     send(
         &app,
@@ -411,7 +406,6 @@ fn main() {
             navigate,
             select_area,
             linked_definition,
-            show_results,
             set_code_tab,
             ensure_code_tab,
             changes,

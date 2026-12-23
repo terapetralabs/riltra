@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # The Vault view in the installed app, by keyboard: no vault, zones and projects, a note
 # as plain text, links and backlinks, search, pages, and nothing written. Dot-sourced by
-# installed.ps1, after ui.ps1 (Key, Tab-To, Has) and knowledge.ps1 (Submit-Search).
+# installed.ps1, after ui.ps1 (Key, Tab-To, Has, Search-Dialog).
 # The expected values are what the installed core answers for the same vault.
 
 Add-Type -Namespace W -Name In -MemberDefinition @'
@@ -53,6 +53,7 @@ function New-UiVault($folder, $work) {
 ---
 title: Catatan <b>jahat</b>
 projects: pilot, semantic
+projects: pilot
 ---
 <script>alert(1)</script>
 <img src=x onerror=alert(2)>
@@ -96,7 +97,8 @@ function Test-Vault {
 
     # --- no vault yet ---
     $missing = (Core-Vault status).error
-    Use 'Vault' "e.id === 'nav-vault'"
+    Check "$at : an empty folder without a vault shows the folder card on the first screen" (Has "document.querySelector('.content #folder.card #choose')?.checkVisibility()") (Text 'folder-state')
+    Use 'Notes' "e.id === 'nav-vault'"
     $want = "$($missing.code): $($missing.message)"
     Check "$at : control, the core says there is no vault" ($missing.code -eq 'vault_missing' -and $missing.message) $want
     Check "$at : no vault shows the core's message as sent" (Wait-Text 'vaultstatus-state' "^$([regex]::Escape($want))$") (Text 'vaultstatus-state')
@@ -135,8 +137,8 @@ function Test-Vault {
     $second = (Core-Vault list --zone Wiki).notes[1].path
     Use 'the second Wiki row' "e.id === 'tree-Wiki-1'"
     Check "$at : the note opens as sent and takes focus" (Opened (Core-Vault read $second)) (Text 'vault-note-title')
-    Key 'Escape'
-    Check "$at : Esc returns focus to the row it came from" (Has "document.activeElement.id === 'tree-Wiki-1'") (Focused)
+    Key 'ArrowLeft' 1
+    Check "$at : Back returns from the note to the list" (Has "document.activeElement.id === 'vault-list-title' && !document.getElementById('vault-content')") (Focused)
 
     Use 'zone Workspace' "e.id === 'zone-Workspace'"
     $hostile = 'Workspace/Catatan jahat.md'
@@ -144,6 +146,21 @@ function Test-Vault {
     Use 'the hostile note' "e.id === 'tree-Workspace-0'"
     $read = Core-Vault read $hostile
     Check "$at : markup, script and link are all there as text" ((Opened $read) -and $read.content.Contains('<script>alert(1)</script>') -and $read.content.Contains('<img src=x') -and $read.content.Contains('http://example.invalid/page')) (Text 'vault-content')
+    # A warning of the core stays in sight with the panel closed (under 1200 px).
+    $warned = @($read.duplicate_keys) -contains 'projects'
+    Check "$at : control, the core warns of the repeated key" $warned (@($read.duplicate_keys) -join ',')
+    Check "$at : the warning is in the panel" ((Text 'vault-warnings') -match 'duplicate_keys: projects') (Text 'vault-warnings')
+    $null = [W.V]::SetWindowPos($app.MainWindowHandle, [IntPtr]::Zero, 20, 20, [int](1024 * $scale), [int](720 * $scale), 4)
+    Start-Sleep -Milliseconds 500
+    Check "$at : panel closed, the warning shows in the middle" (Has "(() => { const w = document.querySelector('.v-main .v-warnings'); return !!w?.checkVisibility() && w.innerText.includes('duplicate_keys: projects') && !document.querySelector('.v-detail').checkVisibility() })()")
+    $null = [W.V]::SetWindowPos($app.MainWindowHandle, [IntPtr]::Zero, 20, 20, [int](1400 * $scale), [int](900 * $scale), 4)
+    Start-Sleep -Milliseconds 500
+
+    # --- a zone or a filter leaves the note ---
+    Use 'All zones' "e.id === 'zone-all'"
+    Check "$at : All zones shows its list instead of the note" (Has "/^All zones/.test(document.getElementById('vault-list-title')?.innerText ?? '') && !document.getElementById('vault-content')")
+    Key 'ArrowLeft' 1
+    Check "$at : Back returns to the note" (Opened $read) (Text 'vault-note-title')
     $made = ':is(#vault-content, #vault-note-title, .v-detail, #tree) :is(script, img, a, b)'
     Check "$at : control, a link inside the note is found and one outside is not" (Page-Eval "(() => { const found = () => !!document.querySelector('$made'); const a = document.createElement('a'); document.querySelector('header').append(a); const outside = found(); document.getElementById('vault-content').append(a); const inside = found(); a.remove(); return inside && !outside })()")
     Check "$at : note text builds no script, image, link or markup" (-not (Page-Eval "!!document.querySelector('$made')"))
@@ -161,16 +178,24 @@ function Test-Vault {
     Check "$at : backlinks as the core sends them" ($backWant -and (Has "[...($back)?.querySelectorAll('button') ?? []].map(b => b.textContent).join('\n') === $(ConvertTo-Json $backWant)")) $backWant
     Use 'the backlink' "!!($back)?.contains(e) && e.textContent === '$hostile'"
     Check "$at : the backlink opens its note" (Opened $read) (Text 'vault-note-title')
-    Key 'Escape'
-    Check "$at : Esc after following links returns focus to the open note's row" (Has "document.activeElement.id === 'tree-Workspace-0'") (Focused)
+    Key 'ArrowLeft' 1
+    Check "$at : Back steps to the note linked from" (Opened (Core-Vault read 'Wiki/Indeks pilot.md')) (Text 'vault-note-title')
+    Key 'ArrowLeft' 1
+    Check "$at : Back again steps to the note before it" (Opened $read) (Text 'vault-note-title')
+
+    # --- owner task 1: find a note and see what links to it ---
+    Search-Dialog 'Indeks pilot' 'notes'
+    Check "$at : the dialog finds the note" (Has "/^Search: Indeks pilot$/.test(document.getElementById('vault-list-title')?.innerText ?? '') && [...document.querySelectorAll('[id^=vault-row-]')].some(e => e.title === 'Wiki/Indeks pilot.md')") (Text 'vault-list-title')
+    Use 'the found note' "e.title === 'Wiki/Indeks pilot.md' && e.id.startsWith('vault-row-')"
+    Check "$at owner task 1 : the found note shows what links to it" ((Opened (Core-Vault read 'Wiki/Indeks pilot.md')) -and (Has "[...($back)?.querySelectorAll('button') ?? []].map(b => b.textContent).includes('$hostile')")) $backWant
 
     # --- search and its pages ---
-    Submit-Search 'pengisi'
+    Search-Dialog 'pengisi' 'notes'
     Check "$at : the search has its heading" (Wait-Text 'vault-list-title' '^Search: pengisi$') (Text 'vault-list-title')
     Check-Rows 'search, first page' (Core-Vault search pengisi --limit 50)
     Use 'Next page' "e.id === 'vault-next'"
     Check-Rows 'search, second page' (Core-Vault search pengisi --limit 50 --offset 50)
-    Submit-Search 'onerror'
+    Search-Dialog 'onerror' 'notes'
     Check-Rows 'another search replaces the list' (Core-Vault search onerror --limit 50)
     No-SideScroll $at
     Shot 'vault-3-search'

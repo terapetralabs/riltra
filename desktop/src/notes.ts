@@ -32,3 +32,11 @@ export const noteError = (error: string): string | null =>
     : error === "conflict"
       ? "Notes changed since this list was loaded"
       : null;
+
+/** Why a record search is not sent: `""` for nothing typed, a message for one too long,
+ *  `null` when it may go. A path is compared byte for byte: it is not trimmed. */
+export function searchRefusal(text: string, by: "text" | "path"): string | null {
+  if (by === "path" ? text === "" : !text.trim()) return "";
+  if (by === "path") return new TextEncoder().encode(text).length > 4096 ? "Path is longer than 4096 bytes." : null;
+  return [...text.trim()].length > 200 ? "Search text is longer than 200 characters." : null;
+}

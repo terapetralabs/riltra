@@ -26,3 +26,22 @@ export function folders(zone: string, notes: { path: string; title: string }[]):
   });
   return root;
 }
+
+/** Whether the open note has a row in the tree: listed, with its zone and folders unfolded. */
+export function noteOnScreen(path: string, zones: Record<string, boolean>, closed: Record<string, boolean>, listed: string[]): boolean {
+  const parts = path.split("/");
+  return !!zones[parts[0]] && listed.includes(path) &&
+    !parts.slice(0, -1).some((_, i) => i > 0 && closed[parts.slice(0, i + 1).join("/")]);
+}
+
+/** The one row of the notes that stands for what the middle shows: the heading where no row
+ *  below it does, the open note, all zones or a zone. `null` away from the notes. */
+export function notesRow(
+  view: { screen: string; vault_path: string | null; vault_query: { text: string | null; zone: string | null } },
+  status: boolean,
+  noteShown: boolean,
+): string | null {
+  if (view.screen !== "vault") return null;
+  if (!status || (view.vault_path ? !noteShown : !!view.vault_query.text)) return "heading";
+  return view.vault_path ? "note" : (view.vault_query.zone ?? "all");
+}

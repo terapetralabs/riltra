@@ -13,14 +13,17 @@ async function wait(fn, ms=40000) { const until=Date.now()+ms; while(Date.now()<
 let ws, seq=0; const pending=new Map();
 function call(method, params) { const id=++seq; return new Promise((resolve,reject)=>{ const t=setTimeout(()=>{pending.delete(id);reject(new Error('CDP timeout'));},10000); pending.set(id,{resolve:x=>{clearTimeout(t);resolve(x)},reject}); ws.send(JSON.stringify({id,method,params})); }); }
 async function evaluate(expression) { const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true}); if(r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails)); return r.result.value; }
-async function key(name, mods=0) { const codeMap={Tab:9,Enter:13,Home:36,ArrowDown:40,k:75}; const letter=/^[a-z]$/.test(name); const vk=letter?name.toUpperCase().charCodeAt(0):codeMap[name]; const event={key:name,code:letter?'Key'+name.toUpperCase():name,windowsVirtualKeyCode:vk,modifiers:mods}; const down={...event,type:'keyDown'}; if(name==='Enter') down.text='\r'; else if(letter && !mods) down.text=name; await call('Input.dispatchKeyEvent',down); await call('Input.dispatchKeyEvent',{...event,type:'keyUp'}); await sleep(25); }
-async function tabTo(id) { for(let i=0;i<100;i++){if(await evaluate(`document.activeElement?.id === ${JSON.stringify(id)}`))return; await key('Tab');} throw new Error('focus not reachable: '+id); }
-async function navTo(id) { await key('l',2); for(let i=0;i<12;i++){if(await evaluate(`document.activeElement?.id === ${JSON.stringify(id)}`))return; await key('Tab',8);} throw new Error('navigation focus not reachable: '+id); }
+async function key(name, mods=0) { const codeMap={Tab:9,Enter:13,Home:36,ArrowLeft:37,ArrowRight:39,ArrowDown:40}; const letter=/^[a-z]$/.test(name); const vk=letter?name.toUpperCase().charCodeAt(0):codeMap[name]; const event={key:name,code:letter?'Key'+name.toUpperCase():name,windowsVirtualKeyCode:vk,modifiers:mods}; const down={...event,type:'keyDown'}; if(name==='Enter') down.text='\r'; else if(letter && !mods) down.text=name; await call('Input.dispatchKeyEvent',down); await call('Input.dispatchKeyEvent',{...event,type:'keyUp'}); await sleep(25); }
+async function tabWhere(test) { for(let i=0;i<200;i++){if(await evaluate(`(() => { const e = document.activeElement; return !!(${test}) })()`))return; await key('Tab');} throw new Error('focus not reachable: '+test); }
+const tabTo = id => tabWhere(`e.id === ${JSON.stringify(id)}`);
+// The index state: the header names it, except while the warning block does (as installed.ps1).
+const indexText = "(() => { const h = document.getElementById('index-status')?.innerText ?? ''; if (h) return h; const s = [...document.querySelectorAll('#strip strong')].find(e => !e.innerText.startsWith('graph_proof')); return s ? 'Index: ' + s.innerText : '' })()";
+const activeRepo = "(document.querySelector('#tree .v-project[aria-current] bdi')?.textContent ?? null)";
 async function selectRepo(name) {
  const started=performance.now(), startedAt=new Date().toISOString(), transitions=[];
  const snapshot=async()=>evaluate(`(async () => { const view=await window.__TAURI_INTERNALS__.invoke("view"); return ({
-  repo: document.getElementById('repo')?.value ?? null,
-  status: document.getElementById('index-status')?.innerText ?? null,
+  repo: ${activeRepo},
+  status: ${indexText},
   strip: document.getElementById('strip')?.innerText ?? null,
   alerts: [...document.querySelectorAll('[role=alert]')].map(e=>e.innerText),
   backend_repo: view?.repo ?? null,
@@ -31,9 +34,10 @@ async function selectRepo(name) {
  let last='';
  const record=async()=>{const state=await snapshot(), signature=JSON.stringify(state); if(signature!==last){transitions.push({elapsed_ms:performance.now()-started,at:new Date().toISOString(),...state});last=signature;} return state;};
  try {
-  await record(); await navTo('repo'); await key('Home'); await record();
-  for(let i=0;i<20 && (await record()).repo!==name;i++){await key('ArrowDown');await record();}
-  if((await record()).repo!==name)throw new Error('repository not selected: '+name);
+  await record(); await tabWhere(`e.matches('#tree .v-project') && e.querySelector('bdi').textContent === ${JSON.stringify(name)}`);
+  if((await evaluate("document.activeElement.getAttribute('aria-expanded')"))!=='true') await key('Enter');
+  // The row under an unfolded project is its Overview.
+  await key('Tab'); await key('Enter'); await record();
   await wait(async()=>{
    const state=await record();
    if(state.repo!==name || state.backend_repo!==name) return false;
@@ -46,7 +50,7 @@ async function selectRepo(name) {
   throw e;
  }
 }
-async function arm(kind,term) { const target=kind==='search'?'query':'result-0'; await evaluate(`(() => {
+async function arm(kind,term) { const target=kind==='search'?'palette-text':'result-0'; await evaluate(`(() => {
   window.__r7metric?.observer?.disconnect();
   const m=window.__r7metric={start:null,first:null,frame:null,done:null,busy:false};
   const handler=e=>{if(e.key==='Enter' && document.activeElement?.id===${JSON.stringify(target)}){m.start=performance.now();document.removeEventListener('keydown',handler,true);}};
@@ -66,16 +70,20 @@ function mcp(repo,anchor) { return new Promise((resolve,reject)=>{ const env={..
  const page=await wait(async()=>{try{return (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(p=>p.type==='page')}catch{return null}});
  ws=new WebSocket(page.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j});ws.onmessage=e=>{const x=JSON.parse(e.data);const p=pending.get(x.id);if(!p)return;pending.delete(x.id);if(x.error)p.reject(new Error(JSON.stringify(x.error)));else p.resolve(x.result)};
  for(const repo of ['medium','scale']){
-  await selectRepo(repo);await tabTo('nav-code');await key('Enter');await tabTo('query-mode');await key('Home');await sleep(12000);
-  await wait(()=>evaluate("!!document.getElementById('query') && !document.querySelector('button[id^=cancel-]')"),40000);memory('idle',repo);
+  await selectRepo(repo);await sleep(12000);
+  await wait(()=>evaluate("!document.querySelector('button[id^=cancel-]')"),40000);memory('idle',repo);
   let anchor;
   for(let i=0;i<30;i++){
-   await key('l',2); for(const ch of 'map') await key(ch);await arm('search','map');await key('Enter');const search=await result();
+   // Ctrl+K, then "Code by name": the dialog keeps its last kind, so it is chosen each time.
+   await key('k',2);await key('Tab',8);await key('Home');await key('ArrowDown');await key('Tab');
+   for(const ch of 'map') await key(ch);await arm('search','map');await key('Enter');const search=await result();
    await tabTo('result-0');await arm('detail','map');await key('Enter');const detail=await result();
    const location=await evaluate("document.getElementById('detail-title')?.innerText ?? ''"); const m=location.match(/^(.*):(\d+):(\d+)$/);if(!m)throw new Error('detail anchor unavailable: '+location);anchor={path:m[1],line:Number(m[2]),col:Number(m[3])};
    append({kind:'ui',repo,iteration:i+1,search,detail,anchor});
   }
-  for(let i=0;i<50;i++){const id=i%2?'nav-code':'nav-overview';await navTo(id);await key('Enter');await wait(()=>evaluate(`document.getElementById(${JSON.stringify(id)})?.getAttribute('aria-current')==='page'`));}
+  // Between the definition and the Overview, as a reader goes back and forth.
+  await tabTo('nav-overview');await key('Enter');await wait(()=>evaluate("document.getElementById('nav-overview')?.getAttribute('aria-current')==='page'"));
+  for(let i=0;i<50;i++){await key(i%2?'ArrowRight':'ArrowLeft',1);await wait(()=>evaluate(i%2?"document.getElementById('nav-overview')?.getAttribute('aria-current')==='page'":"!!document.getElementById('detail-title')"));}
   await sleep(12000);memory('after-50',repo);await mcp(repo,anchor);
  }
  append({kind:'complete'});ws.close();

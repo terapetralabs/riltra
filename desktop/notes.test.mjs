@@ -2,7 +2,7 @@
 // node --test notes.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bindingOf, definitionPending, noteError, notesEmpty } from "./src/notes.ts";
+import { bindingOf, definitionPending, noteError, notesEmpty, searchRefusal } from "./src/notes.ts";
 
 const query = (over) => ({
   text: "cache",
@@ -74,4 +74,17 @@ test("definitionPending is true only while the definition is queued or loading",
   for (const state of ["queued", "loading"]) assert.equal(definitionPending({ state }), true);
   for (const state of ["idle", "cancelled", "timed-out", "done"]) assert.equal(definitionPending({ state }), false);
   assert.equal(definitionPending({ state: "failed", error: "x", message: "y" }), false);
+});
+
+test("a record search is held back when empty or longer than the core takes", () => {
+  assert.equal(searchRefusal("  ", "text"), "");
+  assert.equal(searchRefusal("", "path"), "");
+  // A path of spaces is a path: it is compared as typed.
+  assert.equal(searchRefusal(" ", "path"), null);
+  assert.equal(searchRefusal("a".repeat(200), "text"), null);
+  assert.equal(searchRefusal("a".repeat(201), "text"), "Search text is longer than 200 characters.");
+  // Characters are counted for text, after trimming; bytes for a path.
+  assert.equal(searchRefusal(` ${"é".repeat(200)} `, "text"), null);
+  assert.equal(searchRefusal("a".repeat(4096), "path"), null);
+  assert.equal(searchRefusal("é".repeat(2049), "path"), "Path is longer than 4096 bytes.");
 });

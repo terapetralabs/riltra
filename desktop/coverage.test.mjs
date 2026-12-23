@@ -16,3 +16,19 @@ test("coverage never invents absent or invalid counts", () => {
   assert.equal(words.coverageWords({ covered: 2, total: null }), "2 of unavailable");
   assert.equal(words.coverageWords({ covered: 2, total: 5, total_exact: null }), "2 of 5 (total exactness unavailable)");
 });
+
+const panel = (kind, data = { areas: [] }) => ({ state: "done", index: { kind, reasons: ["content-changed"] }, data });
+
+test("areas are listed only for an index that can answer for them", () => {
+  for (const kind of ["fresh", "stale", "unknown"]) assert.deepEqual(words.listedMap(panel(kind)), { areas: [] }, kind);
+  for (const kind of ["no-index", "schema-older", "unavailable"]) assert.equal(words.listedMap(panel(kind)), null, kind);
+  assert.equal(words.listedMap(panel("fresh", null)), null);
+  assert.equal(words.listedMap({ state: "failed", error: "x", message: "y" }), null);
+  assert.equal(words.listedMap({ state: "idle" }), null);
+});
+
+test("a project's status line is the core's token or the waiting state", () => {
+  assert.equal(words.statusWords(panel("stale")), "stale: content-changed");
+  assert.equal(words.statusWords({ state: "failed", error: "repo_missing", message: "y" }), "repo_missing");
+  assert.equal(words.statusWords({ state: "loading" }), "Loading");
+});

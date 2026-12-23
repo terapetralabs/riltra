@@ -529,10 +529,6 @@ pub enum Cmd {
     Back,
     Forward,
     Navigate(Screen),
-    ShowResults {
-        screen: Screen,
-        generation: u64,
-    },
     LinkedDefinition {
         note_list: u64,
         detail_list: u64,
@@ -1097,13 +1093,6 @@ impl<E: Fn(View)> Session<E> {
                     self.enqueue(Target::Note);
                 }
             }
-        }
-        // The tree lists a search on every screen; `ask_vault` covers only the vault one.
-        if self.view.vault_query.text.is_some()
-            && self.view.vault_list == Panel::Idle
-            && self.reachable(Screen::Vault)
-        {
-            self.enqueue(Target::VaultList);
         }
         self.view.can_go_back = position > 0;
         self.view.can_go_forward = position + 1 < self.definition_history.len();
@@ -1837,18 +1826,6 @@ impl<E: Fn(View)> Session<E> {
                         self.remember(Screen::Overview, true);
                         self.publish();
                     }
-                }
-            }
-            Cmd::ShowResults { screen, generation } => {
-                if self.view.screen == screen
-                    && self.view.location_generation == generation
-                    && matches!(screen, Screen::Code | Screen::Knowledge)
-                {
-                    self.view.history_inspector = false;
-                    if let Some(position) = self.definition_position {
-                        self.definition_history[position].inspector = false;
-                    }
-                    self.publish();
                 }
             }
             Cmd::LinkedDefinition {

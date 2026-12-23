@@ -7,12 +7,14 @@
   export interface SideState {
     tab: SideTab;
     close: () => void;
+    /** How many are on screen: the toggle is off without one. */
+    panels: number;
   }
   export const [getSide, setSide] = createContext<SideState>();
 </script>
 
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import Icon from "./Icon.svelte";
 
   // The right panel of a screen. `head` holds warnings: they stay above the tabs.
@@ -26,6 +28,10 @@
   } = $props();
 
   const side = getSide();
+  onMount(() => {
+    side.panels++;
+    return () => side.panels--;
+  });
   const names = [["connections", "Connections"], ["details", "Details"]] as const;
 </script>
 

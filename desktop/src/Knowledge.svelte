@@ -1,22 +1,20 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-  import { tick, untrack } from "svelte";
   import Side from "./Side.svelte";
   import Waiting from "./Waiting.svelte";
   import { bindingOf, definitionPending, noteError, notesEmpty } from "./notes";
   import type { NoteFilters, View } from "./types";
   import { focusLater } from "./words";
 
-  // One page of the backend's note search, in backend order, and the note opened from a row.
+  // One page of the backend's note search, in backend order, or the note opened from a row.
   // Note text is shown as text.
-  let { view, call, copy, filters, filter, toDefinition, follow = false }: {
+  let { view, call, copy, filters, filter, toDefinition }: {
     view: View;
     call: (command: string, args?: Record<string, unknown>) => void;
     copy: (text: string) => void;
     filters: NoteFilters;
     filter: (change: Partial<NoteFilters>) => void;
     toDefinition: () => void;
-    follow?: boolean;
   } = $props();
 
   const data = $derived(view.notes.state === "done" ? view.notes.data : null);
@@ -40,62 +38,18 @@
   const place = (e: any) => (e.byte_start == null ? e.path : `${e.path} bytes ${e.byte_start}–${e.byte_end}`);
   const at = (a: { path: string; line: number; col: number }) => `${a.path}:${a.line}:${a.col}`;
 
-  // Below 760 px the note replaces the results; "Back to results" brings them back.
-  let away = $state(untrack(() => follow));
-  let chosen = $state<{ list: number; index: number } | null>(null);
-  let lastMove = untrack(() => view.history_move);
-  let lastLocation = untrack(() => view.location_generation);
-  let pendingBack = $state<{ generation: number; selector: string; list: number | null } | null>(null);
-  $effect(() => {
-    const pending = pendingBack;
-    if (!pending) return;
-    if (view.location_generation !== pending.generation || view.screen !== "knowledge") {
-      pendingBack = null;
-    } else if (!view.history_inspector) {
-      pendingBack = null;
-      tick().then(() => {
-        if (view.location_generation === pending.generation && view.screen === "knowledge" && !view.history_inspector) {
-          const current = pending.list === null || (view.notes.state === "done" && view.notes.list === pending.list);
-          const target = current ? document.querySelector<HTMLElement>(pending.selector) : null;
-          (target ?? document.querySelector<HTMLElement>("#notes-title"))?.focus();
-        }
-      });
-    }
-  });
-  $effect(() => {
-    if (view.history_move !== lastMove) {
-      lastMove = view.history_move;
-      chosen = null;
-    }
-    if (view.location_generation !== lastLocation) {
-      lastLocation = view.location_generation;
-      away = view.history_inspector;
-    }
-  });
-  const picked = (i: number) => view.notes.state === "done" && chosen?.list === view.notes.list && chosen.index === i;
-
   function open(from: "hits" | "outbound" | "inbound" | "superseded" | "current", list: number, index: number) {
-    away = true;
     call("open_note", { from, list, index });
     focusLater("#note-title");
   }
   function pick(index: number) {
-    if (view.notes.state !== "done") return;
-    chosen = { list: view.notes.list, index };
-    open("hits", view.notes.list, index);
+    if (view.notes.state === "done") open("hits", view.notes.list, index);
   }
   function more() {
     if (view.notes.state !== "done") return;
     call("more_notes", { list: view.notes.list });
     // The button goes while the page loads; the heading stays.
     focusLater("#notes-title");
-  }
-  function back() {
-    away = false;
-    // The note may not come from the list shown.
-    const row = view.notes.state === "done" && chosen?.list === view.notes.list ? chosen.index : null;
-    pendingBack = { generation: view.location_generation, selector: row == null ? "#notes-title" : `#note-hit-${row}`, list: row == null ? null : chosen?.list ?? null };
-    call("show_results", { screen: "knowledge", generation: view.location_generation });
   }
 </script>
 
@@ -109,9 +63,9 @@
   </ul>
 {/snippet}
 
-<!-- Without a note there is nothing to give way to. -->
-<div class="code cols" class:away={away && view.note.state !== "idle"}>
-  <section class="results col" aria-labelledby="notes-title">
+<div class="code cols">
+{#if view.note.state === "idle"}
+  <section class="results col middle" aria-labelledby="notes-title">
     <h2 id="notes-title" tabindex="-1">Project records</h2>
     <fieldset class="filters">
       <legend class="visually-hidden">Filters</legend>
@@ -159,7 +113,7 @@
       <ul>
         {#each hits as hit, i}
           <li class="hit">
-            <button id={`note-hit-${i}`} class="row"aria-pressed={view.note.state !== "idle" && picked(i)} onclick={() => pick(i)}>
+            <button id={`note-hit-${i}`} class="row" onclick={() => pick(i)}>
               <span><bdi>{hit.title}</bdi></span>
               <span class="muted">{hit.kind} · {hit.status} · revision {hit.revision}</span>
             </button>
@@ -171,10 +125,8 @@
       {/if}
     {/if}
   </section>
-
-  {#if view.note.state !== "idle"}
-    <section id="note-view" class="detail" aria-labelledby="note-title">
-      <button id="back-notes" class="back" onclick={back}>Back to results</button>
+{:else}
+    <section id="note-view" class="col middle" aria-labelledby="note-title">
       <!-- Kept in every state, so focus has a place while the note is on its way. -->
       <h2 id="note-title" tabindex="-1">{#if note}<bdi>{note.title}</bdi>{:else}Note{/if}</h2>
 
@@ -184,8 +136,6 @@
       {:else if view.note.state !== "done"}
         <Waiting panel={view.note} name="note" label="Note" {call} retry={() => call("again", { target: "note" })} />
       {:else if note}
-        <div class="body">
-        <div class="d-main col middle">
         {#if note.retracted_reason != null || note.retracted_author != null}
           <dl class="warn">
             {#if note.retracted_reason != null}<dt>retracted_reason</dt><dd><bdi>{note.retracted_reason}</bdi></dd>{/if}
@@ -218,103 +168,99 @@
             {/each}
           </ul>
         {/if}
-
-        </div>
-
-        <Side label="Details" tabs>
-          {#snippet head()}{@render freshness()}{/snippet}
-          {#snippet children(tab)}
-            {#if tab === "connections"}
-              <div id="note-binding">
-                <h3>Code binding</h3>
-                {#if binding}
-                  <p>
-                    <bdi class="mono path">{at(binding.anchor)}</bdi>
-                    <button onclick={() => copy(at(binding.anchor))}>Copy anchor</button>
-                  </p>
-                  <p class="muted">
-                    {binding.relation} · binding {binding.freshness} {binding.freshness_reason ?? ""}
-                    · {binding.verification}{#if binding.retracted} · retracted{/if}
-                  </p>
-                  <button id="back-definition" onclick={toDefinition}>Back to definition</button>
-                {:else if view.note_binding != null}
-                  <!-- A definition still on its way says nothing about the binding yet. -->
-                  {#if !definitionPending(view.detail)}
-                    <p class="muted">Binding not in the definition shown. Open the note from the definition again.</p>
-                  {/if}
-                {:else}
-                  <p class="muted">Code bindings of a note are not available from this core.</p>
-                {/if}
-              </div>
-
-              <div id="note-relations">
-                <h3>Relations</h3>
-                {#each sides as { target, label, end }}
-                  {@const panel = view[target]}
-                  <h4>{label}</h4>
-                  {#if panel.state !== "done"}
-                    <Waiting {panel} name={target} {label} {call} retry={() => call("again", { target })} />
-                  {:else}
-                    {@const rows = panel.data.result.relations}
-                    {#if panel.data.pagination.truncated}
-                      <p class="muted">showing {rows.length} of {panel.data.pagination.total}</p>
-                    {/if}
-                    <ul>
-                      {#each rows as relation, i}
-                        <li class="edge">
-                          {relation.kind} · <span class="mono">{relation[`${end}_id`]}</span> revision {relation[`${end}_revision`]}
-                          {#if relation.confirm_state}· {relation.confirm_state}{/if}
-                          {#if relation.retracted}· retracted{/if}
-                          <div class="note-text muted" dir="auto">{relation.rationale}</div>
-                          <button
-                            aria-label={`Open ${relation[`${end}_id`]} revision ${relation[`${end}_revision`]}`}
-                            onclick={() => open(target, panel.list, i)}
-                          >Open</button>
-                        </li>
-                      {:else}
-                        <li class="muted">No relations returned.</li>
-                      {/each}
-                    </ul>
-                  {/if}
-                {/each}
-              </div>
-            {:else}
-              <dl id="note-meta">
-                <dt>id</dt><dd class="mono">{note.id}</dd>
-                <dt>revision</dt><dd>{note.revision}</dd>
-                <dt>kind</dt><dd>{note.kind}</dd>
-                <dt>status</dt><dd>{note.status}</dd>
-                <dt>confirm_state</dt><dd>{note.confirm_state ?? "not reported"}</dd>
-                <dt>verification</dt><dd>{note.verification}</dd>
-                <dt>support</dt><dd>{note.support}</dd>
-                <dt>author</dt><dd><bdi>{note.author}</bdi></dd>
-                <dt>date</dt><dd>{day(note.created_unix)}</dd>
-              </dl>
-
-              <div id="note-evidence">
-                <h3>Evidence</h3>
-                <ul>
-                  {#each note.evidence as e}
-                    <li class="edge">
-                      <bdi class="mono path">{e.path}</bdi>
-                      <div class="muted">
-                        {e.byte_start == null ? "whole file" : `bytes ${e.byte_start}–${e.byte_end}`}
-                        · {e.freshness.status} {e.freshness.reason ?? ""}
-                      </div>
-                      <button aria-label={`Copy path ${place(e)}`} onclick={() => copy(place(e))}>Copy path</button>
-                    </li>
-                  {:else}
-                    <li class="muted">No evidence on this revision.</li>
-                  {/each}
-                </ul>
-              </div>
-            {/if}
-          {/snippet}
-        </Side>
-        </div>
       {/if}
     </section>
-  {:else if hits.length}
-    <section class="detail col middle"><p class="muted">Choose a note on the left.</p></section>
-  {/if}
+    {#if note}
+      <Side label="Details" tabs>
+        {#snippet head()}{@render freshness()}{/snippet}
+        {#snippet children(tab)}
+          {#if tab === "connections"}
+            <div id="note-binding">
+              <h3>Code binding</h3>
+              {#if binding}
+                <p>
+                  <bdi class="mono path">{at(binding.anchor)}</bdi>
+                  <button onclick={() => copy(at(binding.anchor))}>Copy anchor</button>
+                </p>
+                <p class="muted">
+                  {binding.relation} · binding {binding.freshness} {binding.freshness_reason ?? ""}
+                  · {binding.verification}{#if binding.retracted} · retracted{/if}
+                </p>
+                <button id="back-definition" onclick={toDefinition}>Open definition</button>
+              {:else if view.note_binding != null}
+                <!-- A definition still on its way says nothing about the binding yet. -->
+                {#if !definitionPending(view.detail)}
+                  <p class="muted">Binding not in the definition shown. Open the note from the definition again.</p>
+                {/if}
+              {:else}
+                <p class="muted">Code bindings of a note are not available from this core.</p>
+              {/if}
+            </div>
+
+            <div id="note-relations">
+              <h3>Relations</h3>
+              {#each sides as { target, label, end }}
+                {@const panel = view[target]}
+                <h4>{label}</h4>
+                {#if panel.state !== "done"}
+                  <Waiting {panel} name={target} {label} {call} retry={() => call("again", { target })} />
+                {:else}
+                  {@const rows = panel.data.result.relations}
+                  {#if panel.data.pagination.truncated}
+                    <p class="muted">showing {rows.length} of {panel.data.pagination.total}</p>
+                  {/if}
+                  <ul>
+                    {#each rows as relation, i}
+                      <li class="edge">
+                        {relation.kind} · <span class="mono">{relation[`${end}_id`]}</span> revision {relation[`${end}_revision`]}
+                        {#if relation.confirm_state}· {relation.confirm_state}{/if}
+                        {#if relation.retracted}· retracted{/if}
+                        <div class="note-text muted" dir="auto">{relation.rationale}</div>
+                        <button
+                          aria-label={`Open ${relation[`${end}_id`]} revision ${relation[`${end}_revision`]}`}
+                          onclick={() => open(target, panel.list, i)}
+                        >Open</button>
+                      </li>
+                    {:else}
+                      <li class="muted">No relations returned.</li>
+                    {/each}
+                  </ul>
+                {/if}
+              {/each}
+            </div>
+          {:else}
+            <dl id="note-meta">
+              <dt>id</dt><dd class="mono">{note.id}</dd>
+              <dt>revision</dt><dd>{note.revision}</dd>
+              <dt>kind</dt><dd>{note.kind}</dd>
+              <dt>status</dt><dd>{note.status}</dd>
+              <dt>confirm_state</dt><dd>{note.confirm_state ?? "not reported"}</dd>
+              <dt>verification</dt><dd>{note.verification}</dd>
+              <dt>support</dt><dd>{note.support}</dd>
+              <dt>author</dt><dd><bdi>{note.author}</bdi></dd>
+              <dt>date</dt><dd>{day(note.created_unix)}</dd>
+            </dl>
+
+            <div id="note-evidence">
+              <h3>Evidence</h3>
+              <ul>
+                {#each note.evidence as e}
+                  <li class="edge">
+                    <bdi class="mono path">{e.path}</bdi>
+                    <div class="muted">
+                      {e.byte_start == null ? "whole file" : `bytes ${e.byte_start}–${e.byte_end}`}
+                      · {e.freshness.status} {e.freshness.reason ?? ""}
+                    </div>
+                    <button aria-label={`Copy path ${place(e)}`} onclick={() => copy(place(e))}>Copy path</button>
+                  </li>
+                {:else}
+                  <li class="muted">No evidence on this revision.</li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
+        {/snippet}
+      </Side>
+    {/if}
+{/if}
 </div>

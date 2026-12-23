@@ -61,103 +61,104 @@
 {/snippet}
 
 <div class="changes cols">
-  <section class="results col" aria-labelledby="changes-title">
-    <h2 id="changes-title" tabindex="-1">Changes</h2>
-    <form id="scope-form" onsubmit={load}>
-      <label>
-        Scope
-        <select id="scope" bind:value={scope}>
-          <option value="all">all</option>
-          <option value="unstaged">unstaged</option>
-          <option value="staged">staged</option>
-          <option value="compare">compare</option>
-        </select>
-      </label>
-      {#if scope === "compare"}
-        <input id="base" aria-label="Base ref" placeholder="Base ref" maxlength="200" bind:value={base} />
+  <div class="col middle">
+    <section aria-labelledby="changes-title">
+      <h2 id="changes-title" tabindex="-1">Changes</h2>
+      <form id="scope-form" onsubmit={load}>
+        <label>
+          Scope
+          <select id="scope" bind:value={scope}>
+            <option value="all">all</option>
+            <option value="unstaged">unstaged</option>
+            <option value="staged">staged</option>
+            <option value="compare">compare</option>
+          </select>
+        </label>
+        {#if scope === "compare"}
+          <input id="base" aria-label="Base ref" placeholder="Base ref" maxlength="200" bind:value={base} />
+        {/if}
+        <button id="load-changes">Load</button>
+      </form>
+
+      {#if heads}
+        <p id="heads" class="warn">HEAD differs between the two reports. <button onclick={() => call("reload")}>Reload data</button></p>
       {/if}
-      <button id="load-changes">Load</button>
-    </form>
 
-    {#if heads}
-      <p id="heads" class="warn">HEAD differs between the two reports. <button onclick={() => call("reload")}>Reload data</button></p>
-    {/if}
-
-    <h3>Touched definitions</h3>
-    {#if view.changes.state !== "done"}
-      <Waiting panel={view.changes} name="changes" label="Changes" {call} />
-    {:else if changes}
-      <p id="changes-state" class="muted">
-        scope {changes.scope}{changes.base ? ` ${changes.base}` : ""} · {changes.total_files} files{changes.truncated ? ", list truncated" : ""}
-        · index_freshness: {freshness(changes)} · loaded {loaded(view.changes)}
-      </p>
-      {#if view.changes.index.kind !== "fresh" && view.changes.index.kind !== "stale"}
-        <p class="warn">{indexWords(view.changes.index)}. Files and definitions come from Git; caller counts are not available.</p>
-      {/if}
-      {#if files.length === 0}<p>No changed files in this scope.</p>{/if}
-      <ul id="files">
-        {#each files as file (file.path)}
-          <li class="edge">
-            <span class="mono">{file.old_path ? `${file.old_path} → ` : ""}{file.path}</span>
-            <span class="muted">{file.status} · change {file.change} · symbols {file.symbols}{file.reason ? ` · ${file.reason}` : ""}</span>
-            <ul>
-              {#each file.rows as row (row.n)}
-                <li>
-                  {#if row.new_span}
-                    <button id={`touched-${row.n}`} class="row" onclick={() => view.changes.state === "done" && open(view.changes.list, row.n)}>
-                      <span class="mono">{row.name}</span>
-                      <span class="muted">{row.kind} · {row.change} · {lines(row.new_span)} · {row.callers ? `inbound_edges ${row.callers.inbound_edges}` : `callers: ${row.callers_reason}`}</span>
-                    </button>
-                  {:else}
-                    <p><span class="mono">{row.name}</span> <span class="muted">{row.kind} · {row.change} · was {lines(row.old_span)} · {row.callers ? `inbound_edges ${row.callers.inbound_edges}` : `callers: ${row.callers_reason}`}</span></p>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-          </li>
-        {/each}
-      </ul>
-      <p class="muted">{changes.disclaimer}</p>
-    {/if}
-
-  </section>
-
-  <section class="col middle" aria-label="Test candidates">
-    <h3>Test candidates</h3>
-    {#if view.checks.state !== "done"}
-      {#if view.checks.state === "queued" && view.changes.state === "loading"}<p class="muted">Waiting behind Changes.</p>{/if}
-      <Waiting panel={view.checks} name="checks" label="Test candidates" {call} />
-    {:else if checks}
-      <p id="checks-state" class="muted">index_freshness: {freshness(checks)} · graph_proof: {checks.graph_proof} · loaded {loaded(view.checks)}</p>
-      {#if checks.coverage_limits.length || checks.omissions.length}
-        <ul class="when-closed warn">
-          {@render limitRows()}
-          {#each checks.omissions as o}
-            <li class="edge">{o.section}: {o.reason}, {o.omitted_count ?? "Omitted count unavailable"}</li>
+      <h3>Touched definitions</h3>
+      {#if view.changes.state !== "done"}
+        <Waiting panel={view.changes} name="changes" label="Changes" {call} />
+      {:else if changes}
+        <p id="changes-state" class="muted">
+          scope {changes.scope}{changes.base ? ` ${changes.base}` : ""} · {changes.total_files} files{changes.truncated ? ", list truncated" : ""}
+          · index_freshness: {freshness(changes)} · loaded {loaded(view.changes)}
+        </p>
+        {#if view.changes.index.kind !== "fresh" && view.changes.index.kind !== "stale"}
+          <p class="warn">{indexWords(view.changes.index)}. Files and definitions come from Git; caller counts are not available.</p>
+        {/if}
+        {#if files.length === 0}<p>No changed files in this scope.</p>{/if}
+        <ul id="files">
+          {#each files as file (file.path)}
+            <li class="edge">
+              <span class="mono">{file.old_path ? `${file.old_path} → ` : ""}{file.path}</span>
+              <span class="muted">{file.status} · change {file.change} · symbols {file.symbols}{file.reason ? ` · ${file.reason}` : ""}</span>
+              <ul>
+                {#each file.rows as row (row.n)}
+                  <li>
+                    {#if row.new_span}
+                      <button id={`touched-${row.n}`} class="row" onclick={() => view.changes.state === "done" && open(view.changes.list, row.n)}>
+                        <span class="mono">{row.name}</span>
+                        <span class="muted">{row.kind} · {row.change} · {lines(row.new_span)} · {row.callers ? `inbound_edges ${row.callers.inbound_edges}` : `callers: ${row.callers_reason}`}</span>
+                      </button>
+                    {:else}
+                      <p><span class="mono">{row.name}</span> <span class="muted">{row.kind} · {row.change} · was {lines(row.old_span)} · {row.callers ? `inbound_edges ${row.callers.inbound_edges}` : `callers: ${row.callers_reason}`}</span></p>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            </li>
           {/each}
         </ul>
+        <p class="muted">{changes.disclaimer}</p>
       {/if}
-      {#if checks.test_candidates.length === 0}
-        <p id="no-candidates" class="warn">
-          {#if blind}Test candidates unavailable. {indexWords(view.checks.index)}.{:else}No test candidates returned.{/if}
-        </p>
+    </section>
+
+    <section aria-label="Test candidates">
+      <h3>Test candidates</h3>
+      {#if view.checks.state !== "done"}
+        {#if view.checks.state === "queued" && view.changes.state === "loading"}<p class="muted">Waiting behind Changes.</p>{/if}
+        <Waiting panel={view.checks} name="checks" label="Test candidates" {call} />
+      {:else if checks}
+        <p id="checks-state" class="muted">index_freshness: {freshness(checks)} · graph_proof: {checks.graph_proof} · loaded {loaded(view.checks)}</p>
+        {#if checks.coverage_limits.length || checks.omissions.length}
+          <ul class="when-closed warn">
+            {@render limitRows()}
+            {#each checks.omissions as o}
+              <li class="edge">{o.section}: {o.reason}, {o.omitted_count ?? "Omitted count unavailable"}</li>
+            {/each}
+          </ul>
+        {/if}
+        {#if checks.test_candidates.length === 0}
+          <p id="no-candidates" class="warn">
+            {#if blind}Test candidates unavailable. {indexWords(view.checks.index)}.{:else}No test candidates returned.{/if}
+          </p>
+        {/if}
+        <ul id="candidates-list">
+          {#each checks.test_candidates as t}
+            <li class="edge">
+              <span class="mono">{t.path}</span>
+              <span class="muted">{t.state} · basis {t.basis}</span>
+              <ul>
+                {#each t.reasons as r}
+                  <li class="muted">{r.basis} from {r.source.type} <span class="mono">{r.source.path}{r.source.name ? ` ${r.source.name}` : ""}</span>: {r.detail}</li>
+                {/each}
+              </ul>
+            </li>
+          {/each}
+        </ul>
+        <p id="disclaimer">{checks.disclaimer}</p>
       {/if}
-      <ul id="candidates-list">
-        {#each checks.test_candidates as t}
-          <li class="edge">
-            <span class="mono">{t.path}</span>
-            <span class="muted">{t.state} · basis {t.basis}</span>
-            <ul>
-              {#each t.reasons as r}
-                <li class="muted">{r.basis} from {r.source.type} <span class="mono">{r.source.path}{r.source.name ? ` ${r.source.name}` : ""}</span>: {r.detail}</li>
-              {/each}
-            </ul>
-          </li>
-        {/each}
-      </ul>
-      <p id="disclaimer">{checks.disclaimer}</p>
-    {/if}
-  </section>
+    </section>
+  </div>
 
   <Side label="Coverage">
     <h4>Coverage</h4>

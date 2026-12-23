@@ -5,7 +5,7 @@
   import Waiting from "./Waiting.svelte";
   import { folders, type TreeRow } from "./tree";
   import type { Area, Panel, View } from "./types";
-  import { focusLater, indexWords, listedMap, stateWords, statusWords } from "./words";
+  import { fields, focusLater, incomplete, indexWords, listedMap, shown, stateWords, statusWords, stepRows } from "./words";
 
   // The window's left panel: notes by zone and folder, then each project and its screens.
   // Every name and number is the core's own; the folders are read from the note paths.
@@ -19,24 +19,14 @@
   const zones = ["Scratch", "Workspace", "Wiki"];
   const of = (p: Panel) => (p.state === "done" ? (p.data as any) : null);
   const status = $derived(of(view.vault_status));
-  const listing = $derived(of(view.vault_list));
-  const rows = $derived((listing?.notes ?? []) as any[]);
   const query = $derived(view.vault_query);
   const missing = $derived(view.vault_status.state === "failed" && view.vault_status.error === "vault_missing");
   // Where Overview lists no areas the tree says why, rather than showing none.
   const map = $derived(listedMap(view.map) as any);
   const areas = $derived((map?.areas ?? []) as Area[]);
   const screens = [["overview", "Overview"], ["changes", "Changes"], ["knowledge", "Project records"]] as const;
-  // A search or a project is a flat list; without one the zones show their folders.
-  const flat = $derived(!!query.text || !!query.project || query.zone === null);
-
-  const shown = (v: unknown) => (Array.isArray(v) ? (v.length ? v.join(", ") : "[]") : String(v));
-  const fields = (data: any, skip: string[]) => Object.entries(data).filter(([key]) => !skip.includes(key));
   const plain = (path: string) => path.replace(/^\\\\\?\\/, "");
   const again = (target: string) => () => call("again", { target });
-
-  // Anything less than a whole, clean answer is shown; the rest is under "Vault details".
-  const short = (d: any) => d.complete === false || !!d.omitted || !!d.outside_zones_total || !!d.conflicts?.length;
 
   // Zones opened and folders closed, by name: what the reader folded stays folded.
   let openZones = $state<Record<string, boolean>>({});
@@ -73,24 +63,9 @@
   function allZones() {
     filter("vault_zone", { zone: null });
   }
-  function page(forward: boolean) {
-    if (view.vault_list.state !== "done") return;
-    call("vault_page", { list: view.vault_list.list, forward });
-    focusLater("#vault-list-title");
-  }
   function open(from: string, list: number, index: number) {
     call("vault_open", { from, list, index, path: 0 });
     focusLater("#vault-note-title");
-  }
-  function arrows(event: KeyboardEvent) {
-    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
-    if (!step) return;
-    const all = [...document.querySelectorAll<HTMLElement>(".v-row")];
-    const next = all[all.indexOf(event.target as HTMLElement) + step];
-    if (next) {
-      event.preventDefault();
-      next.focus();
-    }
   }
   function area(index: number) {
     if (view.map.state !== "done") return;
@@ -98,41 +73,6 @@
     focusLater("#area-title");
   }
 </script>
-
-{#snippet list()}
-  <div class="v-notes">
-    <h3 id="vault-list-title" tabindex="-1">
-      {#if query.text}Search: <bdi>{query.text}</bdi>{:else}{query.zone ?? "All zones"}{#if query.project}{" · "}<bdi>{query.project}</bdi>{/if}{/if}
-    </h3>
-    {#if !listing}
-      <Waiting panel={view.vault_list} name="vaultlist" label="Notes" {call} retry={again("vaultlist")} />
-    {:else}
-      {#if short(listing) || listing.truncated || listing.offset > 0}
-        <p id="vault-list-state" class="warn v-small">
-          {#each fields(listing, ["notes", "query", "outside_zones"]) as [key, value], i}{i ? " · " : ""}{key}: {shown(value)}{/each}
-        </p>
-      {/if}
-      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <ul onkeydown={arrows}>
-        {#each rows as row, i}
-          <li>
-            <button id={`vault-row-${i}`} class="v-item v-row" title={row.path} aria-pressed={view.vault_path === row.path}
-              onclick={() => view.vault_list.state === "done" && open("row", view.vault_list.list, i)}>
-              <bdi>{row.title}</bdi>
-              <span class="muted v-small">{row.origin}{#if row.projects.length}{" · "}<bdi>{shown(row.projects)}</bdi>{/if}</span>
-            </button>
-          </li>
-        {:else}
-          <li class="muted">No notes returned.</li>
-        {/each}
-      </ul>
-      <div class="v-pages">
-        {#if listing.offset > 0}<button id="vault-previous" onclick={() => page(false)}>Previous page</button>{/if}
-        {#if listing.truncated}<button id="vault-next" onclick={() => page(true)}>Next page</button>{/if}
-      </div>
-    {/if}
-  </div>
-{/snippet}
 
 {#snippet folder(zone: string, panel: Panel, items: TreeRow[])}
   <ul class="v-notes">
@@ -162,16 +102,15 @@
     {#if status}<span id="vault-path" class="mono muted v-small" title={plain(status.path)}><bdi>{plain(status.path)}</bdi></span>{/if}
   </div>
 
-  {#if query.text}{@render list()}{/if}
   <!-- Outside the status check: a missing vault is explained on the Notes screen. -->
   <h3><button id="nav-vault" class="v-item" aria-current={view.screen === "vault" ? "page" : undefined}
     onclick={() => call("navigate", { screen: "vault" })}>Notes</button></h3>
   {#if status}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <ul onkeydown={arrows}>
+    <ul onkeydown={(e) => stepRows(e, "#tree")}>
       <li>
-        <button id="zone-all" class="v-item v-folder" aria-expanded={query.zone === null} onclick={allZones}>
-          <span><span class="v-twist" aria-hidden="true">{query.zone === null ? "▾" : "▸"}</span>All zones</span>
+        <button id="zone-all" class="v-item v-folder" aria-pressed={view.screen === "vault" && !view.vault_path && !query.text && query.zone === null} onclick={allZones}>
+          <span><span class="v-twist" aria-hidden="true"></span>All zones</span>
         </button>
       </li>
       {#each zones as zone, i}
@@ -209,8 +148,7 @@
         {/each}
       </ul>
     </details>
-    {#if !query.text && flat && view.screen === "vault"}{@render list()}{/if}
-    {#if short(status)}
+    {#if incomplete(status)}
       <p class="warn v-small">
         {#each ["complete", "omitted", "projects_total", "outside_zones_total", "conflicts"] as key, i}{i ? " · " : ""}{key}: <bdi>{shown(status[key])}</bdi>{/each}
       </p>

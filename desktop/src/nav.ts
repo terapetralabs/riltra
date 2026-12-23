@@ -11,12 +11,19 @@ export function overlays(width: number): boolean {
   return width < 1200;
 }
 
-/** The reader's own choice, else open where there is room beside the page. */
-export function panelShown(choice: boolean | null, width: number): boolean {
-  return choice ?? !overlays(width);
+/** Whether the right panel is open, kept apart for the two layouts: closing it where it
+ *  covers the page must not close it where it stands beside the page. */
+export type PanelOpen = { narrow: boolean; wide: boolean };
+
+export function panelShown(open: PanelOpen, width: number): boolean {
+  return overlays(width) ? open.narrow : open.wide;
+}
+
+export function setPanel(open: PanelOpen, width: number, shown: boolean): PanelOpen {
+  return { ...open, [overlays(width) ? "narrow" : "wide"]: shown };
 }
 
 /** A panel covering the page does not follow the reader to another place. */
-export function choiceAfterMove(choice: boolean | null, width: number): boolean | null {
-  return overlays(width) && choice ? null : choice;
+export function panelAfterMove(open: PanelOpen, width: number): PanelOpen {
+  return overlays(width) ? { ...open, narrow: false } : open;
 }

@@ -664,7 +664,6 @@ async fn definition_history_reloads_and_is_cleared_on_repo_change() {
     let main = rows.iter().position(|r| r["name"] == "main").unwrap();
     let one = rows.iter().position(|r| r["name"] == "one").unwrap();
     let v = app.opened(Pick::Results, search_list, main).await;
-    let stale_location = v.location_generation;
     let main_list = done(&v.detail).0;
     let main_anchor = done(&v.detail).1["anchors"][0]["resolved"].clone();
     app.send(Cmd::SetCodeTab {
@@ -675,10 +674,6 @@ async fn definition_history_reloads_and_is_cleared_on_repo_change() {
         .await;
     let v = app.opened(Pick::Results, search_list, one).await;
     let one_list = done(&v.detail).0;
-    app.send(Cmd::ShowResults {
-        screen: Screen::Code,
-        generation: stale_location,
-    });
     let one_anchor = done(&v.detail).1["anchors"][0]["resolved"].clone();
     app.send(Cmd::SetCodeTab {
         tab: CodeTab::Impact,
@@ -688,10 +683,7 @@ async fn definition_history_reloads_and_is_cleared_on_repo_change() {
         .until("impact tab", |v| v.code_tab == CodeTab::Impact)
         .await;
     assert!(v.can_go_back);
-    assert!(
-        v.history_inspector,
-        "stale pane action must not hide the new definition"
-    );
+    assert!(v.history_inspector);
     let first_move = v.history_move;
     app.send(Cmd::Back);
     let v = app
@@ -728,6 +720,16 @@ async fn definition_history_reloads_and_is_cleared_on_repo_change() {
         .await;
     assert_eq!(v.code_tab, CodeTab::Source);
     assert_eq!(done(&v.detail).1["anchors"][0]["resolved"], main_anchor);
+    // One step further back is the list the definitions were picked from.
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("the results", |v| {
+            v.history_move > before && matches!(v.search, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.detail, Panel::Idle);
+    assert!(!v.history_inspector);
 
     app.send(Cmd::Select("two".into()));
     let v = app.loaded("two").await;
@@ -848,11 +850,6 @@ async fn history_refreshes_index_status_and_preserves_results_pane() {
     let v = app.searched("one", Mode::Name).await;
     let v = app.opened(Pick::Results, done(&v.search).0, 0).await;
     assert!(v.history_inspector);
-    app.send(Cmd::ShowResults {
-        screen: Screen::Code,
-        generation: v.location_generation,
-    });
-    app.until("results pane", |v| !v.history_inspector).await;
     app.send(Cmd::Navigate(Screen::Overview));
     let v = app
         .until("overview", |v| v.screen == Screen::Overview)
@@ -872,12 +869,22 @@ async fn history_refreshes_index_status_and_preserves_results_pane() {
                 && matches!(v.detail, Panel::Done { .. })
         })
         .await;
-    assert!(!v.history_inspector);
+    assert!(v.history_inspector);
     assert!(matches!(index_of(&v.status), IndexState::Stale { .. }));
     assert_ne!(
         done(&v.detail).1["anchors"][0]["source_reason"],
         Value::Null
     );
+    // The step before it is the results page, asked again too.
+    let before = v.history_move;
+    app.send(Cmd::Back);
+    let v = app
+        .until("the results", |v| {
+            v.history_move > before && matches!(v.search, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.detail, Panel::Idle);
+    assert!(!v.history_inspector);
     app.stop().await;
 }
 
@@ -3969,7 +3976,7 @@ async fn hubs_and_entry_points_open() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_project_screen_brings_back_its_own_tabs_list() {
+async fn a_tabs_search_is_asked_for_on_the_notes_screen() {
     let fx = Fixture::new("tab-list-project");
     fx.vault(
         "home",
@@ -4000,7 +4007,7 @@ async fn a_project_screen_brings_back_its_own_tabs_list() {
         .await;
     assert_eq!(v.vault_query, session::VaultQuery::default());
 
-    // A search is listed in the tree on every screen, so it is asked for there too.
+    // A search stays with its tab. Only the Notes screen lists it, so only it asks.
     app.send(Cmd::VaultSearch("two".into()));
     app.listed("search", |q| q.text.is_some()).await;
     app.send(Cmd::Navigate(Screen::Code));
@@ -4009,14 +4016,18 @@ async fn a_project_screen_brings_back_its_own_tabs_list() {
     app.listed("wiki again", |q| q.zone.is_some()).await;
     app.send(Cmd::TabSelect(0));
     let v = app
-        .until("the search on a project screen", |v| {
-            v.active == 0 && answered(&v.status) && answered(&v.vault_list)
+        .until("the project screen", |v| {
+            v.active == 0 && answered(&v.status)
         })
         .await;
     assert_eq!(
         (v.screen, v.vault_query.text.as_deref()),
         (Screen::Code, Some("two"))
     );
+    assert_eq!(v.vault_list, Panel::Idle);
+    app.send(Cmd::Navigate(Screen::Vault));
+    let v = app.listed("the search again", |q| q.text.is_some()).await;
+    assert_eq!(paths(&v.vault_list), ["Wiki/w.md"]);
     assert_lists_match_their_query(&app);
     app.stop().await;
 }

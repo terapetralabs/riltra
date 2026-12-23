@@ -45,6 +45,41 @@ export function coverageWords(completeness: { covered?: unknown; total?: unknown
   return `${count(completeness.covered)} of ${totalWords}`;
 }
 
+/** One line for a report in the middle: its state until it answers, then the core's verdict
+ *  and completeness, and what limits them. It asks for nothing. */
+export function summaryWords(label: string, panel: Panel): string {
+  if (panel.state === "idle") return `${label}: not requested`;
+  if (panel.state === "failed") return `${label}: ${panel.error}`;
+  if (panel.state !== "done") return `${label}: ${stateWords[panel.state]}`;
+  const data = panel.data;
+  if (!data) return `${label}: unavailable. ${indexWords(panel.index)}`;
+  const freshness = data.freshness?.status ?? "unavailable";
+  const parts = [
+    data.verdict,
+    data.completeness?.status ?? "unavailable",
+    freshness === "fresh" ? "" : `freshness: ${freshness} ${data.freshness?.reasons?.join(", ") ?? ""}`.trim(),
+    data.truncated ? "truncated" : "",
+  ];
+  return `${label}: ${parts.filter(Boolean).join(" · ")}`;
+}
+
+export const shown = (v: unknown) => (Array.isArray(v) ? (v.length ? v.join(", ") : "[]") : String(v));
+export const fields = (data: object, skip: string[] = []) => Object.entries(data).filter(([key]) => !skip.includes(key));
+/** A vault answer that leaves something out: it is shown, never folded away. */
+export const incomplete = (d: any) => d.complete === false || !!d.omitted || !!d.outside_zones_total || !!d.conflicts?.length;
+
+/** Up and Down step through the note rows inside `scope`. */
+export function stepRows(event: KeyboardEvent, scope: string) {
+  const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+  if (!step) return;
+  const all = [...document.querySelectorAll<HTMLElement>(`${scope} .v-row`)];
+  const next = all[all.indexOf(event.target as HTMLElement) + step];
+  if (next) {
+    event.preventDefault();
+    next.focus();
+  }
+}
+
 export const busy = (p: Panel) => p.state === "loading" || p.state === "queued";
 
 /** Where an edge's call is: the core sends the file and a byte range, no caller name. */

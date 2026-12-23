@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { choiceAfterMove, overlays, panelShown, projectChange } from "./src/nav.ts";
+import { overlays, panelAfterMove, panelShown, projectChange, setPanel } from "./src/nav.ts";
 
 test("only a switch from one project to another is said", () => {
   assert.equal(projectChange(null, "a"), null);
@@ -11,20 +11,23 @@ test("only a switch from one project to another is said", () => {
   assert.equal(projectChange("a", "b"), "Project changed to b. Open tabs and earlier places of a were reset.");
 });
 
-test("the panel stands beside the page from 1200 px, and the reader's choice beats the width", () => {
+const open = (narrow, wide) => ({ narrow, wide });
+
+test("the panel stands beside the page from 1200 px, and each width keeps its own choice", () => {
   assert.equal(overlays(1199), true);
   assert.equal(overlays(1200), false);
-  assert.equal(panelShown(null, 1200), true);
-  assert.equal(panelShown(null, 1199), false);
-  assert.equal(panelShown(false, 1280), false);
-  assert.equal(panelShown(true, 800), true);
+  assert.equal(panelShown(open(false, true), 1200), true);
+  assert.equal(panelShown(open(false, true), 1199), false);
+  assert.equal(panelShown(open(true, false), 800), true);
+  assert.equal(panelShown(open(true, false), 1280), false);
+  // Closing it on a narrow window leaves the wide one as it was, and the other way round.
+  assert.deepEqual(setPanel(open(true, true), 800, false), open(false, true));
+  assert.deepEqual(setPanel(open(true, true), 1280, false), open(true, false));
+  assert.deepEqual(setPanel(open(false, false), 800, true), open(true, false));
 });
 
 test("an open panel closes on a move only where it covers the page", () => {
-  assert.equal(choiceAfterMove(true, 800), null);
-  assert.equal(choiceAfterMove(null, 800), null);
-  // Closed by hand stays closed, and beside the page an open panel stays open.
-  assert.equal(choiceAfterMove(false, 800), false);
-  assert.equal(choiceAfterMove(true, 1280), true);
-  assert.equal(choiceAfterMove(false, 1280), false);
+  assert.deepEqual(panelAfterMove(open(true, false), 800), open(false, false));
+  assert.deepEqual(panelAfterMove(open(false, true), 800), open(false, true));
+  assert.deepEqual(panelAfterMove(open(true, true), 1280), open(true, true));
 });

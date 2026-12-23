@@ -8,7 +8,7 @@
   import Code from "./Code.svelte";
   import Icon from "./Icon.svelte";
   import Knowledge from "./Knowledge.svelte";
-  import { choiceAfterMove, overlays, panelShown, projectChange } from "./nav";
+  import { overlays, panelAfterMove, panelShown, projectChange, setPanel } from "./nav";
   import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
   import Palette from "./Palette.svelte";
@@ -26,18 +26,19 @@
   // The explorer starts closed where there is no room beside the page.
   let treeChoice = $state<boolean | null>(null);
   let width = $state(1280);
-  // The right panel: `choice` is the reader's own, null follows the width.
+  // The right panel: open or closed is kept for each of the two layouts.
   const side = $state({
-    choice: null as boolean | null,
+    open: { narrow: false, wide: true },
     tab: "connections" as SideTab,
+    panels: 0,
     close: () => {
-      side.choice = false;
+      side.open = setPanel(side.open, width, false);
       // The button pressed goes away with its panel.
       focusLater("#toggle-details");
     },
   });
   setSide(side);
-  const detailsOpen = $derived(panelShown(side.choice, width));
+  const detailsOpen = $derived(panelShown(side.open, width));
   let palette = $state<ReturnType<typeof Palette>>();
   // The window has no native title bar: the header is it, and these are its buttons.
   const windowDo = (action: "minimize" | "toggleMaximize" | "close") =>
@@ -46,7 +47,7 @@
   const show = (next: View | null) => {
     if (next && (!view || next.seq > view.seq)) {
       if (view && next.repo !== view.repo) notice = projectChange(view.repo, next.repo) ?? "";
-      if (view && next.location_generation !== view.location_generation) side.choice = choiceAfterMove(side.choice, width);
+      if (view && next.location_generation !== view.location_generation) side.open = panelAfterMove(side.open, width);
       view = next;
     }
   };
@@ -94,9 +95,12 @@
       const folder = view.folder_path;
       tick().then(() => {
         if (view?.history_move === move && view.repo === repository && view.folder_path === folder) {
+          // The heading of the page the place shows: its list, or the thing opened from it.
           const target = screen === "code" ? (view.history_inspector ? "#detail-title" : "#results-title")
             : screen === "knowledge" ? (view.history_inspector ? "#note-title" : "#notes-title")
-            : screen === "changes" ? "#changes-title" : screen === "vault" ? "#vault-list-title" : "#areas-title";
+            : screen === "changes" ? "#changes-title"
+            : screen === "vault" ? (view.vault_path ? "#vault-note-title" : "#vault-list-title")
+            : view.selected_area ? "#area-title" : "#areas-title";
           (document.querySelector<HTMLElement>(target) ?? document.querySelector<HTMLElement>("#workspace"))?.focus();
         }
       });
@@ -122,7 +126,6 @@
       return;
     }
     if (vault) {
-      treeChoice = true;
       call("vault_search", { text });
       return;
     }
@@ -211,12 +214,6 @@
     treeChoice = on;
     focusLater(on ? "#hide-left" : "#show-left");
   }
-  // Back from a note to its row, or to the list's heading.
-  function toList() {
-    treeChoice = true;
-    const row = "#tree .v-row[aria-pressed='true']";
-    focusLater(document.querySelector(row) ? row : document.querySelector("#vault-list-title") ? "#vault-list-title" : "#zone-all");
-  }
   const tabTitle = (tab: View["tabs"][number]) => {
     const name = views.find(([id]) => id === tab.screen)?.[1] ?? tab.screen;
     return tab.label ? `${name}: ${tab.label}` : name;
@@ -254,6 +251,10 @@
       ? `Definition ${view.detail.state === "done" ? (view.detail.data?.anchors?.[0]?.status ?? "") : view.detail.state}.`
       : view.search.state === "done" ? `${view.search.data?.total ?? 0} results.` : `Search ${view.search.state}.`;
     if (vault) {
+      const note = view.vault_note;
+      if (view.vault_path) {
+        return note.state === "done" ? "Note shown." : note.state === "failed" ? `${note.error}: ${note.message}` : `Note ${note.state}.`;
+      }
       const list = view.vault_list;
       return list.state === "done" ? `${list.data.total} notes.`
         : list.state === "failed" ? `${list.error}: ${list.message}` : `Notes ${list.state}.`;
@@ -283,7 +284,7 @@
 {/snippet}
 
 <Palette bind:this={palette} canNotes={openable} canCode={!!view?.repo && ready}
-  search={(text, mode) => { if (mode === null) treeChoice = true; call("tab_search", { text, mode, newTab: true }); }} />
+  search={(text, mode) => call("tab_search", { text, mode, newTab: true })} />
 
 <nav class="rail" aria-label="Search and settings" data-tauri-drag-region>
   <button id="nav-search" title="Search (Ctrl+K)" aria-label="Search" disabled={!openable} onclick={() => palette?.open()}><Icon name="search" /></button>
@@ -309,7 +310,7 @@
     {/each}
     </div>
     <button id="tab-new" class="icon" title="New tab (Ctrl+T)" aria-label="New tab" onclick={newTab}>+</button>
-    <button id="toggle-details" class="icon grow-left" title="Show or hide details" aria-label="Show or hide details" aria-pressed={detailsOpen} onclick={() => (side.choice = !detailsOpen)}><Icon name="panel-right" /></button>
+    <button id="toggle-details" class="icon grow-left" title="Show or hide details" aria-label="Show or hide details" aria-pressed={detailsOpen} disabled={!side.panels} onclick={() => (side.open = setPanel(side.open, width, !detailsOpen))}><Icon name="panel-right" /></button>
   </div>
 {/if}
 
@@ -405,7 +406,7 @@
 <div class="tabarea" class:no-details={!detailsOpen} class:overlay={overlays(width)}>
 {#if view && vault}
   <main id="workspace" tabindex="-1">
-    {#key view.folder_path}<Vault {view} {call} {toList} />{/key}
+    {#key view.folder_path}<Vault {view} {call} />{/key}
   </main>
 {:else if view && ready}
   {#if strip && view.repo}
@@ -429,11 +430,11 @@
       <p>Choose a project on the left.</p>
     {:else}
       {#if screen === "code"}
-        {#key view.repo}<Code {view} {call} {copy} follow={view.history_inspector} openNote={openLinked} />{/key}
+        {#key view.repo}<Code {view} {call} {copy} openNote={openLinked} />{/key}
       {:else if screen === "changes"}
         {#key view.repo}<Changes {view} {call} {copy} open={openTouched} />{/key}
       {:else if screen === "knowledge"}
-        {#key view.repo}<Knowledge {view} {call} {copy} {filters} {filter} follow={view.history_inspector} {toDefinition} />{/key}
+        {#key view.repo}<Knowledge {view} {call} {copy} {filters} {filter} {toDefinition} />{/key}
       {:else if view.map.state === "done"}
         {#if listedMap(view.map)}
           {#key view.repo}<Overview map={view.map.data} list={view.map.list} chosen={view.selected_area} {call} />{/key}

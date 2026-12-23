@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use riltra_desktop::session::{
-    self, Cmd, CodeTab, Config, FolderState, Mode, NoteBy, NoteQuery, NoteRef, Panel, Pick, Place,
-    Scope, Screen, Target, VaultRef, View,
+    self, Changeset, Cmd, CodeTab, Config, FolderState, Mode, NoteBy, NoteQuery, NoteRef, Panel,
+    Pick, Place, Scope, Screen, Target, VaultRef, View,
 };
 use riltra_desktop::sidecar::{Launch, Sidecar};
 use riltra_desktop::verdict::{IndexState, Repair};
@@ -4128,5 +4128,107 @@ async fn the_notes_row_shows_the_list_instead_of_the_note() {
     .await;
     app.send(Cmd::Navigate(Screen::Vault));
     app.quiet().await;
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changes_row_leaves_a_compare_behind() {
+    let fx = Fixture::new("changes-root");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.send(Cmd::Navigate(Screen::Changes));
+    app.until("changes", both_done).await;
+    let compared = |v: &View| {
+        both_done(v)
+            && v.changeset
+                .as_ref()
+                .is_some_and(|c| c.scope == Scope::Compare)
+    };
+    let root = Cmd::OpenProject {
+        repo: "one".into(),
+        screen: Screen::Changes,
+    };
+    let all = Some(Changeset {
+        scope: Scope::All,
+        base: None,
+    });
+
+    // From another screen of the same project.
+    app.send(changes(Scope::Compare, Some("HEAD")));
+    app.until("compare", compared).await;
+    app.send(Cmd::Navigate(Screen::Code));
+    app.until("code", |v| v.screen == Screen::Code).await;
+    app.send(root);
+    let v = app
+        .until("changes again", |v| {
+            v.screen == Screen::Changes && both_done(v)
+        })
+        .await;
+    assert_eq!(v.changeset, all);
+
+    // From the Changes screen itself the row is not dead, and Back returns the compare.
+    app.send(changes(Scope::Compare, Some("HEAD")));
+    app.until("compare", compared).await;
+    app.send(Cmd::OpenProject {
+        repo: "one".into(),
+        screen: Screen::Changes,
+    });
+    let v = app
+        .until("the root", |v| both_done(v) && v.changeset == all)
+        .await;
+    assert!(v.can_go_back);
+    app.send(Cmd::Back);
+    app.until("the compare", compared).await;
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_already_shown_adds_no_history() {
+    let fx = Fixture::new("same-list");
+    fx.vault("home", "notes", &[("Wiki/a.md", "# A\n")]);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.send(Cmd::Navigate(Screen::Vault));
+    app.until("vault", |v| answered(&v.vault_list)).await;
+
+    // Asked twice, each filter and search is one place to go back over.
+    for cmd in [
+        || Cmd::VaultZone(Some("Wiki".into())),
+        || Cmd::VaultSearch("A".into()),
+    ] {
+        let mut last = None;
+        for _ in 0..2 {
+            app.send(cmd());
+            let v = app
+                .until("the list", |v| {
+                    matches!(&v.vault_list, Panel::Done { list, .. } if Some(*list) != last)
+                        && (v.vault_query.zone.is_some() || v.vault_query.text.is_some())
+                })
+                .await;
+            last = Some(done(&v.vault_list).0);
+        }
+    }
+    app.send(Cmd::Back);
+    let v = app
+        .until("one step back", |v| {
+            v.history_move > 0 && answered(&v.vault_list)
+        })
+        .await;
+    assert_eq!(
+        (v.vault_query.zone.as_deref(), v.vault_query.text.as_deref()),
+        (Some("Wiki"), None)
+    );
+    app.send(Cmd::Back);
+    let v = app
+        .until("two steps back", |v| {
+            v.vault_query.zone.is_none() && answered(&v.vault_list)
+        })
+        .await;
+    assert_eq!(v.vault_query.text, None);
     app.stop().await;
 }

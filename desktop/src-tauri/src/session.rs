@@ -803,6 +803,11 @@ impl<E: Fn(View)> Session<E> {
         let deeper = match screen {
             Screen::Overview => self.view.selected_area.is_some(),
             Screen::Knowledge => self.note_selector.is_some() || self.view.note_binding.is_some(),
+            Screen::Changes => self
+                .view
+                .changeset
+                .as_ref()
+                .is_some_and(|c| c.scope != Scope::All),
             _ => false,
         };
         if !other && !deeper && self.view.screen == screen {
@@ -817,6 +822,11 @@ impl<E: Fn(View)> Session<E> {
                 self.drop_panels(&OF_NOTE).await;
                 self.note_selector = None;
                 self.view.note_binding = None;
+            }
+            // Without a changeset `go` asks for the root one.
+            Screen::Changes if deeper => {
+                self.drop_panels(&[Target::Changes, Target::Checks]).await;
+                self.view.changeset = None;
             }
             _ => {}
         }
@@ -1246,13 +1256,18 @@ impl<E: Fn(View)> Session<E> {
         if !self.reachable(Screen::Vault) {
             return;
         }
-        // The same query is asked again too.
+        // The list already shown is asked again, but is not a new place to go back over.
+        let same = self.view.screen == Screen::Vault
+            && self.view.vault_path.is_none()
+            && self.view.vault_query == query;
         self.drop_panels(&[Target::VaultList, Target::VaultNote, Target::VaultLinks])
             .await;
         self.view.vault_path = None;
         self.view.vault_query = query;
         self.vault_page = Page::default();
-        self.remember(Screen::Vault, false);
+        if !same {
+            self.remember(Screen::Vault, false);
+        }
         self.ask_vault();
         self.publish();
     }

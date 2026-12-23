@@ -113,3 +113,12 @@ export function folderCardShown(view: FolderNow & { screen: string; vault_status
   if (view.screen !== "vault" || view.folder.state !== "empty") return true;
   return view.vault_status.state === "failed" && view.vault_status.error === "vault_missing";
 }
+
+/** Back, Forward and a tab switch aim focus at the page's heading. An Overview page has its
+ *  heading only once the map is back, so focus waits on the page for it. `at` is the place
+ *  waited for: the location generation changes with every move, project and folder. */
+export function headingWait(at: number, now: { location_generation: number; map: { state: string } }, onPage: boolean, heading: boolean): "wait" | "focus" | "drop" {
+  if (now.location_generation !== at || !onPage) return "drop";
+  if (heading) return "focus";
+  return now.map.state === "queued" || now.map.state === "loading" ? "wait" : "drop";
+}

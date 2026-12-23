@@ -8,7 +8,7 @@
   import Code from "./Code.svelte";
   import Icon from "./Icon.svelte";
   import Knowledge from "./Knowledge.svelte";
-  import { closesSettings, crumbs, folderCardShown, opens, overlays, panelAfterMove, panelShown, projectChange, screenNames, setPanel, type Crumb } from "./nav";
+  import { closesSettings, crumbs, folderCardShown, headingWait, opens, overlays, panelAfterMove, panelShown, projectChange, screenNames, setPanel, type Crumb } from "./nav";
   import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
   import Palette from "./Palette.svelte";
@@ -77,6 +77,7 @@
   let filters = $state<NoteFilters>({ kind: null, archived: false, superseded: false, retracted: false });
   let lastHistoryMove = 0;
   let lastScreen: View["screen"] | null = null;
+  let awaited: { at: number; target: string } | null = null;
   $effect(() => {
     if (view && (view.history_move !== lastHistoryMove || view.screen !== lastScreen)) {
       lastScreen = view.screen;
@@ -92,6 +93,8 @@
       const move = view.history_move;
       const repository = view.repo;
       const folder = view.folder_path;
+      const at = view.location_generation;
+      awaited = null;
       tick().then(() => {
         if (view?.history_move === move && view.repo === repository && view.folder_path === folder) {
           // The heading of the page the place shows: its list, or the thing opened from it.
@@ -100,10 +103,24 @@
             : screen === "changes" ? "#changes-title"
             : screen === "vault" ? (view.vault_path ? "#vault-note-title" : "#vault-list-title")
             : view.selected_area ? "#area-title" : "#areas-title";
-          (document.querySelector<HTMLElement>(target) ?? document.querySelector<HTMLElement>("#workspace"))?.focus();
+          const heading = document.querySelector<HTMLElement>(target);
+          (heading ?? document.querySelector<HTMLElement>("#workspace"))?.focus();
+          if (!heading) awaited = { at, target };
         }
       });
     }
+  });
+  $effect(() => {
+    const now = view;
+    if (!now) return;
+    // Its tick follows the one above, which has moved focus for this snapshot.
+    tick().then(() => {
+      if (!awaited) return;
+      const heading = document.querySelector<HTMLElement>(awaited.target);
+      const next = headingWait(awaited.at, now, document.activeElement?.id === "workspace", !!heading);
+      if (next === "focus") heading?.focus();
+      if (next !== "wait") awaited = null;
+    });
   });
   const notes = $derived(screen === "knowledge");
 

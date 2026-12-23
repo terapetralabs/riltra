@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canOpen, closesSettings, crumbs, folderCardShown, formKey, opens, overlays, panelAfterMove, panelShown, projectChange, setPanel, wantsTab } from "./src/nav.ts";
+import { canOpen, closesSettings, crumbs, folderCardShown, formKey, headingWait, opens, overlays, panelAfterMove, panelShown, projectChange, setPanel, wantsTab } from "./src/nav.ts";
 
 test("only a switch from one project to another is said", () => {
   assert.equal(projectChange(null, "a"), null);
@@ -151,4 +151,17 @@ test("the folder card stands where the folder cannot be used, and on the empty f
     assert.equal(card(state, "vault", missing), true, state);
     assert.equal(card(state, "overview"), true, state);
   }
+});
+
+test("focus waits for a heading only while the map is on its way and the reader stays", () => {
+  const at = 7;
+  const now = (map, location_generation = at) => ({ location_generation, map: { state: map } });
+  assert.equal(headingWait(at, now("queued"), true, false), "wait");
+  assert.equal(headingWait(at, now("loading"), true, false), "wait");
+  assert.equal(headingWait(at, now("done"), true, true), "focus");
+  // No heading will come: the load failed or stopped, or the report lists no areas.
+  for (const state of ["failed", "cancelled", "timed-out", "done"]) assert.equal(headingWait(at, now(state), true, false), "drop", state);
+  // Another place, project or folder, or focus moved by the reader: nothing is taken from them.
+  assert.equal(headingWait(at, now("done", at + 1), true, true), "drop");
+  assert.equal(headingWait(at, now("done"), false, true), "drop");
 });

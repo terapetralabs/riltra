@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
+  import Side from "./Side.svelte";
   import type { Area } from "./types";
   import { focusLater } from "./words";
 
@@ -25,8 +26,17 @@
     focusLater("#area-title");
   }
   const back = () => focusLater(`[data-area="${CSS.escape(chosen ?? "")}"]`);
+  // What the report leaves out, in the core's own keys.
+  const leftOut = $derived([
+    map.omissions.length ? `omissions: ${map.omissions.length}` : "",
+    map.completeness.proven_complete === false ? "proven_complete: false" : "",
+  ].filter(Boolean).join(" · "));
   const n = (value: number | boolean | null) => (value === null ? "unavailable" : String(value));
 </script>
+
+{#snippet partial(middle = false)}
+  {#if leftOut}<p class={["warn", middle && "when-closed"]}>{leftOut}</p>{/if}
+{/snippet}
 
 <div class="overview cols">
   <section aria-labelledby="areas-title" class="areas results col">
@@ -55,7 +65,8 @@
     </ul>
   </section>
 
-  <section id="area-view" class="col middle" aria-label="Details">
+  <section id="area-view" class="col middle" aria-label="Area">
+    {@render partial(true)}
     {#if area}
       <button class="back" id="back-areas" onclick={back}>Back to areas</button>
       <h3 class="mono" id="area-title" tabindex="-1">{area.area}</h3>
@@ -70,44 +81,49 @@
       {#each area.hubs as h}
         <p class="mono">{h.name ?? ""} {h.path}:{h.line}<br /><span class="muted">{h.kind}, inbound_proven {h.inbound_proven}</span></p>
       {:else}<p class="muted">None reported.</p>{/each}
-
-      <h4>Proven relations</h4>
-      {#if incompatible}
-        <p class="muted">Withheld: graph_proof incompatible.</p>
-      {:else}
-        {#each links as l}
-          <p class="mono">{l.from} → {l.to}<br /><span class="muted">{l.kind} × {l.count}</span></p>
-        {:else}<p class="muted">No proven links for this area in this report.</p>{/each}
-
-        <label><input type="checkbox" bind:checked={candidates} /> Show name-match candidates</label>
-        {#if candidates}
-          {#each nameMatches as l}
-            <p class="mono">{l.from} → {l.to}<br /><span class="muted">{l.basis}, name_matches {l.name_matches}</span></p>
-          {:else}<p class="muted">No candidates for this area.</p>{/each}
-        {/if}
-      {/if}
     {:else}
       <p class="muted">Select an area.</p>
     {/if}
   </section>
 
-  <aside class="col" aria-label="Report">
-    {#if map.omissions.length}
-      <h3>Omissions</h3>
-      <ul>
-        {#each map.omissions as o}
-          <li>{o.section}: {o.reason}, {o.omitted_count === null ? "Omitted count unavailable" : o.omitted_count}</li>
-        {/each}
-      </ul>
-    {/if}
-    <h4>Report</h4>
-    <dl>
-      <dt>snapshot</dt><dd>{map.snapshot.status} (id {n(map.snapshot.id)})</dd>
-      <dt>graph_proof</dt><dd>{map.graph_proof ?? "unavailable"}</dd>
-      <dt>edges read / total</dt><dd>{n(map.completeness.edges_read)} / {n(map.completeness.edges_total)}</dd>
-      <dt>proven_total</dt><dd>{n(map.completeness.proven_total)}</dd>
-      <dt>proven_complete</dt><dd>{n(map.completeness.proven_complete)}</dd>
-    </dl>
-    <p class="muted">{map.note}</p>
-  </aside>
+  <Side label="Report" tabs={!!area}>
+    {#snippet head()}{@render partial()}{/snippet}
+    {#snippet children(tab)}
+      {#if area && tab === "connections"}
+        <h4>Proven relations</h4>
+        {#if incompatible}
+          <p class="muted">Withheld: graph_proof incompatible.</p>
+        {:else}
+          {#each links as l}
+            <p class="mono">{l.from} → {l.to}<br /><span class="muted">{l.kind} × {l.count}</span></p>
+          {:else}<p class="muted">No proven links for this area in this report.</p>{/each}
+
+          <label><input type="checkbox" bind:checked={candidates} /> Show name-match candidates</label>
+          {#if candidates}
+            {#each nameMatches as l}
+              <p class="mono">{l.from} → {l.to}<br /><span class="muted">{l.basis}, name_matches {l.name_matches}</span></p>
+            {:else}<p class="muted">No candidates for this area.</p>{/each}
+          {/if}
+        {/if}
+      {:else}
+        {#if map.omissions.length}
+          <h3>Omissions</h3>
+          <ul>
+            {#each map.omissions as o}
+              <li>{o.section}: {o.reason}, {o.omitted_count === null ? "Omitted count unavailable" : o.omitted_count}</li>
+            {/each}
+          </ul>
+        {/if}
+        <h4>Report</h4>
+        <dl>
+          <dt>snapshot</dt><dd>{map.snapshot.status} (id {n(map.snapshot.id)})</dd>
+          <dt>graph_proof</dt><dd>{map.graph_proof ?? "unavailable"}</dd>
+          <dt>edges read / total</dt><dd>{n(map.completeness.edges_read)} / {n(map.completeness.edges_total)}</dd>
+          <dt>proven_total</dt><dd>{n(map.completeness.proven_total)}</dd>
+          <dt>proven_complete</dt><dd>{n(map.completeness.proven_complete)}</dd>
+        </dl>
+        <p class="muted">{map.note}</p>
+      {/if}
+    {/snippet}
+  </Side>
 </div>

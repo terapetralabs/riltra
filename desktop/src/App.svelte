@@ -8,10 +8,11 @@
   import Code from "./Code.svelte";
   import Icon from "./Icon.svelte";
   import Knowledge from "./Knowledge.svelte";
-  import { projectChange } from "./nav";
+  import { choiceAfterMove, overlays, panelShown, projectChange } from "./nav";
   import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
   import Palette from "./Palette.svelte";
+  import { setSide, type SideTab } from "./Side.svelte";
   import Tree from "./Tree.svelte";
   import Vault from "./Vault.svelte";
   import type { NoteFilters, NoteQuery, View } from "./types";
@@ -25,7 +26,18 @@
   // The explorer starts closed where there is no room beside the page.
   let treeChoice = $state<boolean | null>(null);
   let width = $state(1280);
-  let detailsOpen = $state(true);
+  // The right panel: `choice` is the reader's own, null follows the width.
+  const side = $state({
+    choice: null as boolean | null,
+    tab: "connections" as SideTab,
+    close: () => {
+      side.choice = false;
+      // The button pressed goes away with its panel.
+      focusLater("#toggle-details");
+    },
+  });
+  setSide(side);
+  const detailsOpen = $derived(panelShown(side.choice, width));
   let palette = $state<ReturnType<typeof Palette>>();
   // The window has no native title bar: the header is it, and these are its buttons.
   const windowDo = (action: "minimize" | "toggleMaximize" | "close") =>
@@ -34,6 +46,7 @@
   const show = (next: View | null) => {
     if (next && (!view || next.seq > view.seq)) {
       if (view && next.repo !== view.repo) notice = projectChange(view.repo, next.repo) ?? "";
+      if (view && next.location_generation !== view.location_generation) side.choice = choiceAfterMove(side.choice, width);
       view = next;
     }
   };
@@ -296,9 +309,7 @@
     {/each}
     </div>
     <button id="tab-new" class="icon" title="New tab (Ctrl+T)" aria-label="New tab" onclick={newTab}>+</button>
-    {#if screen === "code" || screen === "knowledge"}
-      <button id="toggle-details" class="icon grow-left" title="Show or hide details" aria-label="Show or hide details" aria-pressed={detailsOpen} onclick={() => (detailsOpen = !detailsOpen)}><Icon name="panel-right" /></button>
-    {/if}
+    <button id="toggle-details" class="icon grow-left" title="Show or hide details" aria-label="Show or hide details" aria-pressed={detailsOpen} onclick={() => (side.choice = !detailsOpen)}><Icon name="panel-right" /></button>
   </div>
 {/if}
 
@@ -391,7 +402,7 @@
   </section>
 {/if}
 
-<div class="tabarea" class:no-details={!detailsOpen}>
+<div class="tabarea" class:no-details={!detailsOpen} class:overlay={overlays(width)}>
 {#if view && vault}
   <main id="workspace" tabindex="-1">
     {#key view.folder_path}<Vault {view} {call} {toList} />{/key}

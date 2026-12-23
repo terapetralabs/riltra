@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
   import { tick, untrack } from "svelte";
+  import Side from "./Side.svelte";
   import Waiting from "./Waiting.svelte";
   import { bindingOf, definitionPending, noteError, notesEmpty } from "./notes";
   import type { NoteFilters, View } from "./types";
@@ -98,6 +99,16 @@
   }
 </script>
 
+<!-- Shown in the panel, and in the middle when the panel is closed. -->
+{#snippet freshness(id?: string, middle = false)}
+  <ul {id} class={["muted", middle && "when-closed"]}>
+    {#each note.evidence as e}
+      <li><bdi class="mono path">{e.path}</bdi> · {e.freshness.status} {e.freshness.reason ?? ""}</li>
+    {/each}
+    {#if binding}<li>binding {binding.freshness} {binding.freshness_reason ?? ""}</li>{/if}
+  </ul>
+{/snippet}
+
 <!-- Without a note there is nothing to give way to. -->
 <div class="code cols" class:away={away && view.note.state !== "idle"}>
   <section class="results col" aria-labelledby="notes-title">
@@ -189,13 +200,7 @@
           {/if}
         </p>
 
-        <!-- The details panel holds these too: closing it must not hide how fresh they are. -->
-        <ul id="note-freshness" class="when-closed muted">
-          {#each note.evidence as e}
-            <li><bdi class="mono path">{e.path}</bdi> · {e.freshness.status} {e.freshness.reason ?? ""}</li>
-          {/each}
-          {#if binding}<li>binding {binding.freshness} {binding.freshness_reason ?? ""}</li>{/if}
-        </ul>
+        {@render freshness("note-freshness", true)}
 
         <div id="note-body" class="note-text" dir="auto">{note.body}</div>
 
@@ -216,91 +221,96 @@
 
         </div>
 
-        <aside class="col" aria-label="Details">
-        <dl id="note-meta">
-          <dt>id</dt><dd class="mono">{note.id}</dd>
-          <dt>revision</dt><dd>{note.revision}</dd>
-          <dt>kind</dt><dd>{note.kind}</dd>
-          <dt>status</dt><dd>{note.status}</dd>
-          <dt>confirm_state</dt><dd>{note.confirm_state ?? "not reported"}</dd>
-          <dt>verification</dt><dd>{note.verification}</dd>
-          <dt>support</dt><dd>{note.support}</dd>
-          <dt>author</dt><dd><bdi>{note.author}</bdi></dd>
-          <dt>date</dt><dd>{day(note.created_unix)}</dd>
-        </dl>
-
-        <div id="note-evidence">
-          <h3>Evidence</h3>
-          <ul>
-            {#each note.evidence as e}
-              <li class="edge">
-                <bdi class="mono path">{e.path}</bdi>
-                <div class="muted">
-                  {e.byte_start == null ? "whole file" : `bytes ${e.byte_start}–${e.byte_end}`}
-                  · {e.freshness.status} {e.freshness.reason ?? ""}
-                </div>
-                <button aria-label={`Copy path ${place(e)}`} onclick={() => copy(place(e))}>Copy path</button>
-              </li>
-            {:else}
-              <li class="muted">No evidence on this revision.</li>
-            {/each}
-          </ul>
-        </div>
-
-        <div id="note-relations">
-          <h3>Relations</h3>
-          {#each sides as { target, label, end }}
-            {@const panel = view[target]}
-            <h4>{label}</h4>
-            {#if panel.state !== "done"}
-              <Waiting {panel} name={target} {label} {call} retry={() => call("again", { target })} />
-            {:else}
-              {@const rows = panel.data.result.relations}
-              {#if panel.data.pagination.truncated}
-                <p class="muted">showing {rows.length} of {panel.data.pagination.total}</p>
-              {/if}
-              <ul>
-                {#each rows as relation, i}
-                  <li class="edge">
-                    {relation.kind} · <span class="mono">{relation[`${end}_id`]}</span> revision {relation[`${end}_revision`]}
-                    {#if relation.confirm_state}· {relation.confirm_state}{/if}
-                    {#if relation.retracted}· retracted{/if}
-                    <div class="note-text muted" dir="auto">{relation.rationale}</div>
-                    <button
-                      aria-label={`Open ${relation[`${end}_id`]} revision ${relation[`${end}_revision`]}`}
-                      onclick={() => open(target, panel.list, i)}
-                    >Open</button>
-                  </li>
+        <Side label="Details" tabs>
+          {#snippet head()}{@render freshness()}{/snippet}
+          {#snippet children(tab)}
+            {#if tab === "connections"}
+              <div id="note-binding">
+                <h3>Code binding</h3>
+                {#if binding}
+                  <p>
+                    <bdi class="mono path">{at(binding.anchor)}</bdi>
+                    <button onclick={() => copy(at(binding.anchor))}>Copy anchor</button>
+                  </p>
+                  <p class="muted">
+                    {binding.relation} · binding {binding.freshness} {binding.freshness_reason ?? ""}
+                    · {binding.verification}{#if binding.retracted} · retracted{/if}
+                  </p>
+                  <button id="back-definition" onclick={toDefinition}>Back to definition</button>
+                {:else if view.note_binding != null}
+                  <!-- A definition still on its way says nothing about the binding yet. -->
+                  {#if !definitionPending(view.detail)}
+                    <p class="muted">Binding not in the definition shown. Open the note from the definition again.</p>
+                  {/if}
                 {:else}
-                  <li class="muted">No relations returned.</li>
-                {/each}
-              </ul>
-            {/if}
-          {/each}
-        </div>
+                  <p class="muted">Code bindings of a note are not available from this core.</p>
+                {/if}
+              </div>
 
-        <div id="note-binding">
-          <h3>Code binding</h3>
-          {#if binding}
-            <p>
-              <bdi class="mono path">{at(binding.anchor)}</bdi>
-              <button onclick={() => copy(at(binding.anchor))}>Copy anchor</button>
-            </p>
-            <p class="muted">
-              {binding.relation} · binding {binding.freshness} {binding.freshness_reason ?? ""}
-              · {binding.verification}{#if binding.retracted} · retracted{/if}
-            </p>
-            <button id="back-definition" onclick={toDefinition}>Back to definition</button>
-          {:else if view.note_binding != null}
-            <!-- A definition still on its way says nothing about the binding yet. -->
-            {#if !definitionPending(view.detail)}
-              <p class="muted">Binding not in the definition shown. Open the note from the definition again.</p>
+              <div id="note-relations">
+                <h3>Relations</h3>
+                {#each sides as { target, label, end }}
+                  {@const panel = view[target]}
+                  <h4>{label}</h4>
+                  {#if panel.state !== "done"}
+                    <Waiting {panel} name={target} {label} {call} retry={() => call("again", { target })} />
+                  {:else}
+                    {@const rows = panel.data.result.relations}
+                    {#if panel.data.pagination.truncated}
+                      <p class="muted">showing {rows.length} of {panel.data.pagination.total}</p>
+                    {/if}
+                    <ul>
+                      {#each rows as relation, i}
+                        <li class="edge">
+                          {relation.kind} · <span class="mono">{relation[`${end}_id`]}</span> revision {relation[`${end}_revision`]}
+                          {#if relation.confirm_state}· {relation.confirm_state}{/if}
+                          {#if relation.retracted}· retracted{/if}
+                          <div class="note-text muted" dir="auto">{relation.rationale}</div>
+                          <button
+                            aria-label={`Open ${relation[`${end}_id`]} revision ${relation[`${end}_revision`]}`}
+                            onclick={() => open(target, panel.list, i)}
+                          >Open</button>
+                        </li>
+                      {:else}
+                        <li class="muted">No relations returned.</li>
+                      {/each}
+                    </ul>
+                  {/if}
+                {/each}
+              </div>
+            {:else}
+              <dl id="note-meta">
+                <dt>id</dt><dd class="mono">{note.id}</dd>
+                <dt>revision</dt><dd>{note.revision}</dd>
+                <dt>kind</dt><dd>{note.kind}</dd>
+                <dt>status</dt><dd>{note.status}</dd>
+                <dt>confirm_state</dt><dd>{note.confirm_state ?? "not reported"}</dd>
+                <dt>verification</dt><dd>{note.verification}</dd>
+                <dt>support</dt><dd>{note.support}</dd>
+                <dt>author</dt><dd><bdi>{note.author}</bdi></dd>
+                <dt>date</dt><dd>{day(note.created_unix)}</dd>
+              </dl>
+
+              <div id="note-evidence">
+                <h3>Evidence</h3>
+                <ul>
+                  {#each note.evidence as e}
+                    <li class="edge">
+                      <bdi class="mono path">{e.path}</bdi>
+                      <div class="muted">
+                        {e.byte_start == null ? "whole file" : `bytes ${e.byte_start}–${e.byte_end}`}
+                        · {e.freshness.status} {e.freshness.reason ?? ""}
+                      </div>
+                      <button aria-label={`Copy path ${place(e)}`} onclick={() => copy(place(e))}>Copy path</button>
+                    </li>
+                  {:else}
+                    <li class="muted">No evidence on this revision.</li>
+                  {/each}
+                </ul>
+              </div>
             {/if}
-          {:else}
-            <p class="muted">Code bindings of a note are not available from this core.</p>
-          {/if}
-        </div>
-        </aside>
+          {/snippet}
+        </Side>
         </div>
       {/if}
     </section>

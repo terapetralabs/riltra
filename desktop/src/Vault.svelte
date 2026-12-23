@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-  import Icon from "./Icon.svelte";
+  import Side from "./Side.svelte";
   import Waiting from "./Waiting.svelte";
   import type { Panel, View } from "./types";
   import { focusLater } from "./words";
@@ -29,19 +29,9 @@
     key === "props_readable" ? value === false : Array.isArray(value) ? value.length > 0 : value === true;
   const alerts = $derived(note ? warnings.filter((key) => raised(key, note[key])) : []);
 
-  // Below 760 px the details start closed.
-  let width = $state(1280);
-  let rightChoice = $state<boolean | null>(null);
-  const rightOpen = $derived(rightChoice ?? width >= 760);
-
   function open(from: "link" | "backlink", list: number, index: number, path = 0) {
     call("vault_open", { from, list, index, path });
     focusLater("#vault-note-title");
-  }
-  function toggle(on: boolean) {
-    rightChoice = on;
-    // The button pressed goes away with its panel; focus lands on its counterpart.
-    focusLater(on ? "#hide-right" : "#show-right");
   }
   function escape(event: KeyboardEvent) {
     // A dialog closes itself on Escape: that key is not the note's.
@@ -52,15 +42,19 @@
   }
 </script>
 
-<svelte:window bind:innerWidth={width} onkeydown={escape} />
+<svelte:window onkeydown={escape} />
 
-<div class="vault no-left" class:no-right={!rightOpen}>
+<!-- Shown in the panel, and in the middle when the panel is closed. -->
+{#snippet raisedList(id?: string, middle = false)}
+  {#if alerts.length}
+    <ul {id} class={["v-warnings warn", middle && "when-closed"]}>
+      {#each alerts as key}<li>{key}: <bdi>{shown(note[key])}</bdi></li>{/each}
+    </ul>
+  {/if}
+{/snippet}
+
+<div class="vault">
   <section class="v-main" aria-label="Note">
-    {#if !rightOpen}
-      <div class="v-bar">
-        <button id="show-right" class="icon v-end" title="Show details" aria-label="Show details" onclick={() => toggle(true)}><Icon name="panel-right" /></button>
-      </div>
-    {/if}
     <div class="v-read">
       {#if missing}
         <Waiting panel={view.vault_status} name="vaultstatus" label="Notes" {call} />
@@ -69,6 +63,7 @@
       {:else}
         <h2 id="vault-note-title" tabindex="-1">{#if note}<bdi>{note.title}</bdi>{:else}Note{/if}</h2>
         {#if note}
+          {@render raisedList(undefined, true)}
           <div id="vault-content" class="note-text" dir="auto">{note.content}</div>
         {:else}
           <Waiting panel={view.vault_note} name="vaultnote" label="Note" {call} retry={again("vaultnote")} />
@@ -77,27 +72,12 @@
     </div>
   </section>
 
-  {#if rightOpen}
-    <aside class="v-detail" aria-label="Details">
-      <div class="v-bar">
-        <h2>Details</h2>
-        <button id="hide-right" class="icon v-end" title="Hide details panel" aria-label="Hide details panel" onclick={() => toggle(false)}><Icon name="panel-right" /></button>
-      </div>
+  <Side extra="v-detail" label="Details" tabs={!!view.vault_path}>
+    {#snippet head()}{@render raisedList("vault-warnings")}{/snippet}
+    {#snippet children(tab)}
       {#if !view.vault_path}
         <p class="muted">Open a note to see its details.</p>
-      {:else}
-        {#if note}
-          {#if alerts.length}
-            <ul id="vault-warnings" class="v-warnings warn">
-              {#each alerts as key}<li>{key}: <bdi>{shown(note[key])}</bdi></li>{/each}
-            </ul>
-          {/if}
-          <dl class="v-facts">
-            {#each main as key}
-              <dt>{key}</dt><dd><bdi>{shown(note[key])}</bdi></dd>
-            {/each}
-          </dl>
-        {/if}
+      {:else if tab === "connections"}
         {#if links}
           <h3>Links</h3>
           <ul>
@@ -124,17 +104,21 @@
         {:else}
           <Waiting panel={view.vault_links} name="vaultlinks" label="Links" {call} retry={again("vaultlinks")} />
         {/if}
-        {#if note}
-          <details>
-            <summary>Technical details</summary>
-            <dl class="v-facts">
-              {#each fields(note, ["content", ...main, ...alerts]) as [key, value]}
-                <dt>{key}</dt><dd><bdi>{shown(value)}</bdi></dd>
-              {/each}
-            </dl>
-          </details>
-        {/if}
+      {:else if note}
+        <dl class="v-facts">
+          {#each main as key}
+            <dt>{key}</dt><dd><bdi>{shown(note[key])}</bdi></dd>
+          {/each}
+        </dl>
+        <details>
+          <summary>Technical details</summary>
+          <dl class="v-facts">
+            {#each fields(note, ["content", ...main, ...alerts]) as [key, value]}
+              <dt>{key}</dt><dd><bdi>{shown(value)}</bdi></dd>
+            {/each}
+          </dl>
+        </details>
       {/if}
-    </aside>
-  {/if}
+    {/snippet}
+  </Side>
 </div>

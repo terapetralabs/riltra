@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
   import { untrack } from "svelte";
+  import Side from "./Side.svelte";
   import Waiting from "./Waiting.svelte";
   import type { Panel, View } from "./types";
   import { indexWords } from "./words";
@@ -52,6 +53,12 @@
   const freshness = (report: any) =>
     `${report.index_freshness.status}${report.index_freshness.reasons.length ? ` (${report.index_freshness.reasons.join(", ")})` : ""}`;
 </script>
+
+{#snippet limitRows()}
+  {#each checks.coverage_limits as l}
+    <li class="edge">{l.limit} × {l.count}{#if l.paths.length}{" "}<span class="muted mono">{l.paths.join(", ")}</span>{/if}</li>
+  {/each}
+{/snippet}
 
 <div class="changes cols">
   <section class="results col" aria-labelledby="changes-title">
@@ -122,6 +129,14 @@
       <Waiting panel={view.checks} name="checks" label="Test candidates" {call} />
     {:else if checks}
       <p id="checks-state" class="muted">index_freshness: {freshness(checks)} · graph_proof: {checks.graph_proof} · loaded {loaded(view.checks)}</p>
+      {#if checks.coverage_limits.length || checks.omissions.length}
+        <ul class="when-closed warn">
+          {@render limitRows()}
+          {#each checks.omissions as o}
+            <li class="edge">{o.section}: {o.reason}, {o.omitted_count ?? "Omitted count unavailable"}</li>
+          {/each}
+        </ul>
+      {/if}
       {#if checks.test_candidates.length === 0}
         <p id="no-candidates" class="warn">
           {#if blind}Test candidates unavailable. {indexWords(view.checks.index)}.{:else}No test candidates returned.{/if}
@@ -144,15 +159,11 @@
     {/if}
   </section>
 
-  <aside class="col" aria-label="Coverage">
+  <Side label="Coverage">
     <h4>Coverage</h4>
     {#if checks}
       <p id="traversed">traversed_definitions {checks.changed.traversed_definitions} of total_definitions {checks.changed.total_definitions}</p>
-      <ul id="limits">
-        {#each checks.coverage_limits as l}
-          <li class="edge">{l.limit} × {l.count}{#if l.paths.length}{" "}<span class="muted mono">{l.paths.join(", ")}</span>{/if}</li>
-        {/each}
-      </ul>
+      <ul id="limits">{@render limitRows()}</ul>
       <h4>Omissions</h4>
       {#each checks.omissions as o}
         <p>{o.section}: {o.reason}, {o.omitted_count ?? "Omitted count unavailable"}</p>
@@ -172,5 +183,5 @@
     {:else}
       <p class="muted">Shown with the test candidates.</p>
     {/if}
-  </aside>
+  </Side>
 </div>

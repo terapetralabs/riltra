@@ -2,6 +2,7 @@
 <script lang="ts">
   import Impact from "./Impact.svelte";
   import Relations from "./Relations.svelte";
+  import Side from "./Side.svelte";
   import Waiting from "./Waiting.svelte";
   import type { View } from "./types";
   import { focusLater, indexWords } from "./words";
@@ -76,7 +77,7 @@
         {/each}
       </div>
       <!-- The details panel holds this too: closing it must not hide how fresh the evidence is. -->
-      <p id="detail-freshness" class="when-closed muted">freshness {anchor.context_evidence?.freshness ?? "unavailable"} {anchor.context_evidence?.freshness_reasons?.join(", ")}</p>
+      <p id="detail-freshness" class="when-closed muted">freshness {anchor.context_evidence?.freshness ?? "unavailable"} {anchor.context_evidence?.freshness_reasons?.join(", ")}{#if packet.truncation?.truncated}{" "}· truncated {packet.truncation.reasons.join(", ")}{/if}</p>
       {#if tab === "relations"}
         <Relations {view} {call} />
       {:else if tab === "impact"}
@@ -89,7 +90,7 @@
       {/if}
     </div>
 
-    <aside id="inspector" class="col" aria-label="Evidence">
+    <Side id="inspector" label="Evidence">
       <h3>Evidence</h3>
       <p class="mono">{at(anchor.resolved)} <button id="copy-anchor" onclick={() => copy(at(anchor.resolved))}>Copy anchor</button></p>
       <dl>
@@ -135,6 +136,6 @@
           </ul>
         {/if}
       </div>
-    </aside>
+    </Side>
   </div>
 {/if}

@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -153,7 +153,9 @@
   function shortcut(event: KeyboardEvent) {
     // Under the settings dialog there is no page to drive; its keys stay off the webview.
     if (settings) {
-      if ((event.ctrlKey || event.metaKey) && ["k", "l", "t", "w", "pageup", "pagedown"].includes(event.key.toLowerCase())) event.preventDefault();
+      const key = event.key.toLowerCase();
+      const command = (event.ctrlKey || event.metaKey) && ["k", "l", "t", "w", "pageup", "pagedown", "[", "]"].includes(key);
+      if (command || (event.altKey && ["arrowleft", "arrowright"].includes(key))) event.preventDefault();
       return;
     }
     if (tabKeys(event)) {
@@ -399,7 +401,8 @@
       {#if more}
         <!-- Kept open or closed as the reader left it, until the project or the state changes. -->
         {#key `${view.repo} ${block.kind}`}
-          <details open={block.open}>
+          <!-- Set once, not bound: each snapshot would write the default over the reader's choice. -->
+          <details {@attach (node: HTMLDetailsElement) => { node.open = untrack(() => block.open); }}>
             <summary>{@render tokens()}</summary>
             {#if block.guide?.message}<p>{block.guide.message}</p>{/if}
             {#if block.guide?.command}{@render command(block.guide.command)}{/if}

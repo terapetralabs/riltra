@@ -3967,3 +3967,56 @@ async fn hubs_and_entry_points_open() {
     app.assert_no_foreign_payload();
     app.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_screen_brings_back_its_own_tabs_list() {
+    let fx = Fixture::new("tab-list-project");
+    fx.vault(
+        "home",
+        "notes",
+        &[("Scratch/s.md", "one\n"), ("Wiki/w.md", "two\n")],
+    );
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.send(Cmd::Navigate(Screen::Code));
+    app.until("code", |v| v.screen == Screen::Code).await;
+    app.send(Cmd::TabNew(Screen::Vault));
+    app.until("second tab", |v| v.active == 1 && answered(&v.vault_list))
+        .await;
+    app.send(Cmd::VaultZone(Some("Wiki".into())));
+    app.listed("wiki", |q| q.zone.is_some()).await;
+
+    // The other tab's filter does not come along.
+    app.send(Cmd::TabSelect(0));
+    app.until("code again", |v| v.active == 0 && answered(&v.status))
+        .await;
+    app.send(Cmd::Navigate(Screen::Vault));
+    let v = app
+        .until("its notes", |v| {
+            v.screen == Screen::Vault && answered(&v.vault_list)
+        })
+        .await;
+    assert_eq!(v.vault_query, session::VaultQuery::default());
+
+    // A search is listed in the tree on every screen, so it is asked for there too.
+    app.send(Cmd::VaultSearch("two".into()));
+    app.listed("search", |q| q.text.is_some()).await;
+    app.send(Cmd::Navigate(Screen::Code));
+    app.until("code", |v| v.screen == Screen::Code).await;
+    app.send(Cmd::TabSelect(1));
+    app.listed("wiki again", |q| q.zone.is_some()).await;
+    app.send(Cmd::TabSelect(0));
+    let v = app
+        .until("the search on a project screen", |v| {
+            v.active == 0 && answered(&v.status) && answered(&v.vault_list)
+        })
+        .await;
+    assert_eq!(
+        (v.screen, v.vault_query.text.as_deref()),
+        (Screen::Code, Some("two"))
+    );
+    assert_lists_match_their_query(&app);
+    app.stop().await;
+}

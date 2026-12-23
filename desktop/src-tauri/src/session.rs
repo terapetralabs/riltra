@@ -1048,10 +1048,7 @@ impl<E: Fn(View)> Session<E> {
                 .await;
             self.view.vault_path = location.vault_path;
         }
-        // Only a vault place has a list of its own: elsewhere the one on screen stays.
-        if location.screen == Screen::Vault {
-            self.set_vault_query(location.vault_query).await;
-        }
+        self.set_vault_query(location.vault_query).await;
         self.definition_position = Some(position);
         self.view.history_move += 1;
         self.view.navigation_generation += 1;
@@ -1100,6 +1097,13 @@ impl<E: Fn(View)> Session<E> {
                     self.enqueue(Target::Note);
                 }
             }
+        }
+        // The tree lists a search on every screen; `ask_vault` covers only the vault one.
+        if self.view.vault_query.text.is_some()
+            && self.view.vault_list == Panel::Idle
+            && self.reachable(Screen::Vault)
+        {
+            self.enqueue(Target::VaultList);
         }
         self.view.can_go_back = position > 0;
         self.view.can_go_forward = position + 1 < self.definition_history.len();

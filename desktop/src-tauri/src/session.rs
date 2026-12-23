@@ -95,6 +95,7 @@ struct Location {
     inspector: bool,
     area: Option<String>,
     vault_path: Option<String>,
+    vault_query: VaultQuery,
 }
 
 impl Location {
@@ -112,6 +113,7 @@ impl Location {
             inspector: false,
             area: None,
             vault_path: None,
+            vault_query: VaultQuery::default(),
         }
     }
 }
@@ -591,6 +593,7 @@ pub enum Cmd {
     TabSearch {
         text: String,
         mode: Option<Mode>,
+        new_tab: bool,
     },
     /// Replace the request timeout (tests).
     Timeout(Duration),
@@ -900,10 +903,17 @@ impl<E: Fn(View)> Session<E> {
                 .and_then(|s| text(&s["target"]).or_else(|| text(&s["path"])))
                 .or_else(|| self.view.query.as_ref().map(|q| q.text.clone())),
             Screen::Knowledge => self.view.note_query.as_ref().map(|q| q.text.clone()),
-            Screen::Vault => self.view.vault_path.as_ref().map(|path| {
-                let name = path.rsplit('/').next().unwrap_or(path);
-                name.strip_suffix(".md").unwrap_or(name).to_string()
-            }),
+            Screen::Vault => match &self.view.vault_path {
+                Some(path) => {
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    Some(name.strip_suffix(".md").unwrap_or(name).to_string())
+                }
+                None => {
+                    let query = &self.view.vault_query;
+                    let asked = query.text.as_ref().or(query.project.as_ref());
+                    asked.or(query.zone.as_ref()).cloned()
+                }
+            },
         };
         TabInfo {
             screen: self.view.screen,
@@ -922,7 +932,7 @@ impl<E: Fn(View)> Session<E> {
     }
 
     /// Everything a tab holds is dropped, so no panel of one tab is shown in another.
-    /// The vault status and list are the window's own and stay.
+    /// The vault status is the window's own and stays, as does an unfiltered list.
     async fn fresh(&mut self, screen: Screen) {
         self.reset(screen).await;
         if self.reachable(screen) {
@@ -937,6 +947,7 @@ impl<E: Fn(View)> Session<E> {
         self.drop_panels(&OF_TAB).await;
         self.forget();
         self.view.vault_path = None;
+        self.set_vault_query(VaultQuery::default()).await;
         self.view.history_move += 1;
         self.view.screen = screen;
         if self.view.repo.is_some() {
@@ -981,6 +992,7 @@ impl<E: Fn(View)> Session<E> {
             inspector,
             area: self.view.selected_area.clone(),
             vault_path: self.view.vault_path.clone(),
+            vault_query: self.view.vault_query.clone(),
         };
         let keep = self.definition_position.map_or(0, |n| n + 1);
         self.definition_history.truncate(keep);
@@ -1022,6 +1034,10 @@ impl<E: Fn(View)> Session<E> {
             self.drop_panels(&[Target::VaultNote, Target::VaultLinks])
                 .await;
             self.view.vault_path = location.vault_path;
+        }
+        // Only a vault place has a list of its own: elsewhere the one on screen stays.
+        if location.screen == Screen::Vault {
+            self.set_vault_query(location.vault_query).await;
         }
         self.definition_position = Some(position);
         self.view.history_move += 1;
@@ -1196,12 +1212,6 @@ impl<E: Fn(View)> Session<E> {
         Some(json!({ "id": note["id"], "revision": note["revision"] }))
     }
 
-    fn ask_vault_status(&mut self) {
-        if self.view.vault_status == Panel::Idle {
-            self.enqueue(Target::VaultStatus);
-        }
-    }
-
     /// What the vault screen has not asked for yet.
     fn ask_vault(&mut self) {
         // The links are asked for once the note is there.
@@ -1216,11 +1226,28 @@ impl<E: Fn(View)> Session<E> {
         }
     }
 
-    /// A new vault query: the list in flight is for the old one.
-    async fn list_vault(&mut self, query: VaultQuery) {
-        self.drop_panels(&[Target::VaultList]).await;
+    /// The list of another query is dropped, never shown under the new one.
+    async fn set_vault_query(&mut self, query: VaultQuery) {
+        if self.view.vault_query != query {
+            self.drop_panels(&[Target::VaultList]).await;
+            self.view.vault_query = query;
+            self.vault_page = Page::default();
+        }
+    }
+
+    /// A filter or a search: its list takes the screen, in one history entry.
+    async fn show_list(&mut self, query: VaultQuery) {
+        if !self.reachable(Screen::Vault) {
+            return;
+        }
+        // The same query is asked again too.
+        self.drop_panels(&[Target::VaultList, Target::VaultNote, Target::VaultLinks])
+            .await;
+        self.view.vault_path = None;
         self.view.vault_query = query;
-        self.enqueue(Target::VaultList);
+        self.vault_page = Page::default();
+        self.remember(Screen::Vault, false);
+        self.ask_vault();
         self.publish();
     }
 
@@ -1583,7 +1610,11 @@ impl<E: Fn(View)> Session<E> {
                 Cmd::OpenNote { from, list, index }
             }
             // Refused before the tab is made, so no empty tab is left behind.
-            Cmd::TabSearch { text, mode } => {
+            Cmd::TabSearch {
+                text,
+                mode,
+                new_tab,
+            } => {
                 let text = text.trim().to_string();
                 let screen = if mode.is_some() {
                     Screen::Code
@@ -1596,17 +1627,15 @@ impl<E: Fn(View)> Session<E> {
                 if !valid || !self.reachable(screen) {
                     return;
                 }
-                self.stash();
-                self.active += 1;
-                self.tabs.insert(self.active, Tab::new(screen));
-                self.reset(screen).await;
+                if new_tab {
+                    self.stash();
+                    self.active += 1;
+                    self.tabs.insert(self.active, Tab::new(screen));
+                    self.reset(screen).await;
+                }
                 match mode {
                     Some(mode) => Cmd::Search { text, mode },
-                    None => {
-                        self.ask_vault_status();
-                        self.remember(Screen::Vault, false);
-                        Cmd::VaultSearch(text)
-                    }
+                    None => Cmd::VaultSearch(text),
                 }
             }
             other => other,
@@ -1919,8 +1948,7 @@ impl<E: Fn(View)> Session<E> {
             Cmd::VaultZone(zone) => {
                 if zone.as_deref().is_none_or(|z| ZONES.contains(&z)) {
                     let project = self.view.vault_query.project.clone();
-                    self.vault_page = Page::default();
-                    self.list_vault(VaultQuery {
+                    self.show_list(VaultQuery {
                         zone,
                         project,
                         ..VaultQuery::default()
@@ -1941,8 +1969,7 @@ impl<E: Fn(View)> Session<E> {
                     None => None,
                 };
                 let zone = self.view.vault_query.zone.clone();
-                self.vault_page = Page::default();
-                self.list_vault(VaultQuery {
+                self.show_list(VaultQuery {
                     zone,
                     project,
                     ..VaultQuery::default()
@@ -1962,11 +1989,14 @@ impl<E: Fn(View)> Session<E> {
                     false if offset > 0 => offset.saturating_sub(limit),
                     _ => return,
                 };
-                let query = VaultQuery {
-                    offset,
-                    ..self.view.vault_query.clone()
-                };
-                self.list_vault(query).await;
+                self.drop_panels(&[Target::VaultList]).await;
+                self.view.vault_query.offset = offset;
+                // The page is part of the place shown, not a place of its own.
+                if let Some(position) = self.definition_position {
+                    self.definition_history[position].vault_query = self.view.vault_query.clone();
+                }
+                self.enqueue(Target::VaultList);
+                self.publish();
             }
             Cmd::VaultSearch(text) => {
                 let text = text.trim().to_string();
@@ -1974,8 +2004,7 @@ impl<E: Fn(View)> Session<E> {
                     && text.chars().count() <= 200
                     && !text.chars().any(char::is_control)
                 {
-                    self.vault_page = Page::default();
-                    self.list_vault(VaultQuery {
+                    self.show_list(VaultQuery {
                         text: Some(text),
                         ..VaultQuery::default()
                     })

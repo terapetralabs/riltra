@@ -3298,11 +3298,13 @@ async fn a_search_from_the_palette_opens_its_own_tab() {
     app.send(Cmd::TabSearch {
         text: "   ".into(),
         mode: None,
+        new_tab: true,
     });
     app.quiet().await;
     app.send(Cmd::TabSearch {
         text: "trim".into(),
         mode: Some(Mode::Name),
+        new_tab: true,
     });
     let v = app
         .until("code tab", |v| {
@@ -3314,6 +3316,7 @@ async fn a_search_from_the_palette_opens_its_own_tab() {
     app.send(Cmd::TabSearch {
         text: "Target".into(),
         mode: None,
+        new_tab: true,
     });
     let v = app
         .until("note tab", |v| {
@@ -3443,6 +3446,7 @@ async fn a_palette_search_arrives_with_its_query_and_nothing_behind_it() {
     app.send(Cmd::TabSearch {
         text: "trim".into(),
         mode: Some(Mode::Words),
+        new_tab: true,
     });
     // The window copies the query into its box when the history move changes, so the first
     // snapshot that carries the move must carry the query too.
@@ -3457,9 +3461,11 @@ async fn a_palette_search_arrives_with_its_query_and_nothing_behind_it() {
     app.send(Cmd::TabSearch {
         text: "Target".into(),
         mode: None,
+        new_tab: true,
     });
     let v = app.until("moved again", |v| v.history_move > before).await;
     assert_eq!(v.vault_query.text.as_deref(), Some("Target"));
+    assert!(!v.can_go_back);
     app.stop().await;
 }
 
@@ -3712,5 +3718,191 @@ async fn a_new_tab_takes_a_note_an_area_a_vault_row_or_another_project() {
     );
     assert_eq!(v.tabs[1].label, None);
     app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+fn tab_search(text: &str, mode: Option<Mode>) -> Cmd {
+    Cmd::TabSearch {
+        text: text.into(),
+        mode,
+        new_tab: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_stays_in_the_tab_when_asked() {
+    let fx = Fixture::new("search-here");
+    fx.vault("home", "notes", &[("Wiki/a.md", "# Alpha\n")]);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.send(tab_search("one", Some(Mode::Name)));
+    let v = app.until("results", |v| answered(&v.search)).await;
+    assert_eq!((v.screen, v.tabs.len(), v.active), (Screen::Code, 1, 0));
+    assert!(v.can_go_back);
+
+    // A vault search leaves the open note for its list.
+    app.send(Cmd::Navigate(Screen::Vault));
+    let v = app.until("vault", |v| answered(&v.vault_list)).await;
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, 0, 0));
+    app.noted_vault("Wiki/a.md").await;
+    app.send(tab_search(" Alpha ", None));
+    let v = app.listed("search", |q| q.text.is_some()).await;
+    assert_eq!(v.vault_query.text.as_deref(), Some("Alpha"));
+    assert_eq!((v.vault_path, v.vault_note), (None, Panel::Idle));
+    assert_eq!((v.vault_links, v.tabs.len()), (Panel::Idle, 1));
+    // One entry: one step back is the note.
+    app.send(Cmd::Back);
+    app.noted_vault("Wiki/a.md").await;
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_filter_shows_the_list_instead_of_the_note() {
+    let fx = Fixture::new("filter-list");
+    fx.vault("home", "notes", &[("Wiki/a.md", "# A\n")]);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    app.send(Cmd::Navigate(Screen::Vault));
+    let v = app.until("vault", |v| answered(&v.vault_list)).await;
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, 0, 0));
+    app.noted_vault("Wiki/a.md").await;
+
+    app.send(Cmd::VaultZone(None));
+    let v = app
+        .until("the list", |v| {
+            v.vault_path.is_none() && answered(&v.vault_list)
+        })
+        .await;
+    assert_eq!(v.screen, Screen::Vault);
+    assert_eq!((v.vault_note, v.vault_links), (Panel::Idle, Panel::Idle));
+    app.send(Cmd::Back);
+    app.noted_vault("Wiki/a.md").await;
+
+    // From another screen it is one step there, and one step back.
+    app.send(Cmd::Navigate(Screen::Code));
+    app.until("code", |v| v.screen == Screen::Code).await;
+    app.send(Cmd::VaultZone(None));
+    app.until("the list again", |v| {
+        v.screen == Screen::Vault && v.vault_path.is_none() && answered(&v.vault_list)
+    })
+    .await;
+    app.send(Cmd::Back);
+    let v = app.until("back", |v| v.screen != Screen::Vault).await;
+    assert_eq!(v.screen, Screen::Code);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn back_shows_the_list_that_was_there() {
+    let fx = Fixture::new("back-list");
+    let many: Vec<String> = (0..60).map(|i| format!("Scratch/n{i:02}.md")).collect();
+    let mut notes: Vec<(&str, &str)> = many.iter().map(|p| (p.as_str(), "x\n")).collect();
+    notes.push(("Wiki/a.md", "# Alpha\n"));
+    notes.push(("Wiki/b.md", "# Beta\n"));
+    fx.vault("home", "notes", &notes);
+    let mut app = fx.app(Some("home"));
+    app.vault().await;
+    let text = |t: &'static str| move |q: &session::VaultQuery| q.text.as_deref() == Some(t);
+    app.send(Cmd::VaultSearch("Alpha".into()));
+    app.listed("alpha", text("Alpha")).await;
+    app.send(Cmd::VaultSearch("Beta".into()));
+    app.listed("beta", text("Beta")).await;
+    app.send(Cmd::Back);
+    let v = app.listed("alpha again", text("Alpha")).await;
+    assert_eq!(paths(&v.vault_list), ["Wiki/a.md"]);
+
+    // A later page is part of the place.
+    app.send(Cmd::VaultZone(Some("Scratch".into())));
+    let v = app.listed("zone", |q| q.zone.is_some()).await;
+    app.send(Cmd::VaultPage {
+        list: done(&v.vault_list).0,
+        forward: true,
+    });
+    let v = app.listed("next", |q| q.offset == 50).await;
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, 0, 0));
+    app.noted_vault("Scratch/n50.md").await;
+    app.send(Cmd::Back);
+    let v = app
+        .until("the page", |v| {
+            v.vault_path.is_none() && answered(&v.vault_list)
+        })
+        .await;
+    assert_eq!(v.vault_query.offset, 50);
+    app.send(Cmd::VaultSearch("Alpha".into()));
+    app.listed("search", text("Alpha")).await;
+    app.send(Cmd::Back);
+    let v = app.listed("the page asked again", |q| q.offset == 50).await;
+    assert_eq!(v.vault_query.zone.as_deref(), Some("Scratch"));
+    assert_eq!(paths(&v.vault_list)[0], "Scratch/n50.md");
+    assert_eq!(paths(&v.vault_list).len(), 10);
+    assert_lists_match_their_query(&app);
+    app.stop().await;
+}
+
+/// No snapshot ever showed the rows of one query under another.
+fn assert_lists_match_their_query(app: &App) {
+    for v in &app.seen {
+        if let Panel::Done {
+            data: Some(data), ..
+        } = &v.vault_list
+        {
+            assert_eq!(data["query"].as_str(), v.vault_query.text.as_deref());
+            assert_eq!(data["offset"].as_u64(), Some(v.vault_query.offset));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_tabs_keep_their_own_lists() {
+    let fx = Fixture::new("tab-lists");
+    fx.vault(
+        "home",
+        "notes",
+        &[("Scratch/s.md", "one\n"), ("Wiki/w.md", "two\n")],
+    );
+    let mut app = fx.app(Some("home"));
+    app.vault().await;
+    app.send(Cmd::VaultZone(Some("Wiki".into())));
+    app.listed("wiki", |q| q.zone.is_some()).await;
+
+    // A new tab starts with its own, unfiltered list.
+    app.send(Cmd::TabNew(Screen::Vault));
+    let v = app
+        .until("second tab", |v| v.active == 1 && answered(&v.vault_list))
+        .await;
+    assert_eq!(v.vault_query, session::VaultQuery::default());
+    app.send(Cmd::VaultZone(Some("Scratch".into())));
+    let v = app.listed("scratch", |q| q.zone.is_some()).await;
+    assert_eq!(
+        tabs(&v),
+        (
+            vec![
+                (Screen::Vault, Some("Wiki")),
+                (Screen::Vault, Some("Scratch"))
+            ],
+            1
+        )
+    );
+
+    app.send(Cmd::TabSelect(0));
+    let v = app
+        .until("first tab", |v| v.active == 0 && answered(&v.vault_list))
+        .await;
+    assert_eq!(paths(&v.vault_list), ["Wiki/w.md"]);
+    app.send(Cmd::TabSelect(1));
+    let v = app
+        .until("second again", |v| v.active == 1 && answered(&v.vault_list))
+        .await;
+    assert_eq!(paths(&v.vault_list), ["Scratch/s.md"]);
+
+    // The label of a search is its text.
+    app.send(Cmd::VaultSearch("two".into()));
+    let v = app.listed("search", |q| q.text.is_some()).await;
+    assert_eq!(v.tabs[1].label.as_deref(), Some("two"));
+    assert_lists_match_their_query(&app);
     app.stop().await;
 }

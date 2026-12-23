@@ -37,7 +37,7 @@
   const names = [["connections", "Connections"], ["details", "Details"]] as const;
 </script>
 
-<aside {id} class={["col side", extra]} aria-label={label}>
+<aside {id} class="col side {extra}" aria-label={label}>
   <button id="side-close" class="icon" title="Close panel" aria-label="Close panel" onclick={side.close}><Icon name="close" /></button>
   {@render head?.()}
   {#if tabs}

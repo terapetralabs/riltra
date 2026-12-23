@@ -68,7 +68,7 @@
     <ul id="candidates">
       {#each anchor.candidates as c, i}
         <li>
-          <button class="row" {...opens(() => choose(i), inTab("open", "candidates", i))}>
+          <button class="row" {@attach opens(() => choose(i), inTab("open", "candidates", i))}>
             <span class="mono">{at(c)}</span>
             <span class="muted">{c.kind} · {c.reason}</span>
           </button>
@@ -116,7 +116,7 @@
           <ul>
             {#each linked.bindings as note, i}
               <li class="edge">
-                <button id={`linked-${i}`} class="row" {...opens(() => openNote(i), inTab("note", "linked", i))}><bdi>{note.record.title}</bdi></button>
+                <button id={`linked-${i}`} class="row" {@attach opens(() => openNote(i), inTab("note", "linked", i))}><bdi>{note.record.title}</bdi></button>
                 <span class="muted">
                   {note.record.kind} · {note.record.status} · revision {note.record_revision} · {note.relation}
                   · binding {note.freshness} {note.freshness_reason ?? ""} · {note.verification}{#if note.retracted} · retracted{/if}

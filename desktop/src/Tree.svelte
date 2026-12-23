@@ -97,7 +97,7 @@
       {:else}
         <li>
           <button id={`tree-${zone}-${item.index}`} class="v-item v-row" title={item.path} aria-pressed={view.vault_path === item.path}
-            {...zoneNote(zone, panel, item.index)}>
+            {@attach zoneNote(zone, panel, item.index)}>
             <bdi>{item.name}</bdi>
           </button>
         </li>
@@ -114,12 +114,12 @@
 
   <!-- Outside the status check: a missing vault is explained on the Notes screen. -->
   <h3><button id="nav-vault" class="v-item" aria-current={view.screen === "vault" ? "page" : undefined}
-    {...notes(() => call("navigate", { screen: "vault" }))}>Notes</button></h3>
+    {@attach notes(() => call("navigate", { screen: "vault" }))}>Notes</button></h3>
   {#if status}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <ul onkeydown={(e) => stepRows(e, "#tree")}>
       <li>
-        <button id="zone-all" class="v-item v-folder" aria-pressed={view.screen === "vault" && !view.vault_path && !query.text && query.zone === null} {...notes(allZones)}>
+        <button id="zone-all" class="v-item v-folder" aria-pressed={view.screen === "vault" && !view.vault_path && !query.text && query.zone === null} {@attach notes(allZones)}>
           <span><span class="v-twist" aria-hidden="true"></span>All zones</span>
         </button>
       </li>
@@ -191,7 +191,7 @@
               <li>
                 <button id={active ? `nav-${screen}` : undefined} class="v-item"
                   aria-current={active && view.screen === screen && !(screen === "overview" && view.selected_area) ? "page" : undefined}
-                  {...projectRow(r.name, screen)}>{label}</button>
+                  {@attach projectRow(r.name, screen)}>{label}</button>
               </li>
             {/each}
             <li>
@@ -202,10 +202,10 @@
                 <ul class="v-notes">
                   {#if !active}
                     <!-- This row goes when the areas arrive; focus stays on their fold. -->
-                    <li><button class="v-item" {...projectRow(r.name, "overview", () => focusLater(`#areas-fold-${at}`))}>Open this project to list areas</button></li>
+                    <li><button class="v-item" {@attach projectRow(r.name, "overview", () => focusLater(`#areas-fold-${at}`))}>Open this project to list areas</button></li>
                   {:else if map}
                     {#each areas as a, i (a.area)}
-                      <li><button class="v-item" aria-pressed={view.screen === "overview" && view.selected_area === a.area} {...area(i)}><bdi>{a.area}</bdi></button></li>
+                      <li><button class="v-item" aria-pressed={view.screen === "overview" && view.selected_area === a.area} {@attach area(i)}><bdi>{a.area}</bdi></button></li>
                     {/each}
                   {:else if view.map.state === "failed"}
                     <li class="err v-small">{view.map.error}: {view.map.message}</li>

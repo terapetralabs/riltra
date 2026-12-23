@@ -111,7 +111,7 @@
                 {#each file.rows as row (row.n)}
                   <li>
                     {#if row.new_span}
-                      <button id={`touched-${row.n}`} class="row" {...openRow(row.n)}>
+                      <button id={`touched-${row.n}`} class="row" {@attach openRow(row.n)}>
                         <span class="mono">{row.name}</span>
                         <span class="muted">{row.kind} · {row.change} · {lines(row.new_span)} · {row.callers ? `inbound_edges ${row.callers.inbound_edges}` : `callers: ${row.callers_reason}`}</span>
                       </button>

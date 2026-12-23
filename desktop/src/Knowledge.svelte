@@ -80,7 +80,7 @@
 
 <!-- Shown in the panel, and in the middle when the panel is closed. -->
 {#snippet freshness(id?: string, middle = false)}
-  <ul {id} class={["muted", middle && "when-closed"]}>
+  <ul {id} class="muted" class:when-closed={middle}>
     {#each note.evidence as e}
       <li><bdi class="mono path">{e.path}</bdi> · {e.freshness.status} {e.freshness.reason ?? ""}</li>
     {/each}
@@ -147,7 +147,7 @@
       <ul>
         {#each hits as hit, i}
           <li class="hit">
-            <button id={`note-hit-${i}`} class="row" {...record("hits", view.notes, i)}>
+            <button id={`note-hit-${i}`} class="row" {@attach record("hits", view.notes, i)}>
               <span><bdi>{hit.title}</bdi></span>
               <span class="muted">{hit.kind} · {hit.status} · revision {hit.revision}</span>
             </button>
@@ -177,10 +177,10 @@
           </dl>
         {/if}
         <p>
-          <button id="open-current" {...record("current", view.note, 0)}>Open current revision</button>
+          <button id="open-current" {@attach record("current", view.note, 0)}>Open current revision</button>
           {#if note.superseded_by}
             superseded by <span class="mono">{note.superseded_by.id}</span> revision {note.superseded_by.revision}
-            <button id="open-superseded" {...record("superseded", view.note, 0)}>Open</button>
+            <button id="open-superseded" {@attach record("superseded", view.note, 0)}>Open</button>
           {/if}
         </p>
 
@@ -252,7 +252,7 @@
                         <div class="note-text muted" dir="auto">{relation.rationale}</div>
                         <button
                           aria-label={`Open ${relation[`${end}_id`]} revision ${relation[`${end}_revision`]}`}
-                          {...record(target, panel, i)}
+                          {@attach record(target, panel, i)}
                         >Open</button>
                       </li>
                     {:else}

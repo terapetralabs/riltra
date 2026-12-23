@@ -67,7 +67,7 @@
         <ul>
           {#each rows as row, i}
             <li class="hit">
-              <button id={`result-${i}`} class="row" {...openRow(i)}>
+              <button id={`result-${i}`} class="row" {@attach openRow(i)}>
                 <span class="mono">{row.name}</span>
                 <span class="muted">{row.kind} · <span class="mono">{row.path}:{line(row)}</span></span>
                 {#if row.why}<span class="muted">matched: {row.why.join(", ")}</span>{/if}

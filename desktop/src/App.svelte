@@ -191,7 +191,14 @@
   // A step of the location that leads back: a project to its Overview, a zone to its list.
   function way(to: NonNullable<Crumb["to"]>) {
     if ("zone" in to) {
-      return { onclick: () => { call("vault_zone", { zone: to.zone }); focusLater("#vault-list-title"); } };
+      const zone = () => {
+        call("vault_zone", { zone: to.zone });
+        focusLater("#vault-list-title");
+      };
+      return (node: EventTarget) => {
+        node.addEventListener("click", zone);
+        return () => node.removeEventListener("click", zone);
+      };
     }
     return opens(
       () => {
@@ -297,7 +304,7 @@
     {#each trail as part, i}
       {#if i}<span class="muted">/</span>{/if}
       {#if part.to}
-        <button class="crumb" {...way(part.to)}><bdi>{part.text}</bdi></button>
+        <button class="crumb" {@attach way(part.to)}><bdi>{part.text}</bdi></button>
       {:else}
         <bdi class:muted={i < trail.length - 1}>{part.text}</bdi>
       {/if}

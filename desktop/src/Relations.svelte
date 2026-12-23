@@ -52,7 +52,7 @@
               {#if edge.candidates != null}· name matches: {edge.candidates} ({edge.candidate_scope}){/if}
             </span>
             {#if s.name === "callees"}
-              <br /><button {...openRow(i)}>Look up name {edge.callee_name}</button>
+              <br /><button {@attach openRow(i)}>Look up name {edge.callee_name}</button>
             {/if}
           </li>
         {:else}

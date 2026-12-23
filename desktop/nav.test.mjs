@@ -53,22 +53,37 @@ test("Ctrl, Cmd and the middle button ask for a new tab", () => {
   assert.equal(wantsTab(press({ button: 2 })), false);
 });
 
-test("a row opens here or in a new tab, and a right click opens nothing", () => {
+/** A button with a row's handlers attached: `send` says whether the page's own action was stopped. */
+function button() {
   const log = [];
-  const row = opens(() => log.push("here"), () => log.push("tab"));
-  row.onclick(press());
-  row.onclick(press({ ctrlKey: true }));
-  row.onauxclick(press({ button: 1 }));
+  const node = new EventTarget();
+  const detach = opens(() => log.push("here"), () => log.push("tab"))(node);
+  const send = (type, over) => {
+    const event = Object.assign(new Event(type, { cancelable: true }), press(), over);
+    delete event.preventDefault;
+    node.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  return { log, send, detach };
+}
+
+test("a row opens here or in a new tab, and a right click opens nothing", () => {
+  const { log, send, detach } = button();
+  send("click");
+  send("click", { ctrlKey: true });
+  send("auxclick", { button: 1 });
   assert.deepEqual(log, ["here", "tab", "tab"]);
   // The right button raises auxclick too, with Ctrl held or not.
-  row.onauxclick(press({ button: 2 }));
-  row.onauxclick(press({ button: 2, ctrlKey: true }));
+  send("auxclick", { button: 2 });
+  send("auxclick", { button: 2, ctrlKey: true });
   assert.equal(log.length, 3);
   // The middle button must not start the page's autoscroll.
-  let stopped = 0;
-  row.onmousedown(press({ button: 0, preventDefault: () => stopped++ }));
-  row.onmousedown(press({ button: 1, preventDefault: () => stopped++ }));
-  assert.equal(stopped, 1);
+  assert.equal(send("mousedown", { button: 0 }), false);
+  assert.equal(send("mousedown", { button: 1 }), true);
+  // A row drawn again takes its old handlers with it.
+  detach();
+  send("click");
+  assert.equal(log.length, 3);
 });
 
 test("an entry point or hub opens with a position or a name, else not at all", () => {
@@ -97,15 +112,12 @@ test("the location names the project and the zone as ways back, and never the la
 
 // A focused button raises `click` for Enter, but not for Ctrl+Enter.
 test("Ctrl+Enter on a row opens one new tab, and plain Enter is left to the button", () => {
-  const log = [];
-  const row = opens(() => log.push("here"), () => log.push("tab"));
-  let stopped = 0;
-  const key = (over) => press({ key: "Enter", preventDefault: () => stopped++, ...over });
-  row.onkeydown(key());
-  row.onkeydown(key({ key: "a", ctrlKey: true }));
-  assert.deepEqual([log, stopped], [[], 0]);
-  row.onkeydown(key({ ctrlKey: true }));
-  row.onkeydown(key({ metaKey: true }));
+  const { log, send } = button();
+  assert.equal(send("keydown", { key: "Enter" }), false);
+  assert.equal(send("keydown", { key: "a", ctrlKey: true }), false);
+  assert.deepEqual(log, []);
   // Stopped, so a browser that does raise `click` does not open a second one.
-  assert.deepEqual([log, stopped], [["tab", "tab"], 2]);
+  assert.equal(send("keydown", { key: "Enter", ctrlKey: true }), true);
+  assert.equal(send("keydown", { key: "Enter", metaKey: true }), true);
+  assert.deepEqual(log, ["tab", "tab"]);
 });

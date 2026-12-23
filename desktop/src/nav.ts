@@ -43,22 +43,30 @@ export function wantsTab(e: Press): boolean {
   return e.ctrlKey || e.metaKey || e.button === 1;
 }
 
-/** The handlers of a row that opens something. The middle button raises `auxclick`, not
- *  `click`, and so does the right one. */
+/** The handlers of a row that opens something, for `{@attach}`: handlers spread onto an
+ *  element would bundle another package, `clsx`, into the page. The middle button raises
+ *  `auxclick`, not `click`, and so does the right one. */
 export function opens(here: () => void, tab: () => void) {
-  return {
-    onclick: (e: Press) => (wantsTab(e) ? tab() : here()),
-    onauxclick: (e: Press) => {
+  const handlers: Record<string, (e: Press & { key?: string }) => void> = {
+    click: (e) => (wantsTab(e) ? tab() : here()),
+    auxclick: (e) => {
       if (e.button === 1) tab();
     },
-    onkeydown: (e: Press & { key?: string }) => {
+    keydown: (e) => {
       if (e.key !== "Enter" || !wantsTab(e)) return;
       e.preventDefault();
       tab();
     },
-    onmousedown: (e: Press) => {
+    mousedown: (e) => {
       if (e.button === 1) e.preventDefault();
     },
+  };
+  return (node: EventTarget) => {
+    const listeners = Object.entries(handlers) as unknown as [string, EventListener][];
+    for (const [type, listener] of listeners) node.addEventListener(type, listener);
+    return () => {
+      for (const [type, listener] of listeners) node.removeEventListener(type, listener);
+    };
   };
 }
 

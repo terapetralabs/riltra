@@ -44,7 +44,7 @@
 </script>
 
 {#snippet partial(middle = false)}
-  {#if leftOut}<p class={["warn", middle && "when-closed"]}>{leftOut}</p>{/if}
+  {#if leftOut}<p class="warn" class:when-closed={middle}>{leftOut}</p>{/if}
 {/snippet}
 
 {#snippet entry(e: Area["entry_points"][number])}
@@ -64,7 +64,7 @@
       <h4>Entry points</h4>
       {#each area.entry_points as e, i}
         {#if canOpen(e)}
-          <button id={`entry-${i}`} class="row mono" {...definition("entries", i)}>{@render entry(e)}</button>
+          <button id={`entry-${i}`} class="row mono" {@attach definition("entries", i)}>{@render entry(e)}</button>
         {:else}
           <div class="row mono">{@render entry(e)}</div>
         {/if}
@@ -73,7 +73,7 @@
       <h4>Hubs</h4>
       {#each area.hubs as h, i}
         {#if canOpen(h)}
-          <button id={`hub-${i}`} class="row mono" {...definition("hubs", i)}>{@render hub(h)}</button>
+          <button id={`hub-${i}`} class="row mono" {@attach definition("hubs", i)}>{@render hub(h)}</button>
         {:else}
           <div class="row mono">{@render hub(h)}</div>
         {/if}
@@ -93,7 +93,7 @@
       <ul>
         {#each areas as a, i (a.area)}
           <li>
-            <button class="row" data-area={a.area} {...openArea(i)}>
+            <button class="row" data-area={a.area} {@attach openArea(i)}>
               <span class="mono">{a.area}</span>
               <span class="muted">
                 {a.files} files · {a.definitions} definitions

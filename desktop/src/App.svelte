@@ -8,7 +8,7 @@
   import Code from "./Code.svelte";
   import Icon from "./Icon.svelte";
   import Knowledge from "./Knowledge.svelte";
-  import { crumbs, opens, overlays, panelAfterMove, panelShown, projectChange, screenNames, setPanel, type Crumb } from "./nav";
+  import { closesSettings, crumbs, folderCardShown, opens, overlays, panelAfterMove, panelShown, projectChange, screenNames, setPanel, type Crumb } from "./nav";
   import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
   import Palette from "./Palette.svelte";
@@ -16,11 +16,12 @@
   import Tree from "./Tree.svelte";
   import Vault from "./Vault.svelte";
   import type { Mode, NoteFilters, View } from "./types";
-  import { busy, focusLater, indexWords, listedMap, stateWords as words, statusWords } from "./words";
+  import { busy, focusLater, indexWords, listedMap, stateWords as words, statusWords, warningBlock } from "./words";
 
   // The window renders snapshots from the adapter and keeps no results of its own.
   let view = $state<View | null>(null);
   let settings = $state(false);
+  let settingsDialog = $state<HTMLDialogElement>();
   let problem = $state("");
   let notice = $state("");
   // The explorer starts closed where there is no room beside the page.
@@ -51,9 +52,16 @@
     if (next && (!view || next.seq > view.seq)) {
       if (view && next.repo !== view.repo) notice = projectChange(view.repo, next.repo) ?? "";
       if (view && next.location_generation !== view.location_generation) side.open = panelAfterMove(side.open, width);
+      if (settings && view && closesSettings(view, next)) settingsDialog?.close();
       view = next;
     }
   };
+  // The dialog's body is there only while it is open: the page's card carries the same ids.
+  async function openSettings() {
+    settings = true;
+    await tick();
+    settingsDialog?.showModal();
+  }
   const call = (name: string, args?: Record<string, unknown>) =>
     invoke(name, ["search_notes", "changes"].includes(name) ? {
       ...args, sourceScreen: view?.screen, sourceRepo: view?.repo, sourceFolder: view?.folder_path, sourceGeneration: view?.navigation_generation,
@@ -143,6 +151,11 @@
     return true;
   }
   function shortcut(event: KeyboardEvent) {
+    // Under the settings dialog there is no page to drive; its keys stay off the webview.
+    if (settings) {
+      if ((event.ctrlKey || event.metaKey) && ["k", "l", "t", "w", "pageup", "pagedown"].includes(event.key.toLowerCase())) event.preventDefault();
+      return;
+    }
     if (tabKeys(event)) {
       event.preventDefault();
       return;
@@ -208,18 +221,9 @@
       () => call("new_tab_at", { place: { kind: "project", repo: to.repo, screen: "overview" } }));
   }
   const sameHome = $derived(view && view.folder_origin !== "Default");
-  const strip = $derived(
-    view?.status.state === "done" && view.status.index.kind !== "fresh" ? view.status.index : null,
-  );
-  // The core's own words and command for the index state, shown as they came. A core that
-  // sends none (older than the repair contract) leaves only the state label above.
-  const guide = $derived(
-    view?.status.state === "done" ? (view.status.repair ?? (view.map.state === "done" ? view.map.repair : null)) : null,
-  );
-  const proof = $derived.by(() => {
-    const actions = view?.map.state === "done" ? ((view.map.data?.next_actions ?? []) as any[]) : [];
-    return actions.find((a) => a.condition === "graph_proof_incompatible");
-  });
+  // The core's own words and commands, shown as they came. A core that sends none (older
+  // than the repair contract) leaves only the state label.
+  const block = $derived(view && ready && !vault && view.repo ? warningBlock(view.status, view.map) : null);
   const copy = (text: string) =>
     navigator.clipboard.writeText(text).then(
       () => (problem = ""),
@@ -264,12 +268,53 @@
   {/if}
 {/snippet}
 
+{#snippet dataFolder(now: View, inDialog: boolean)}
+  <section id="folder" aria-labelledby="folder-title" class:card={!inDialog}>
+    <h2 id="folder-title">Riltra data folder</h2>
+    <dl>
+      <dt>Folder</dt><dd class="mono" id="folder-path">{now.folder_path}</dd>
+      <dt>Source</dt><dd id="folder-origin">{now.folder_origin}</dd>
+      <dt>Core</dt><dd>riltra {now.core_version}</dd>
+    </dl>
+    <div id="folder-state" role={inDialog ? "status" : undefined}>
+      {#if now.folder.state === "queued" || now.folder.state === "checking"}
+        <p>Checking folder…</p>
+        <button id="cancel-folder" onclick={() => call("cancel", { target: "folder" })}>Cancel</button>
+      {:else if now.folder.state === "unavailable"}
+        <p class="err">Data folder unavailable: {now.folder.cause}</p>
+      {:else if now.folder.state === "empty"}
+        <p>No registered repositories</p>
+        {@render command("riltra init --repo <path>")}
+      {:else if now.folder.state === "failed"}
+        <p class="err">{now.folder.error}: {now.folder.message}</p>
+      {:else if now.folder.state === "cancelled"}
+        <p class="warn">Folder check cancelled</p>
+      {:else if now.folder.state === "timed-out"}
+        <p class="warn">Folder check timed out</p>
+      {:else}
+        <p>{now.repos.length} registered repositories</p>
+      {/if}
+    </div>
+    <button id="choose" onclick={() => call("choose_folder")}>Choose folder</button>
+    <button id="use-default" onclick={() => call("use_default")}>Use default</button>
+    <button id="retry" onclick={() => call("retry")}>Retry</button>
+  </section>
+{/snippet}
+
+<dialog bind:this={settingsDialog} id="settings-dialog" aria-labelledby="folder-title" onclose={() => (settings = false)}>
+  {#if settings && view}
+    <button id="close-settings" class="icon" title="Close (Esc)" aria-label="Close settings" onclick={() => settingsDialog?.close()}><Icon name="close" /></button>
+    {@render dataFolder(view, true)}
+    {#if problem}<p class="err" role="alert">{problem}</p>{/if}
+  {/if}
+</dialog>
+
 <Palette bind:this={palette} canNotes={openable} canCode={!!view?.repo && ready}
   search={searchFromDialog} />
 
 <nav class="rail" aria-label="Search and settings" data-tauri-drag-region>
   <button id="nav-search" title="Search (Ctrl+K or Ctrl+L)" aria-label="Search" disabled={!openable} onclick={() => palette?.open()}><Icon name="search" /></button>
-  <button id="settings" class="rail-end" title="Settings" aria-label="Settings" aria-expanded={settings} onclick={() => (settings = !settings)}><Icon name="settings" /></button>
+  <button id="settings" class="rail-end" title="Settings" aria-label="Settings" aria-haspopup="dialog" aria-expanded={settings} disabled={!view} onclick={openSettings}><Icon name="settings" /></button>
 </nav>
 
 {#if view && openable && treeOpen}
@@ -311,7 +356,7 @@
     {/each}
   </span>
   <span id="index-status" data-tauri-drag-region>
-    {#if view?.repo && !vault}
+    {#if view?.repo && !vault && !block?.index}
       Index:
       {statusWords(view.status)}
     {/if}
@@ -326,44 +371,15 @@
 </div>
 
 <p class="visually-hidden" aria-live="polite">{announcement}</p>
-{#if problem}<p class="strip err" role="alert">{problem}</p>{/if}
+{#if problem && !settings}<p class="strip err" role="alert">{problem}</p>{/if}
 <!-- The status element stays: a live region that arrives with its text is often not read. -->
 <div class="notice" class:strip={!!notice}>
   <span id="notice" role="status">{notice}</span>
   {#if notice}<button class="icon" title="Dismiss" aria-label="Dismiss" onclick={dismiss}><Icon name="close" /></button>{/if}
 </div>
 
-{#if view && (settings || (!ready && !vault))}
-  <section id="folder" aria-labelledby="folder-title" class="card">
-    <h2 id="folder-title">Riltra data folder</h2>
-    <dl>
-      <dt>Folder</dt><dd class="mono" id="folder-path">{view.folder_path}</dd>
-      <dt>Source</dt><dd id="folder-origin">{view.folder_origin}</dd>
-      <dt>Core</dt><dd>riltra {view.core_version}</dd>
-    </dl>
-    <div id="folder-state">
-      {#if view.folder.state === "queued" || view.folder.state === "checking"}
-        <p>Checking folder…</p>
-        <button id="cancel-folder" onclick={() => call("cancel", { target: "folder" })}>Cancel</button>
-      {:else if view.folder.state === "unavailable"}
-        <p class="err">Data folder unavailable: {view.folder.cause}</p>
-      {:else if view.folder.state === "empty"}
-        <p>No registered repositories</p>
-        {@render command("riltra init --repo <path>")}
-      {:else if view.folder.state === "failed"}
-        <p class="err">{view.folder.error}: {view.folder.message}</p>
-      {:else if view.folder.state === "cancelled"}
-        <p class="warn">Folder check cancelled</p>
-      {:else if view.folder.state === "timed-out"}
-        <p class="warn">Folder check timed out</p>
-      {:else}
-        <p>{view.repos.length} registered repositories</p>
-      {/if}
-    </div>
-    <button id="choose" onclick={() => call("choose_folder")}>Choose folder</button>
-    <button id="use-default" onclick={() => call("use_default")}>Use default</button>
-    <button id="retry" onclick={() => call("retry")}>Retry</button>
-  </section>
+{#if view && !settings && folderCardShown(view)}
+  {@render dataFolder(view, false)}
 {/if}
 
 <div class="tabarea" class:no-details={!detailsOpen} class:overlay={overlays(width)}>
@@ -372,19 +388,32 @@
     {#key view.folder_path}<Vault {view} {call} />{/key}
   </main>
 {:else if view && ready}
-  {#if strip && view.repo}
+  {#if block}
+    {@const action = block.proof?.action}
+    {@const more = block.guide?.message || block.guide?.command || action?.reason || action?.command}
+    {#snippet tokens()}
+      {#if block.index}<strong>{block.index}</strong>{/if}
+      {#if block.proof}<strong id={more ? undefined : "proof-strip"}>graph_proof: incompatible</strong>{/if}
+    {/snippet}
     <div id="strip" class="strip warn">
-      <strong>{indexWords(strip)}</strong>
-      {#if guide?.message}<p>{guide.message}</p>{/if}
-      {#if guide?.command}{@render command(guide.command)}{/if}
-    </div>
-  {/if}
-
-  {#if view.repo && view.map.state === "done" && view.map.data?.graph_proof === "incompatible"}
-    <div id="proof-strip" class="strip warn">
-      <strong>graph_proof: incompatible</strong>
-      {#if proof?.reason}<p>{proof.reason}</p>{/if}
-      {#if proof?.command}{@render command(proof.command)}{/if}
+      {#if more}
+        <!-- Kept open or closed as the reader left it, until the project or the state changes. -->
+        {#key `${view.repo} ${block.kind}`}
+          <details open={block.open}>
+            <summary>{@render tokens()}</summary>
+            {#if block.guide?.message}<p>{block.guide.message}</p>{/if}
+            {#if block.guide?.command}{@render command(block.guide.command)}{/if}
+            {#if block.proof}
+              <div id="proof-strip">
+                {#if action?.reason}<p>{action.reason}</p>{/if}
+                {#if action?.command}{@render command(action.command)}{/if}
+              </div>
+            {/if}
+          </details>
+        {/key}
+      {:else}
+        {@render tokens()}
+      {/if}
     </div>
   {/if}
 

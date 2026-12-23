@@ -4,9 +4,9 @@
   import Icon from "./Icon.svelte";
   import Waiting from "./Waiting.svelte";
   import { opens } from "./nav";
-  import { folders, type TreeRow } from "./tree";
+  import { folders, noteOnScreen, notesRow, type TreeRow } from "./tree";
   import type { Area, Panel, View } from "./types";
-  import { fields, focusLater, incomplete, indexWords, listedMap, shown, stateWords, statusWords, stepRows } from "./words";
+  import { fields, focusLater, incomplete, indexToken, indexWords, listedMap, shown, stateWords, statusWords, stepRows } from "./words";
 
   // The window's left panel: notes by zone and folder, then each project and its screens.
   // Every name and number is the core's own; the folders are read from the note paths.
@@ -35,6 +35,9 @@
   let projectFolds = $state<Record<string, boolean>>({});
   let areaFolds = $state<Record<string, boolean>>({});
   const unfolded = (name: string) => projectFolds[name] ?? view.repo === name;
+  // One row is framed: what the middle shows.
+  const listed = $derived(view.vault_tree.flatMap((p) => ((of(p)?.notes ?? []) as { path: string }[]).map((n) => n.path)));
+  const current = $derived(notesRow(view, !!status, !!view.vault_path && noteOnScreen(view.vault_path, openZones, closed, listed)));
 
   $effect(() => {
     if (view.vault_status.state === "idle") call("vault_show");
@@ -96,7 +99,7 @@
         </li>
       {:else}
         <li>
-          <button id={`tree-${zone}-${item.index}`} class="v-item v-row" title={item.path} aria-pressed={view.vault_path === item.path}
+          <button id={`tree-${zone}-${item.index}`} class="v-item v-row" title={item.path} aria-pressed={current === "note" && view.vault_path === item.path}
             {@attach zoneNote(zone, panel, item.index)}>
             <bdi>{item.name}</bdi>
           </button>
@@ -113,13 +116,13 @@
   </div>
 
   <!-- Outside the status check: a missing vault is explained on the Notes screen. -->
-  <h3><button id="nav-vault" class="v-item" aria-current={view.screen === "vault" ? "page" : undefined}
+  <h3><button id="nav-vault" class="v-item" aria-current={current === "heading" ? "page" : undefined}
     {@attach notes(() => call("navigate", { screen: "vault" }))}>Notes</button></h3>
   {#if status}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <ul onkeydown={(e) => stepRows(e, "#tree")}>
       <li>
-        <button id="zone-all" class="v-item v-folder" aria-pressed={view.screen === "vault" && !view.vault_path && !query.text && query.zone === null} {@attach notes(allZones)}>
+        <button id="zone-all" class="v-item v-folder" aria-pressed={current === "all"} {@attach notes(allZones)}>
           <span><span class="v-twist" aria-hidden="true"></span>All zones</span>
         </button>
       </li>
@@ -127,7 +130,7 @@
         {@const panel = view.vault_tree[i]}
         {@const data = of(panel)}
         <li>
-          <button id={`zone-${zone}`} class="v-item v-folder" aria-expanded={!!openZones[zone]} onclick={() => toggleZone(zone)}>
+          <button id={`zone-${zone}`} class="v-item v-folder" aria-current={current === zone ? "page" : undefined} aria-expanded={!!openZones[zone]} onclick={() => toggleZone(zone)}>
             <span><span class="v-twist" aria-hidden="true">{openZones[zone] ? "▾" : "▸"}</span>{zone}</span>
             <span class="muted">{status.notes[zone]}</span>
           </button>
@@ -180,17 +183,17 @@
     {#each view.repos as r, at (r.name)}
       {@const active = view.repo === r.name}
       <li>
-        <button class="v-item v-folder" aria-current={active ? "true" : undefined} aria-expanded={unfolded(r.name)} title={plain(r.root)}
+        <button class="v-item v-folder v-project" aria-current={active ? "true" : undefined} aria-expanded={unfolded(r.name)} title={plain(r.root)}
           onclick={() => (projectFolds[r.name] = !unfolded(r.name))}>
           <span><span class="v-twist" aria-hidden="true">{unfolded(r.name) ? "▾" : "▸"}</span><bdi>{r.name}</bdi></span>
-          {#if active}<span class="muted" title={statusWords(view.status)}>{statusWords(view.status)}</span>{/if}
+          {#if active}<span class="muted" title={statusWords(view.status)}>{indexToken(view.status)}</span>{/if}
         </button>
         {#if unfolded(r.name)}
           <ul class="v-notes">
             {#each screens as [screen, label]}
               <li>
                 <button id={active ? `nav-${screen}` : undefined} class="v-item"
-                  aria-current={active && view.screen === screen && !(screen === "overview" && view.selected_area) ? "page" : undefined}
+                  aria-current={active && view.screen === screen && !(screen === "overview" && view.selected_area && areaFolds[r.name]) ? "page" : undefined}
                   {@attach projectRow(r.name, screen)}>{label}</button>
               </li>
             {/each}

@@ -97,3 +97,19 @@ export function crumbs(view: {
   trail[trail.length - 1].to = null;
   return trail;
 }
+
+type FolderNow = { folder: { state: string }; folder_path: string };
+
+/** The settings dialog closes itself when the folder becomes usable, not on the press that
+ *  asked for it: a cancelled picker or a folder that cannot be used leaves it open. */
+export function closesSettings(before: FolderNow, after: FolderNow): boolean {
+  return after.folder.state === "ready" && (before.folder.state !== "ready" || before.folder_path !== after.folder_path);
+}
+
+/** Whether the data folder is shown on the page: it cannot be used, or it is empty and the
+ *  first screen has no vault to show either. */
+export function folderCardShown(view: FolderNow & { screen: string; vault_status: { state: string; error?: string } }): boolean {
+  if (view.folder.state === "ready") return false;
+  if (view.screen !== "vault" || view.folder.state !== "empty") return true;
+  return view.vault_status.state === "failed" && view.vault_status.error === "vault_missing";
+}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canOpen, crumbs, formKey, opens, overlays, panelAfterMove, panelShown, projectChange, setPanel, wantsTab } from "./src/nav.ts";
+import { canOpen, closesSettings, crumbs, folderCardShown, formKey, opens, overlays, panelAfterMove, panelShown, projectChange, setPanel, wantsTab } from "./src/nav.ts";
 
 test("only a switch from one project to another is said", () => {
   assert.equal(projectChange(null, "a"), null);
@@ -120,4 +120,35 @@ test("Ctrl+Enter on a row opens one new tab, and plain Enter is left to the butt
   assert.equal(send("keydown", { key: "Enter", ctrlKey: true }), true);
   assert.equal(send("keydown", { key: "Enter", metaKey: true }), true);
   assert.deepEqual(log, ["tab", "tab"]);
+});
+
+const folderAt = (state, folder_path = "a") => ({ folder: { state }, folder_path });
+
+test("the settings dialog closes itself only when the folder becomes ready", () => {
+  for (const before of ["queued", "checking", "empty", "unavailable", "failed", "cancelled", "timed-out"]) {
+    assert.equal(closesSettings(folderAt(before), folderAt("ready")), true, before);
+  }
+  assert.equal(closesSettings(folderAt("ready"), folderAt("ready", "b")), true);
+  // Nothing changed: opening it on a ready folder, or a cancelled picker.
+  assert.equal(closesSettings(folderAt("ready"), folderAt("ready")), false);
+  for (const after of ["queued", "checking", "empty", "unavailable", "failed", "cancelled", "timed-out"]) {
+    assert.equal(closesSettings(folderAt("ready"), folderAt(after, "b")), false, after);
+  }
+});
+
+test("the folder card stands where the folder cannot be used, and on the empty first screen", () => {
+  const none = { state: "idle" };
+  const missing = { state: "failed", error: "vault_missing" };
+  const card = (state, screen, vault_status = none) => folderCardShown({ ...folderAt(state), screen, vault_status });
+  assert.equal(card("ready", "overview", missing), false);
+  assert.equal(card("empty", "vault", missing), true);
+  // A vault to read is the page itself; until the core says there is none, nothing is claimed.
+  assert.equal(card("empty", "vault", { state: "done" }), false);
+  assert.equal(card("empty", "vault", none), false);
+  assert.equal(card("empty", "vault", { state: "failed", error: "vault_invalid" }), false);
+  assert.equal(card("empty", "overview"), true);
+  for (const state of ["queued", "checking", "unavailable", "failed", "cancelled", "timed-out"]) {
+    assert.equal(card(state, "vault", missing), true, state);
+    assert.equal(card(state, "overview"), true, state);
+  }
 });

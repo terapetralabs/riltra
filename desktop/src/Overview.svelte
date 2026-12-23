@@ -84,9 +84,6 @@
       <h2 id="areas-title" tabindex="-1">Overview</h2>
       {@render partial(true)}
       <p class="muted">{map.grouping.note}</p>
-      {#if incompatible}
-        <p class="warn">graph_proof: incompatible. Relations are withheld.</p>
-      {/if}
       {#if areas.length === 0}
         <p>No areas in this report.</p>
       {/if}

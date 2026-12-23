@@ -94,3 +94,30 @@ export function focusLater(selector: string, frames = 120) {
     else if (frames > 0) focusLater(selector, frames - 1);
   });
 }
+
+/** The status in the core's one token, for a row too narrow for its reasons. */
+export const indexToken = (p: Panel) => statusWords(p).split(":")[0];
+
+// Without these steps nothing on the page works, so they are not folded away.
+const blocking = ["no-index", "unavailable", "schema-older", "schema-newer"];
+
+/** The one warning block above the page: an index that is not fresh, a failed graph proof, or
+ *  both. `guide` is the core's repair for the index; the proof's own is in `proof`. */
+export function warningBlock(status: Panel, map: Panel) {
+  const answered = status.state === "done" ? status : null;
+  const index = answered && !["fresh", "not-applicable"].includes(answered.index.kind) ? answered.index : null;
+  const data = map.state === "done" ? (map.data as any) : null;
+  const incompatible = data?.graph_proof === "incompatible";
+  if (!index && !incompatible) return null;
+  // Without a repair of its own the map's can be the proof's, which the proof part shows.
+  const repair = index ? (answered!.repair ?? (map.state === "done" ? map.repair : null)) : null;
+  return {
+    index: index ? indexWords(index) : null,
+    kind: index?.kind ?? null,
+    open: !!index && blocking.includes(index.kind),
+    guide: repair?.condition === "graph_proof_incompatible" ? null : repair,
+    proof: incompatible
+      ? { action: ((data.next_actions ?? []) as any[]).find((a) => a.condition === "graph_proof_incompatible") ?? null }
+      : null,
+  };
+}

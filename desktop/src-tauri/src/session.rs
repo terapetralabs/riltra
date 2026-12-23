@@ -97,6 +97,25 @@ struct Location {
     vault_path: Option<String>,
 }
 
+impl Location {
+    /// A screen with nothing opened on it.
+    fn empty(screen: Screen) -> Location {
+        Location {
+            screen,
+            query: None,
+            selector: None,
+            tab: CodeTab::Relations,
+            changeset: None,
+            note_query: None,
+            note_selector: None,
+            binding: None,
+            inspector: false,
+            area: None,
+            vault_path: None,
+        }
+    }
+}
+
 /// A tab that is not on screen. The slot of the active one is only a placeholder.
 struct Tab {
     history: Vec<Location>,
@@ -253,6 +272,38 @@ pub enum VaultRef {
     Scratch,
     Workspace,
     Wiki,
+}
+
+/// What a new tab opens. A list's row is named as in the command that opens it here.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Place {
+    Open {
+        from: Pick,
+        list: u64,
+        index: usize,
+    },
+    Vault {
+        from: VaultRef,
+        list: u64,
+        index: usize,
+        path: usize,
+    },
+    Note {
+        from: NoteRef,
+        list: u64,
+        index: usize,
+    },
+    /// An area of the map.
+    Area {
+        list: u64,
+        index: usize,
+    },
+    /// A tree row of a project.
+    Project {
+        repo: String,
+        screen: Screen,
+    },
 }
 
 /// Every panel that belongs to the place a tab shows.
@@ -524,6 +575,8 @@ pub enum Cmd {
     },
     /// Open a tab after the active one and go there.
     TabNew(Screen),
+    /// The same, at the place a row or a tree row names.
+    NewTabAt(Place),
     TabSelect(usize),
     TabClose(usize),
     TabMove {
@@ -756,6 +809,83 @@ impl<E: Fn(View)> Session<E> {
             _ => {}
         }
         self.go(screen).await;
+    }
+
+    fn area_named(&self, list: u64, index: usize) -> Option<String> {
+        let data = Self::shown_data(&self.view.map, list)?;
+        data["areas"].get(index)?["area"].as_str().map(String::from)
+    }
+
+    /// The history entry a new tab starts with, read from the panels on screen.
+    fn place(&self, place: Place) -> Option<Location> {
+        let location = match place {
+            Place::Open { from, list, index } => Location {
+                selector: Some(self.picked(from, list, index)?),
+                inspector: true,
+                ..Location::empty(Screen::Code)
+            },
+            Place::Vault {
+                from,
+                list,
+                index,
+                path,
+            } => Location {
+                vault_path: Some(self.vault_named(from, list, index, path)?),
+                inspector: true,
+                ..Location::empty(Screen::Vault)
+            },
+            Place::Note { from, list, index } => {
+                let (note, binding) = self.noted(from, list, index)?;
+                Location {
+                    note_selector: Some(note),
+                    binding,
+                    // The code binding of a linked note is read from its definition.
+                    selector: binding.and(self.selector.clone()),
+                    inspector: true,
+                    ..Location::empty(Screen::Knowledge)
+                }
+            }
+            Place::Area { list, index } => Location {
+                area: Some(self.area_named(list, index)?),
+                inspector: true,
+                ..Location::empty(Screen::Overview)
+            },
+            Place::Project { repo, screen } => {
+                if !self.has_row(&repo, screen) {
+                    return None;
+                }
+                Location {
+                    changeset: (screen == Screen::Changes).then_some(Changeset {
+                        scope: Scope::All,
+                        base: None,
+                    }),
+                    ..Location::empty(screen)
+                }
+            }
+        };
+        Some(location)
+    }
+
+    async fn new_tab_at(&mut self, place: Place) {
+        let project = match &place {
+            Place::Project { repo, .. } => Some(repo.clone()),
+            _ => None,
+        };
+        // Read first: another project drops the panels.
+        let Some(location) = self.place(place) else {
+            return;
+        };
+        if let Some(repo) = project.filter(|r| self.view.repo.as_ref() != Some(r)) {
+            self.leave_repo().await;
+            self.view.repo = Some(repo);
+        }
+        self.stash();
+        self.active += 1;
+        let mut tab = Tab::new(location.screen);
+        tab.history.push(location);
+        tab.position = Some(0);
+        self.tabs.insert(self.active, tab);
+        self.show_tab(self.active).await;
     }
 
     /// What the tab strip says about the tab on screen.
@@ -1641,17 +1771,7 @@ impl<E: Fn(View)> Session<E> {
                 }
             }
             Cmd::SelectArea { list, index } => {
-                let area = match &self.view.map {
-                    Panel::Done {
-                        list: shown,
-                        data: Some(data),
-                        ..
-                    } if *shown == list => data["areas"]
-                        .get(index)
-                        .and_then(|a| a["area"].as_str())
-                        .map(str::to_owned),
-                    _ => None,
-                };
+                let area = self.area_named(list, index);
                 if self.view.screen == Screen::Overview {
                     if let Some(area) =
                         area.filter(|area| self.view.selected_area.as_ref() != Some(area))
@@ -1720,6 +1840,7 @@ impl<E: Fn(View)> Session<E> {
                     self.fresh(screen).await;
                 }
             }
+            Cmd::NewTabAt(place) => self.new_tab_at(place).await,
             Cmd::TabSelect(index) => {
                 if index < self.tabs.len() && index != self.active {
                     self.stash();

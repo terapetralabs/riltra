@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use riltra_desktop::session::{
-    self, Cmd, CodeTab, Config, FolderState, Mode, NoteBy, NoteQuery, NoteRef, Panel, Pick, Scope,
-    Screen, Target, VaultRef, View,
+    self, Cmd, CodeTab, Config, FolderState, Mode, NoteBy, NoteQuery, NoteRef, Panel, Pick, Place,
+    Scope, Screen, Target, VaultRef, View,
 };
 use riltra_desktop::sidecar::{Launch, Sidecar};
 use riltra_desktop::verdict::{IndexState, Repair};
@@ -3566,6 +3566,151 @@ async fn a_tree_row_opens_the_root() {
         .until("the note again", |v| matches!(v.note, Panel::Done { .. }))
         .await;
     assert_eq!(shown(&v), ("d1", 2));
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_tab_opens_at_the_place_named() {
+    let fx = Fixture::new("new-tab-at");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+    let v = app.searched("one", Mode::Name).await;
+    let row = |list| {
+        Cmd::NewTabAt(Place::Open {
+            from: Pick::Results,
+            list,
+            index: 0,
+        })
+    };
+    let list = done(&v.search).0;
+    app.send(row(list));
+    let v = app
+        .until("the definition in its own tab", |v| {
+            v.tabs.len() == 2 && answered(&v.status) && answered(&v.detail)
+        })
+        .await;
+    assert_eq!((v.active, v.screen), (1, Screen::Code));
+    assert!(matches!(v.detail, Panel::Done { .. }));
+    assert!(v.history_inspector && !v.can_go_back);
+    assert_eq!((v.query, v.search), (None, Panel::Idle));
+
+    app.send(Cmd::TabSelect(0));
+    let v = app
+        .until("the search again", |v| {
+            v.active == 0 && answered(&v.status) && answered(&v.search)
+        })
+        .await;
+    assert_eq!(v.query.as_ref().map(|q| q.text.as_str()), Some("one"));
+    assert_eq!(v.detail, Panel::Idle);
+    // The list that row was on has been replaced: no tab.
+    app.send(row(list));
+    app.quiet().await;
+
+    app.send(Cmd::NewTabAt(Place::Project {
+        repo: "one".into(),
+        screen: Screen::Changes,
+    }));
+    let v = app
+        .until("changes in its own tab", |v| {
+            v.tabs.len() == 3 && [&v.status, &v.changes, &v.checks].into_iter().all(answered)
+        })
+        .await;
+    assert_eq!((v.active, v.screen), (1, Screen::Changes));
+    assert!(matches!(v.changes, Panel::Done { .. }));
+    app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_tab_takes_a_note_an_area_a_vault_row_or_another_project() {
+    let fx = Fixture::new("new-tab-places");
+    fx.notes("one");
+    fx.vault("home", "vault", &[("Wiki/a.md", "# A\n")]);
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    app.loaded("one").await;
+
+    // A linked note keeps the definition it was reached through.
+    let linked = app.linked_list().await;
+    app.send(Cmd::NewTabAt(Place::Note {
+        from: NoteRef::Linked,
+        list: linked,
+        index: 0,
+    }));
+    let v = app
+        .until("the note in its own tab", |v| {
+            v.tabs.len() == 2
+                && [&v.status, &v.detail, &v.note, &v.outbound, &v.inbound]
+                    .into_iter()
+                    .all(answered)
+        })
+        .await;
+    assert_eq!((v.screen, shown(&v)), (Screen::Knowledge, ("d1", 1)));
+    assert!(v.note_binding.is_some() && v.history_inspector);
+
+    // The tree lists areas on any screen.
+    app.send(Cmd::ShowMap);
+    let v = app.until("map", |v| answered(&v.map)).await;
+    app.send(Cmd::NewTabAt(Place::Area {
+        list: done(&v.map).0,
+        index: 0,
+    }));
+    let v = app
+        .until("the area in its own tab", |v| {
+            v.tabs.len() == 3 && answered(&v.status) && answered(&v.map)
+        })
+        .await;
+    assert_eq!((v.active, v.screen), (2, Screen::Overview));
+    assert!(v.selected_area.is_some() && v.history_inspector);
+
+    app.send(Cmd::Navigate(Screen::Vault));
+    let v = app
+        .until("vault", |v| {
+            v.screen == Screen::Vault && answered(&v.vault_status) && answered(&v.vault_list)
+        })
+        .await;
+    app.send(Cmd::NewTabAt(Place::Vault {
+        from: VaultRef::Row,
+        list: done(&v.vault_list).0,
+        index: 0,
+        path: 0,
+    }));
+    let v = app
+        .until("the vault note in its own tab", |v| {
+            v.tabs.len() == 4
+                && answered(&v.status)
+                && answered(&v.vault_note)
+                && answered(&v.vault_links)
+        })
+        .await;
+    assert_eq!(v.vault_path.as_deref(), Some("Wiki/a.md"));
+    assert_eq!((v.screen, v.can_go_back), (Screen::Vault, false));
+
+    for (repo, screen) in [("nope", Screen::Overview), ("two", Screen::Code)] {
+        app.send(Cmd::NewTabAt(Place::Project {
+            repo: repo.into(),
+            screen,
+        }));
+    }
+    app.quiet().await;
+    app.send(Cmd::NewTabAt(Place::Project {
+        repo: "two".into(),
+        screen: Screen::Overview,
+    }));
+    let v = app
+        .until("another project in its own tab", |v| {
+            v.tabs.len() == 5 && answered(&v.status) && answered(&v.map)
+        })
+        .await;
+    assert_eq!(
+        (v.repo.as_deref(), v.screen),
+        (Some("two"), Screen::Overview)
+    );
+    assert_eq!(v.tabs[1].label, None);
     app.assert_no_foreign_payload();
     app.stop().await;
 }

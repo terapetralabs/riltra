@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use riltra_desktop::session::{
-    self, Cmd, CodeTab, Config, Mode, NoteQuery, NoteRef, Pick, Scope, Screen, Target, VaultRef,
-    View,
+    self, Cmd, CodeTab, Config, Mode, NoteQuery, NoteRef, Pick, Place, Scope, Screen, Target,
+    VaultRef, View,
 };
 use riltra_desktop::sidecar::{self, Launch};
 use riltra_desktop::{folder, temp};
@@ -322,6 +322,11 @@ fn tab_new(app: State<'_, App>, screen: Screen) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn new_tab_at(app: State<'_, App>, place: Place) -> Result<(), String> {
+    send(&app, Cmd::NewTabAt(place))
+}
+
+#[tauri::command]
 fn tab_select(app: State<'_, App>, index: usize) -> Result<(), String> {
     send(&app, Cmd::TabSelect(index))
 }
@@ -410,6 +415,7 @@ fn main() {
             vault_tree,
             tab_search,
             tab_new,
+            new_tab_at,
             tab_select,
             tab_close,
             tab_move,

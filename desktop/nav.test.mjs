@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { overlays, panelAfterMove, panelShown, projectChange, setPanel } from "./src/nav.ts";
+import { formKey, overlays, panelAfterMove, panelShown, projectChange, setPanel } from "./src/nav.ts";
 
 test("only a switch from one project to another is said", () => {
   assert.equal(projectChange(null, "a"), null);
@@ -30,4 +30,15 @@ test("an open panel closes on a move only where it covers the page", () => {
   assert.deepEqual(panelAfterMove(open(true, false), 800), open(false, false));
   assert.deepEqual(panelAfterMove(open(false, true), 800), open(false, true));
   assert.deepEqual(panelAfterMove(open(true, true), 1280), open(true, true));
+});
+
+test("the scope form is read again on a move or a new request, not on any other snapshot", () => {
+  const at = (history_move, scope, base = null) => formKey({ history_move, changeset: { scope, base } });
+  assert.equal(at(1, "compare", "main"), at(1, "compare", "main"));
+  // A tree row goes back to the root without a history move.
+  assert.notEqual(at(1, "compare", "main"), at(1, "all"));
+  assert.notEqual(at(1, "compare", "main"), at(1, "compare", "dev"));
+  // Back to the same request still drops what was picked and not loaded.
+  assert.notEqual(at(1, "all"), at(2, "all"));
+  assert.notEqual(formKey({ history_move: 1, changeset: null }), at(1, "staged"));
 });

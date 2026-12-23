@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
   import { untrack } from "svelte";
+  import { formKey } from "./nav";
   import Side from "./Side.svelte";
   import Waiting from "./Waiting.svelte";
   import type { Panel, View } from "./types";
@@ -15,16 +16,17 @@
     open: (list: number, index: number) => void;
   } = $props();
 
-  let scope = $state<"all" | "unstaged" | "staged" | "compare">(untrack(() => view.changeset?.scope ?? "all"));
-  let base = $state(untrack(() => view.changeset?.base ?? ""));
+  let scope = $state<"all" | "unstaged" | "staged" | "compare">("all");
+  let base = $state("");
 
-  let lastMove = untrack(() => view.history_move);
+  const asked = $derived(formKey(view));
   $effect(() => {
-    if (view.history_move !== lastMove) {
-      lastMove = view.history_move;
+    asked;
+    // Untracked: an unrelated snapshot must not undo what is being picked.
+    untrack(() => {
       scope = view.changeset?.scope ?? "all";
       base = view.changeset?.base ?? "";
-    }
+    });
   });
   function load(event: Event) {
     event.preventDefault();

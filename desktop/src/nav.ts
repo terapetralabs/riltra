@@ -27,3 +27,9 @@ export function setPanel(open: PanelOpen, width: number, shown: boolean): PanelO
 export function panelAfterMove(open: PanelOpen, width: number): PanelOpen {
   return overlays(width) ? { ...open, narrow: false } : open;
 }
+
+/** A form that mirrors a request is read again when this changes, not on every snapshot: on a
+ *  history move, and when the adapter changes the request itself (a tree row going to the root). */
+export function formKey(view: { history_move: number; changeset: { scope: string; base: string | null } | null }): string {
+  return JSON.stringify([view.history_move, view.changeset?.scope, view.changeset?.base]);
+}

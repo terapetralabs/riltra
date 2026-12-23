@@ -75,6 +75,8 @@
           <button id={`tab-${id}`} aria-pressed={tab === id} onclick={() => view.detail.state === "done" && call("set_code_tab", { tab: id, list: view.detail.list })}>{label}</button>
         {/each}
       </div>
+      <!-- The details panel holds this too: closing it must not hide how fresh the evidence is. -->
+      <p id="detail-freshness" class="when-closed muted">freshness {anchor.context_evidence?.freshness ?? "unavailable"} {anchor.context_evidence?.freshness_reasons?.join(", ")}</p>
       {#if tab === "relations"}
         <Relations {view} {call} />
       {:else if tab === "impact"}

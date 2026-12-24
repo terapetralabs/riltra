@@ -4,12 +4,13 @@
 #![windows_subsystem = "windows"]
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use riltra_desktop::session::{
-    self, Cmd, CodeTab, Config, Mode, NoteQuery, NoteRef, Pick, Place, Scope, Screen, Target,
-    VaultRef, View,
+    self, Cmd, CodeTab, Config, Mode, NoteQuery, NoteRef, NoteWrite, Pick, Place, Scope, Screen,
+    Target, VaultRef, View,
 };
 use riltra_desktop::sidecar::{self, Launch};
 use riltra_desktop::{folder, temp};
@@ -32,6 +33,8 @@ struct Running {
 struct App {
     running: Mutex<Option<Running>>,
     view: Arc<Mutex<Option<View>>>,
+    /// The window holds text that is not saved.
+    dirty: AtomicBool,
 }
 
 fn send(app: &App, cmd: Cmd) -> Result<(), String> {
@@ -350,6 +353,10 @@ fn tab_move(app: State<'_, App>, from: usize, to: usize) -> Result<(), String> {
 
 /// Save the choice, then switch. A choice that cannot be saved is not applied.
 fn apply(app: &App, chosen: Option<PathBuf>) -> Result<(), String> {
+    // The picker goes around the window, so its draft is guarded here.
+    if app.dirty.load(Ordering::Relaxed) {
+        return Err("save or discard the note first".into());
+    }
     let preference = {
         let guard = app.running.lock().unwrap();
         guard.as_ref().ok_or("not ready")?.preference.clone()
@@ -374,6 +381,25 @@ fn choose_folder(handle: AppHandle) {
 #[tauri::command]
 fn use_default(app: State<'_, App>) -> Result<(), String> {
     apply(&app, None)
+}
+
+#[tauri::command]
+fn vault_write(app: State<'_, App>, id: u64, note: NoteWrite) -> Result<(), String> {
+    send(&app, Cmd::VaultWrite { id, note })
+}
+
+/// The folder comes from the native picker only, so it is absolute.
+#[tauri::command]
+fn vault_init(handle: AppHandle, id: u64) {
+    let after = handle.clone();
+    handle.dialog().file().pick_folder(move |picked| {
+        let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+            return;
+        };
+        if let Err(e) = send(&after.state::<App>(), Cmd::VaultInit { id, path }) {
+            let _ = after.emit("problem", e);
+        }
+    });
 }
 
 /// Stop the sidecar, wait for it, then remove this instance's temp folder.
@@ -429,7 +455,9 @@ fn main() {
             retry,
             cancel,
             choose_folder,
-            use_default
+            use_default,
+            vault_write,
+            vault_init
         ])
         .setup(|app| Ok(start(app.handle())?))
         .on_window_event(|window, event| {
@@ -444,4 +472,33 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("tauri");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_not_changed_under_unsaved_text() {
+        let preference =
+            std::env::temp_dir().join(format!("riltra-main-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&preference);
+        let (cmds, mut rx) = mpsc::unbounded_channel();
+        let app = App::default();
+        *app.running.lock().unwrap() = Some(Running {
+            cmds,
+            task: None,
+            preference: preference.clone(),
+            instance: PathBuf::new(),
+            lock: None,
+        });
+        app.dirty.store(true, Ordering::Relaxed);
+        assert!(apply(&app, Some("x".into())).is_err());
+        assert!(!preference.exists());
+        assert!(rx.try_recv().is_err());
+        app.dirty.store(false, Ordering::Relaxed);
+        apply(&app, Some("x".into())).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Folder(Ok(Some(_))))));
+        std::fs::remove_file(&preference).unwrap();
+    }
 }

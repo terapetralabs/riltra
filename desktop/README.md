@@ -1,14 +1,36 @@
 # Riltra Desktop (Windows x64)
 
-A read-only window over the bundled `riltra mcp`: data folder → repository → index status →
+A window over the bundled `riltra mcp`: data folder → repository → index status →
 Overview list, and Code: search a definition by name or words → choose among candidates when
 the backend says ambiguous → source and evidence → relationships and impact; and Project
 records: search notes by text or evidence path → read one, its evidence, relations and code
 binding; and Notes: browse the vault's Markdown notes by zone and project → read one as plain
-text, with its details, links and backlinks.
+text, with its details, links, backlinks and history → write it.
 Desktop previews are versioned separately from Riltra Core and bundle a pinned core release.
 See [desktop licensing and notices](../docs/licensing.md#desktop-viewer) for the package
 requirements.
+
+## What the app writes
+
+Only vault notes, and only through the core (`riltra mcp --vault-ui`). The code, the index and
+the Project records are only read.
+
+- `Create vault…` sets up the first vault in a folder you pick. It is shown when the core
+  reports no vault, and the core refuses it when a vault is already set up, even if that
+  folder is gone.
+- `New note` creates a note in `Scratch`, `Workspace` or `Wiki`.
+- `Edit`, then `Save` or `Ctrl+S`, rewrites a note as its plain text. If the file changed since
+  it was read, the save is refused, your text stays in the editor, and `Load current version`
+  reads the file again. A CRLF note stays CRLF. The core turns an `origin: agent` line into
+  `origin: human`.
+- `Move to …` moves a note to another zone after you confirm. Moving a note up is your
+  decision: the app never does it by itself. The core's requirements apply, and its refusal is
+  shown as sent.
+- The History tab shows what the core recorded for a note. It keeps no old text.
+
+The app cannot delete or rename a note, create a subfolder, or save by itself. A note the core
+marks `truncated` cannot be edited. Unsaved text is asked about before you leave its page or
+close the window.
 
 ## Layout
 
@@ -21,16 +43,16 @@ requirements.
 | `src-tauri/src/temp.rs` | removal of temp folders left by a killed instance |
 | `src/` | Svelte page; renders snapshots, holds no results |
 | `testkit/gitshim` | a slow `git` for tests, never bundled |
-| `e2e/installed.ps1` | install, drive, check that nothing changed, uninstall; an app data folder that is already there is set aside and put back |
+| `e2e/installed.ps1` | install, drive, check that nothing it only read changed, uninstall; an app data folder that is already there is set aside and put back |
 | `e2e/installed.ps1` §7–10 | default folder without `APPDATA`; cancel during a hung start (the installed sidecar is swapped for the slow shim and put back); the copied command run in PowerShell; Cancel, window close and forced kill while Git runs |
 | `e2e/changes.ps1` | graph proof, Changes by keyboard, cancel/close/kill with an index copy, oversize answer, sockets of the app |
-| `e2e/vault.ps1` | the Notes view by keyboard: no vault, zones, projects, pages, a hostile note and its warning, links, backlinks, search, nothing written |
+| `e2e/vault.ps1` | the Notes view by keyboard: no vault, zones, projects, pages, a hostile note and its warning, links, backlinks, search, nothing written by reading; then, on a second vault, create, save, a refused save, unsaved text, moves and history |
 | `e2e/ui.ps1` | the Code flow, Overview and tabs by keyboard, at 1280×800, 1024×720 and 200% zoom |
 | `e2e/knowledge.ps1` | the Project records view by keyboard at the same sizes, and hostile note text |
 
 ## Build and test
 
-Needs Node, a stable Rust toolchain, `tauri-cli` 2, and the released Riltra v0.5.0
+Needs Node, a stable Rust toolchain, `tauri-cli` 2, and the released Riltra v0.6.0
 Windows binary.
 
 ```
@@ -94,13 +116,15 @@ cover a connection to a numeric address, and says nothing about UDP.
   warning block then shows the index state and no command.
 - The app draws its own title bar, so the Windows 11 snap layout menu on the maximize button
   is not available.
-- Project records only reads. Core 0.5.0 cannot list the code bindings of a note: they show only
+- Project records only reads. Core 0.6.0 cannot list the code bindings of a note: they show only
   for a note opened from a definition.
 - An answer over 8 MiB is refused (`payload_too_large`): a change with many thousands of
   definitions cannot be shown.
+- A file that mixes CRLF and LF line ends is saved all CRLF.
+- Unsaved text is not kept: shutting Windows down or logging off is not guarded.
 - The package test cannot cut the network; it samples the TCP endpoints of the app's
   processes and does not see UDP or DNS.
-- Core 0.5.0 does not name the calling definition: callers and impact paths show the file
+- Core 0.6.0 does not name the calling definition: callers and impact paths show the file
   and the byte range of the call.
 - Process lifetime is designed for Windows only.
 - The silent uninstaller keeps the app data folder and a registry key under `HKCU\Software`.

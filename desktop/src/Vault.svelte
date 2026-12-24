@@ -114,7 +114,6 @@
         {#if note}
           <div class="actions">
             {#if !note.truncated}<button id="note-edit" class="primary" onclick={() => edit(note)}>Edit</button>{/if}
-            <span class="grow"></span>
             {#each zones.filter((zone) => zone !== note.zone) as to}
               <button id={`note-move-${to}`} disabled={busy(view.vault_write)} onclick={() => move(note, to)}>Move to {to}</button>
             {/each}

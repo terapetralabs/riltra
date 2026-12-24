@@ -38,7 +38,7 @@ fn fault(point: &str) {
 fn origin_for(w: Writer) -> Origin {
     match w {
         Writer::McpAgent => Origin::Agent,
-        Writer::CliTty => Origin::Human,
+        Writer::CliTty | Writer::Ui => Origin::Human,
         Writer::CliPipe => Origin::Unknown,
     }
 }
@@ -58,10 +58,15 @@ fn may_write(w: Writer, zone: Zone) -> Result<(), Refusal> {
     }
 }
 
-/// The bytes to store: the agent's `origin` added, limits and anchors checked.
+/// The bytes to store: the agent's `origin` added (or, from the app, taken back),
+/// limits and anchors checked.
 fn prepare(w: Writer, name: &str, content: &[u8]) -> Result<Vec<u8>, Refusal> {
     let bytes = match w {
         Writer::McpAgent => set_origin(content, Origin::Agent),
+        // A person saved it in the app. Only that value is theirs to change.
+        Writer::Ui if parse_note(name, content).props.origin.as_deref() == Some("agent") => {
+            set_origin(content, Origin::Human)
+        }
         _ => content.to_vec(),
     };
     let too_large = |why: String| Err(Refusal::new("too_large", why));
@@ -283,7 +288,7 @@ pub fn update(
     let mismatch = || {
         Refusal::new(
             "hash_mismatch",
-            format!("'{path}' changed; read it again before updating"),
+            format!("'{path}' was changed somewhere else; load the latest version first"),
         )
     };
     if current != expected_hash {
@@ -349,7 +354,7 @@ pub fn promotion_gaps(s: &Scan, path: &str, to: Zone) -> Result<Vec<String>, Ref
     // "No link breaks" cannot be shown from part of the vault.
     if promotes && !s.complete {
         return incomplete(
-            "some notes were left out, are over 256 KiB or are not UTF-8; links cannot be checked",
+            "some notes in the vault are too large or are not plain text, so links cannot be checked; fix them first",
         );
     }
     let mut gaps = Vec::new();
@@ -415,13 +420,54 @@ fn broken_by_move(s: &Scan, moved: &Entry, dest: &str, to: Zone, gaps: &mut Vec<
     }
 }
 
-/// Promotion, demotion and delete are for a human at a terminal.
+/// A gap of `promotion_gaps` as the person reads it.
+fn gap_words(gap: &str) -> String {
+    let (kind, about) = gap.split_once(": ").unwrap_or((gap, ""));
+    match kind {
+        "title" => "add a title line (# Title)".to_string(),
+        "project" => "add a project (projects: name)".to_string(),
+        "from_workspace" => "move it to Workspace first".to_string(),
+        "link" => "link it to another note ([[note name]])".to_string(),
+        "broken_link" => format!("fix the broken link {about}"),
+        "ambiguous_link" => format!("the link {about} matches more than one note"),
+        "other_zone" => "it is already in that zone".to_string(),
+        "broken_inbound" => {
+            // `path: target`; either may hold ": ", but the path ends in ".md".
+            let cut = about
+                .match_indices(": ")
+                .find(|(at, _)| about[..*at].to_ascii_lowercase().ends_with(".md"));
+            match cut {
+                Some((at, sep)) => format!(
+                    "moving it would break the link {} in {}",
+                    &about[at + sep.len()..],
+                    &about[..at]
+                ),
+                None => gap.to_string(),
+            }
+        }
+        _ => gap.to_string(),
+    }
+}
+
+/// The note is not the one the person, or the rules, looked at.
+fn changed_before_move(path: &str) -> Refusal {
+    Refusal::new(
+        "hash_mismatch",
+        format!("'{path}' was changed somewhere else; load the latest version before moving it"),
+    )
+}
+
+/// Delete, and a move without the hash the person saw, are for a human at a terminal.
 fn human_only(w: Writer) -> Result<(), Refusal> {
     match w {
         Writer::CliTty => Ok(()),
         Writer::McpAgent => Err(Refusal::new(
             "zone_forbidden",
             "the agent cannot move or delete notes",
+        )),
+        Writer::Ui => Err(Refusal::new(
+            "zone_forbidden",
+            "the app cannot delete, or move a note it has not shown",
         )),
         Writer::CliPipe => Err(Refusal::new(
             "non_interactive",
@@ -459,7 +505,10 @@ fn relocate(
     let moved = (|| {
         // The rules were checked on this content: an edit since then voids them.
         if file_hash(v, from)?.as_deref() != Some(hash) {
-            return Err(Refusal::new("hash_mismatch", format!("'{from}' changed")));
+            return Err(match action {
+                Action::Move => changed_before_move(from),
+                _ => Refusal::new("hash_mismatch", format!("'{from}' changed")),
+            });
         }
         // Checked under the lock; a rename would replace an existing file. The
         // second test catches names the file system folds but we do not.
@@ -490,28 +539,59 @@ fn relocate(
 
 pub fn move_note(v: &Vault, w: Writer, path: &str, to: Zone) -> Result<Written, Refusal> {
     human_only(w)?;
+    promote(v, w, path, to, None)
+}
+
+/// A move of the note as the person saw it: the app's way, and a terminal's.
+pub fn move_reviewed(
+    v: &Vault,
+    w: Writer,
+    path: &str,
+    to: Zone,
+    expected_hash: &str,
+) -> Result<Written, Refusal> {
+    if w != Writer::Ui {
+        human_only(w)?;
+    }
+    promote(v, w, path, to, Some(expected_hash))
+}
+
+fn promote(
+    v: &Vault,
+    w: Writer,
+    path: &str,
+    to: Zone,
+    expected_hash: Option<&str>,
+) -> Result<Written, Refusal> {
     v.resolve(path)?;
     let (_guard, c) = writer_session(v)?;
     let s = scan::scan(v, scan::MAX_NOTES)?;
-    let gaps = promotion_gaps(&s, path, to)?;
-    if !gaps.is_empty() {
-        let mut refusal = Refusal::new(
-            "requirement_unmet",
-            format!(
-                "'{path}' cannot move to {}: {}",
-                to.as_str(),
-                gaps.join(", ")
-            ),
-        );
-        refusal.items = gaps;
-        return Err(refusal);
-    }
     let hash = s
         .entries
         .iter()
         .find(|e| e.path == path)
         .map(|e| e.hash.clone())
         .ok_or_else(|| missing(path))?;
+    // Before the rules: what they would say is about text the person has not seen.
+    if expected_hash.is_some_and(|seen| seen != hash) {
+        return Err(changed_before_move(path));
+    }
+    let gaps = promotion_gaps(&s, path, to)?;
+    if !gaps.is_empty() {
+        let mut refusal = Refusal::new(
+            "requirement_unmet",
+            format!(
+                "'{path}' cannot move to {} yet: {}",
+                to.as_str(),
+                gaps.iter()
+                    .map(|g| gap_words(g))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        );
+        refusal.items = gaps;
+        return Err(refusal);
+    }
     let rest = path.split_once('/').map_or(path, |(_, rest)| rest);
     let dest = format!("{}/{rest}", to.as_str());
     let target = v.resolve(&dest)?;
@@ -1163,6 +1243,231 @@ mod tests {
         assert_eq!(
             gaps(&v, "Scratch/s.md", Zone::Workspace),
             ["broken_link: t.md"]
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ui_writes_every_zone_as_human() {
+        let (base, v) = vault("vault-ui-zones");
+        for zone in Zone::ALL {
+            let content = b"---\nprojects: p\n---\n# N\n";
+            let w = create(&v, Writer::Ui, zone, "n", content).unwrap();
+            assert_eq!(read(&v, &w.path).as_bytes(), content, "{zone:?}");
+            let info = origin(&v, &w.path);
+            assert_eq!(info.origin, Origin::Human, "{zone:?}");
+            assert_eq!(info.writer.as_deref(), Some("ui"), "{zone:?}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ui_rewrites_the_agent_origin_line_only() {
+        let (base, v) = vault("vault-ui-origin");
+        let own = create(&v, Writer::McpAgent, Zone::Scratch, "a", b"# A\ntext\n").unwrap();
+        let agent = read(&v, &own.path);
+        update(&v, Writer::Ui, &own.path, &own.hash, agent.as_bytes()).unwrap();
+        assert_eq!(
+            read(&v, &own.path),
+            agent.replace("origin: agent", "origin: human")
+        );
+        for (name, content) in [
+            ("none", "plain\n"),
+            ("else", "---\norigin: something-else\n---\nx\n"),
+        ] {
+            let w = create(&v, Writer::Ui, Zone::Wiki, name, content.as_bytes()).unwrap();
+            assert_eq!(read(&v, &w.path), content, "{name}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ui_keeps_bom_and_unreadable_block() {
+        let (base, v) = vault("vault-ui-bytes");
+        for (name, content) in [
+            ("bom", "\u{feff}---\nprojects: p\n---\n# B\n"),
+            ("open", "---\norigin: agent\nno closing line\n"),
+        ] {
+            let w = create(&v, Writer::Ui, Zone::Scratch, name, content.as_bytes()).unwrap();
+            assert_eq!(read(&v, &w.path), content, "{name}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn agent_cannot_retake_a_note_the_ui_saved() {
+        let (base, v) = vault("vault-ui-retake");
+        let own = create(&v, Writer::McpAgent, Zone::Scratch, "a", b"one\n").unwrap();
+        let saved = update(&v, Writer::Ui, &own.path, &own.hash, b"two\n").unwrap();
+        let again = update(&v, Writer::McpAgent, &own.path, &saved.hash, b"three\n");
+        assert_eq!(code(again), "not_agent_authored");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ui_cannot_move_without_a_hash_or_delete() {
+        let (base, v) = vault("vault-ui-gate");
+        let w = create(&v, Writer::Ui, Zone::Wiki, "a", b"x").unwrap();
+        assert_eq!(
+            code(move_note(&v, Writer::Ui, &w.path, Zone::Scratch)),
+            "zone_forbidden"
+        );
+        assert_eq!(code(delete(&v, Writer::Ui, &w.path)), "zone_forbidden");
+        assert_eq!(read(&v, &w.path), "x");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_reviewed_move_needs_the_hash_shown() {
+        let (base, v) = vault("vault-reviewed-hash");
+        let shown = create(
+            &v,
+            Writer::Ui,
+            Zone::Scratch,
+            "a",
+            b"---\nprojects: p\n---\n# A\n",
+        )
+        .unwrap();
+        std::fs::write(
+            v.root.join(&shown.path),
+            "---\nprojects: p\n---\n# Edited\n",
+        )
+        .unwrap();
+        let moved = move_reviewed(&v, Writer::Ui, &shown.path, Zone::Workspace, &shown.hash);
+        assert_eq!(code(moved), "hash_mismatch");
+        assert_eq!(files(&v, "Scratch"), 1);
+        assert!(!v.root.join("Workspace/a.md").exists());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ui_moves_up_and_down_with_the_same_rules() {
+        let (base, v) = vault("vault-reviewed-rules");
+        let bare = create(&v, Writer::Ui, Zone::Scratch, "a", b"text\n").unwrap();
+        let to_workspace = move_reviewed(&v, Writer::Ui, &bare.path, Zone::Workspace, &bare.hash);
+        assert_eq!(to_workspace.unwrap_err().items, ["title", "project"]);
+        let to_wiki = move_reviewed(&v, Writer::Ui, &bare.path, Zone::Wiki, &bare.hash);
+        assert_eq!(to_wiki.unwrap_err().items, ["from_workspace"]);
+
+        let text = "---\nprojects: p\n---\n# B\n[[a]]\n";
+        let note = create(&v, Writer::Ui, Zone::Scratch, "b", text.as_bytes()).unwrap();
+        let mut at = note.path;
+        for zone in [Zone::Workspace, Zone::Wiki, Zone::Scratch] {
+            let moved = move_reviewed(&v, Writer::Ui, &at, zone, &note.hash).unwrap();
+            assert_eq!(moved.path, format!("{}/b.md", zone.as_str()));
+            assert_eq!(read(&v, &moved.path), text);
+            at = moved.path;
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn agent_and_pipe_cannot_use_the_reviewed_move() {
+        let (base, v) = vault("vault-reviewed-gate");
+        let text = b"---\nprojects: p\n---\n# A\n";
+        let w = create(&v, Writer::Ui, Zone::Scratch, "a", text).unwrap();
+        for (writer, refusal) in [
+            (Writer::McpAgent, "zone_forbidden"),
+            (Writer::CliPipe, "non_interactive"),
+        ] {
+            let moved = move_reviewed(&v, writer, &w.path, Zone::Workspace, &w.hash);
+            assert_eq!(code(moved), refusal);
+        }
+        move_reviewed(&v, Writer::CliTty, &w.path, Zone::Workspace, &w.hash).unwrap();
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    fn message<T: std::fmt::Debug>(r: Result<T, Refusal>) -> String {
+        r.unwrap_err().message
+    }
+
+    #[test]
+    fn a_changed_note_is_refused_in_plain_words() {
+        let (base, v) = vault("vault-words-hash");
+        let w = create(&v, Writer::Ui, Zone::Scratch, "a", b"one").unwrap();
+        assert_eq!(
+            message(update(&v, Writer::Ui, &w.path, "0", b"two")),
+            "'Scratch/a.md' was changed somewhere else; load the latest version first"
+        );
+        let moving =
+            "'Scratch/a.md' was changed somewhere else; load the latest version before moving it";
+        assert_eq!(
+            message(move_reviewed(&v, Writer::Ui, &w.path, Zone::Workspace, "0")),
+            moving
+        );
+        // The check right before the rename says the same.
+        let c = record::open_write(&v.home, &v.id).unwrap();
+        let late = relocate(
+            &v,
+            &c,
+            Writer::Ui,
+            Action::Move,
+            &w.path,
+            "Workspace/a.md",
+            "0",
+        );
+        assert_eq!(message(late), moving);
+        drop(c);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn missing_requirements_are_said_in_plain_words() {
+        let (base, v) = vault("vault-words-gaps");
+        put(&v, "Scratch/a.md", "text");
+        put(&v, "Workspace/w.md", "[[nowhere]] [[dup]]\n");
+        put(&v, "Scratch/dup.md", "x");
+        put(&v, "Wiki/dup.md", "x");
+        put(&v, "Workspace/in.md", "# In\n");
+        put(&v, "Workspace/c.md", "[in](in.md)\n");
+        for (path, to, says) in [
+            (
+                "Scratch/a.md",
+                Zone::Workspace,
+                "'Scratch/a.md' cannot move to Workspace yet: add a title line (# Title); add a project (projects: name)",
+            ),
+            (
+                "Scratch/a.md",
+                Zone::Wiki,
+                "'Scratch/a.md' cannot move to Wiki yet: move it to Workspace first",
+            ),
+            (
+                "Scratch/a.md",
+                Zone::Scratch,
+                "'Scratch/a.md' cannot move to Scratch yet: it is already in that zone",
+            ),
+            (
+                "Workspace/w.md",
+                Zone::Wiki,
+                "'Workspace/w.md' cannot move to Wiki yet: add a title line (# Title); fix the broken link nowhere; the link dup matches more than one note; link it to another note ([[note name]])",
+            ),
+            (
+                "Workspace/in.md",
+                Zone::Wiki,
+                "'Workspace/in.md' cannot move to Wiki yet: moving it would break the link in.md in Workspace/c.md",
+            ),
+        ] {
+            assert_eq!(message(move_note(&v, Writer::CliTty, path, to)), says);
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_link_with_a_colon_keeps_its_name() {
+        assert_eq!(
+            gap_words("broken_inbound: Wiki/a.MD: b: c"),
+            "moving it would break the link b: c in Wiki/a.MD"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_vault_is_said_in_plain_words() {
+        let (base, v) = vault("vault-words-scan");
+        put(&v, "Workspace/a.md", "# A\n[[b]]\n");
+        put(&v, "Workspace/big.md", &"a".repeat(MAX_NOTE_BYTES + 1));
+        assert_eq!(
+            message(move_note(&v, Writer::CliTty, "Workspace/a.md", Zone::Wiki)),
+            "some notes in the vault are too large or are not plain text, so links cannot be checked; fix them first"
         );
         std::fs::remove_dir_all(base).unwrap();
     }

@@ -988,6 +988,7 @@ between `---` lines (`title`, `projects`, `origin`, `created`, `updated`,
 riltra vault init --path <dir>
 riltra vault status | list [--zone <zone>] [--project <name>] [--limit <n>] [--offset <n>]
 riltra vault read|links|backlinks <note>  |  vault search <text> [--limit <n>] [--offset <n>]
+riltra vault history <note> [--limit <n>]
 riltra vault create --zone <zone> --name <name> --file <path>
 riltra vault update <note> --expected-hash <sha256> --file <path>
 riltra vault move <note> --to <zone>  |  vault delete <note>
@@ -1000,7 +1001,8 @@ for the request and 3 for the vault or its storage.
 
 - `init`, `move`, `delete`, `backup`, `restore` and writes to Workspace or Wiki
   need a terminal on stdin and the path typed back. A write through a pipe is
-  recorded with origin `unknown`, never `human`.
+  recorded with origin `unknown`, never `human`. The `--vault-ui` tools below
+  need no terminal.
 - Promotion: Scratch to Workspace needs a title and a project; Workspace to
   Wiki needs a title, at least one link in or out that names one note, no
   broken or ambiguous link, and a complete scan. Both promotions judge links
@@ -1028,24 +1030,39 @@ for the request and 3 for the vault or its storage.
 - Symlinks and junctions are never followed. A linked folder or note counts as
   omitted, and `backup` refuses until it is gone. `update` refuses a note that a
   read could not show in full (`too_large`, or `not_utf8`).
-- MCP: `riltra mcp --all-tools` lists five read tools (`riltra_note_list`,
+- `projects` and `anchors` take `a, b`, `[a, b]` or `- item` lines.
+- History: `vault history` and `riltra_note_history` list creates, updates,
+  moves and deletes of the note now at that path, newest first, followed back
+  through its moves (50 entries by default, at most 1000). The record keeps
+  fingerprints, not old text. `latest_matches: false` means the newest entry
+  does not hold the current text.
+- MCP: `riltra mcp --all-tools` lists six read tools (`riltra_note_list`,
   `riltra_note_read`, `riltra_note_search`, `riltra_note_links`,
-  `riltra_vault_status`). `riltra mcp --vault-write` lists those five too and
+  `riltra_note_history`, `riltra_vault_status`). `riltra mcp --vault-write` lists those six too and
   adds `riltra_note_create` and `riltra_note_update`, which write only in Scratch and update only what
   the agent wrote and nobody changed since.
+- `riltra mcp --vault-ui` is for a desktop app where a person saves. It lists
+  the six read tools and adds `riltra_ui_note_create` and
+  `riltra_ui_note_update` (any zone), `riltra_ui_note_move` (the promotion rules
+  apply) and `riltra_ui_vault_init` (the first vault only). Update and move take
+  the hash that was read, and are refused when the note changed since. Saved
+  notes are recorded as written by a human, and an `origin: agent` line becomes
+  `origin: human`. Nothing here deletes a note. It cannot be combined with
+  `--vault-write`.
 
 Two limits to know before relying on this:
 
 1. **The core does not authenticate callers.** It records which path a write
-   came through (`mcp-agent`, `cli-tty`, `cli-pipe`), not who used it. A
-   program that opens a pseudo-terminal passes the terminal check.
+   came through (`mcp-agent`, `cli-tty`, `cli-pipe`, `ui`), not who used it. A
+   program that opens a pseudo-terminal passes the terminal check, and one that
+   starts `riltra mcp --vault-ui` can write and move notes in every zone.
 2. **The files can be written directly.** The "agent writes only in Scratch"
    rule binds the CLI and MCP paths, not the file system. A direct edit shows
    as changed outside Riltra; it is never reported as written by a human.
 
 ## MCP and trust boundary
 
-`riltra mcp` serves twenty-seven local stdio tools (two more with `--vault-write`, see the vault section); by default it lists nine core tools, and `riltra mcp --all-tools` lists all twenty-seven. Twenty-six read repository,
+`riltra mcp` serves twenty-eight local stdio tools (two more with `--vault-write`, or four more with `--vault-ui`, see the vault section); by default it lists nine core tools, and `riltra mcp --all-tools` lists all twenty-eight. Twenty-seven read repository,
 index, code, text-in-files, knowledge, project overview, area map, selected-anchor packet, change-check, documents-linked-to-code and vault note data. The remaining tool,
 `riltra_code_semantic`, starts the language server configured by the
 operator. That process may write a cache, run project tools, or reach the
@@ -1089,7 +1106,7 @@ and client configuration. For the core and provider security details, read the
 
 ## Compatibility
 
-The `0.5.x` CLI exit codes, JSON key order, and MCP tool names are
+The `0.6.x` CLI exit codes, JSON key order, and MCP tool names are
 covered by the compatibility notes in the [README](../../README.md#stability-pre-10).
 The on-disk index schema is versioned; an unsupported schema is refused rather
 than silently read as current.

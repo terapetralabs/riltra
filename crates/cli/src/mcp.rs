@@ -8,8 +8,9 @@
 //! (`riltra_change_checks`) makes it twenty, and the documents tool
 //! (`riltra_docs_scan`) makes it twenty-one, and the text search tool
 //! (`riltra_code_grep`) makes it twenty-two, through the rmcp tool macros.
-//! Five vault read tools (`riltra_note_*`, `riltra_vault_status`) make it
-//! twenty-seven; `riltra mcp --vault-write` adds the two Scratch write tools.
+//! Six vault read tools (`riltra_note_*`, `riltra_vault_status`) make it
+//! twenty-eight; `riltra mcp --vault-write` adds the two Scratch write tools.
+//! `riltra mcp --vault-ui` adds the desktop app's four write tools instead.
 //! The default `tools/list` shows only `CORE_TOOLS`; `riltra mcp --all-tools`
 //! shows every tool. Every tool stays callable by name either way.
 //! Tool calls reuse the CLI's response formatters byte-for-byte, and the index read path
@@ -505,8 +506,63 @@ struct NoteUpdateInput {
     content: String,
 }
 
-/// Also listed with `--vault-write`: writing needs a way to find and read notes.
-const VAULT_READ_TOOLS: [&str; 5] = [
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+struct NoteHistoryInput {
+    /// Note path inside the vault, such as "Scratch/idea.md".
+    path: String,
+    /// Maximum entries to return (default 50, maximum 1000).
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+struct UiNoteCreateInput {
+    /// "Scratch", "Workspace" or "Wiki".
+    zone: String,
+    /// File name without ".md".
+    name: String,
+    /// The whole Markdown text, with an optional property block.
+    content: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+struct UiNoteUpdateInput {
+    /// Note path inside the vault, such as "Scratch/idea.md".
+    path: String,
+    /// The `hash` that the last read of the note returned.
+    expected_hash: String,
+    /// The whole new Markdown text.
+    content: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+struct UiNoteMoveInput {
+    /// Note path inside the vault, such as "Scratch/idea.md".
+    path: String,
+    /// The `hash` of the note as it was shown.
+    expected_hash: String,
+    /// "Scratch", "Workspace" or "Wiki".
+    to: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+struct UiVaultInitInput {
+    /// The folder that becomes the vault.
+    path: String,
+}
+
+/// Also listed with `--vault-write` or `--vault-ui`: writing needs a way to find and read notes.
+const VAULT_READ_TOOLS: [&str; 6] = [
+    "riltra_note_history",
     "riltra_note_links",
     "riltra_note_list",
     "riltra_note_read",
@@ -516,6 +572,14 @@ const VAULT_READ_TOOLS: [&str; 5] = [
 
 /// Listed only with `--vault-write`; without it a call answers `write_disabled`.
 const VAULT_WRITE_TOOLS: [&str; 2] = ["riltra_note_create", "riltra_note_update"];
+
+/// Listed only with `--vault-ui`; without it a call answers `write_disabled`.
+const VAULT_UI_TOOLS: [&str; 4] = [
+    "riltra_ui_note_create",
+    "riltra_ui_note_move",
+    "riltra_ui_note_update",
+    "riltra_ui_vault_init",
+];
 
 /// A vault document or refusal, on the blocking pool.
 async fn vault_tool(
@@ -528,14 +592,15 @@ async fn vault_tool(
     .await
 }
 
+fn zone_of_name(name: &str) -> Result<Zone, Refusal> {
+    Zone::ALL
+        .into_iter()
+        .find(|z| z.as_str() == name)
+        .ok_or_else(|| Refusal::new("zone_forbidden", format!("unknown zone '{name}'")))
+}
+
 fn zone_named(name: Option<&str>) -> Result<Option<Zone>, Refusal> {
-    name.map(|name| {
-        Zone::ALL
-            .into_iter()
-            .find(|z| z.as_str() == name)
-            .ok_or_else(|| Refusal::new("zone_forbidden", format!("unknown zone '{name}'")))
-    })
-    .transpose()
+    name.map(zone_of_name).transpose()
 }
 
 /// Tools the default `riltra mcp` lists, in the order `riltra_health` reports
@@ -564,6 +629,8 @@ struct RiltraMcp {
     compact: bool,
     /// `--vault-write`: the agent may create and update Scratch notes.
     vault_write: bool,
+    /// `--vault-ui`: the desktop app writes notes in every zone.
+    vault_ui: bool,
 }
 
 impl RiltraMcp {
@@ -575,6 +642,17 @@ impl RiltraMcp {
         Err(tool_error(
             "write_disabled",
             "note writing is off; start the server with 'riltra mcp --vault-write'",
+        ))
+    }
+
+    #[cfg_attr(feature = "semantic-knowledge", allow(clippy::result_large_err))]
+    fn ui_allowed(&self) -> Result<(), CallToolResult> {
+        if self.vault_ui {
+            return Ok(());
+        }
+        Err(tool_error(
+            "write_disabled",
+            "the app's write tools are off; start the server with 'riltra mcp --vault-ui'",
         ))
     }
 }
@@ -1027,6 +1105,23 @@ impl RiltraMcp {
     }
 
     #[tool(
+        name = "riltra_note_history",
+        description = "What happened to a note, newest first: when, create, update, move or delete, and which path wrote it (same document as CLI `vault history`). When to call: to see how a note got here. Not for: the text itself; use riltra_note_read. `latest_matches` false means the newest entry does not hold the current text. The record keeps fingerprints, not old text. Read-only.",
+        annotations(
+            title = "Note history",
+            read_only_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn riltra_note_history(
+        &self,
+        Parameters(input): Parameters<NoteHistoryInput>,
+    ) -> CallToolResult {
+        vault_tool(move |home| vault::cli::history(&home, &input.path, input.limit)).await
+    }
+
+    #[tool(
         name = "riltra_note_create",
         description = "Create a new note in the Scratch zone, marked as written by the agent; an existing name is refused. When to call: to leave a suggestion or working note for the user. Not for: Workspace or Wiki, which only the user writes. Needs `riltra mcp --vault-write`.",
         annotations(
@@ -1087,6 +1182,113 @@ impl RiltraMcp {
     }
 
     #[tool(
+        name = "riltra_ui_note_create",
+        description = "Create a note in any zone for the person at the desktop app; an existing name is refused. When to call: only from Riltra Desktop, when its user saves a new note. Not for: agents; use riltra_note_create. Needs `riltra mcp --vault-ui`.",
+        annotations(
+            title = "Save a new note",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn riltra_ui_note_create(
+        &self,
+        Parameters(input): Parameters<UiNoteCreateInput>,
+    ) -> CallToolResult {
+        if let Err(refusal) = self.ui_allowed() {
+            return refusal;
+        }
+        vault_tool(move |home| {
+            let zone = zone_of_name(&input.zone)?;
+            let v = vault::location::open(&home)?;
+            let content = input.content.as_bytes();
+            vault::write::create(&v, Writer::Ui, zone, &input.name, content)
+                .map(|w| vault::cli::written(&w))
+        })
+        .await
+    }
+
+    #[tool(
+        name = "riltra_ui_note_update",
+        description = "Replace a note with the text the person saved; `expected_hash` is the hash they read. When to call: only from Riltra Desktop. Not for: agents; use riltra_note_update. An `origin: agent` line becomes `origin: human`. Needs `riltra mcp --vault-ui`.",
+        annotations(
+            title = "Save a note",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn riltra_ui_note_update(
+        &self,
+        Parameters(input): Parameters<UiNoteUpdateInput>,
+    ) -> CallToolResult {
+        if let Err(refusal) = self.ui_allowed() {
+            return refusal;
+        }
+        vault_tool(move |home| {
+            let v = vault::location::open(&home)?;
+            let content = input.content.as_bytes();
+            vault::write::update(&v, Writer::Ui, &input.path, &input.expected_hash, content)
+                .map(|w| vault::cli::written(&w))
+        })
+        .await
+    }
+
+    #[tool(
+        name = "riltra_ui_note_move",
+        description = "Move the note the person saw to another zone; the promotion rules of the CLI apply. When to call: only from Riltra Desktop, after the person confirmed. Not for: agents; promotion is the person's decision. Needs `riltra mcp --vault-ui`.",
+        annotations(
+            title = "Move a note",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn riltra_ui_note_move(
+        &self,
+        Parameters(input): Parameters<UiNoteMoveInput>,
+    ) -> CallToolResult {
+        if let Err(refusal) = self.ui_allowed() {
+            return refusal;
+        }
+        vault_tool(move |home| {
+            let to = zone_of_name(&input.to)?;
+            let v = vault::location::open(&home)?;
+            vault::write::move_reviewed(&v, Writer::Ui, &input.path, to, &input.expected_hash)
+                .map(|w| vault::cli::written(&w))
+        })
+        .await
+    }
+
+    #[tool(
+        name = "riltra_ui_vault_init",
+        description = "Create the first vault in the chosen folder; refused when a vault is already set up. When to call: only from Riltra Desktop. Not for: moving to another folder; use `riltra vault init` in a terminal. Needs `riltra mcp --vault-ui`.",
+        annotations(
+            title = "Create the vault",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn riltra_ui_vault_init(
+        &self,
+        Parameters(input): Parameters<UiVaultInitInput>,
+    ) -> CallToolResult {
+        if let Err(refusal) = self.ui_allowed() {
+            return refusal;
+        }
+        vault_tool(move |home| {
+            vault::location::init_first(&home, Path::new(&input.path))
+                .map(|v| vault::cli::vault_json(&v))
+        })
+        .await
+    }
+
+    #[tool(
         name = "riltra_health",
         description = "Environment health: bootstrap status, environment doctor, versions, capabilities, limits, and the registered repository count. When to call: to check that Riltra is reachable and which versions and limits apply. Not for: one repo's status; use riltra_repo_status. Read-only; creates and opens no storage.",
         annotations(
@@ -1097,8 +1299,8 @@ impl RiltraMcp {
         )
     )]
     async fn riltra_health(&self, Parameters(_): Parameters<HealthInput>) -> CallToolResult {
-        let vault_write = self.vault_write;
-        blocking(move || health_doc(vault_write)).await
+        let (vault_write, vault_ui) = (self.vault_write, self.vault_ui);
+        blocking(move || health_doc(vault_write, vault_ui)).await
     }
 }
 
@@ -1121,15 +1323,17 @@ impl ServerHandler for RiltraMcp {
             .protocol_version()
             .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28);
         let mut tools = sorted_tool_definitions();
-        let vault_write = self.vault_write;
+        let writes = self.vault_write || self.vault_ui;
         tools.retain(|tool| {
             let name = tool.name.as_ref();
             if VAULT_WRITE_TOOLS.contains(&name) {
-                vault_write
+                self.vault_write
+            } else if VAULT_UI_TOOLS.contains(&name) {
+                self.vault_ui
             } else {
                 self.all_tools
                     || CORE_TOOLS.contains(&name)
-                    || (vault_write && VAULT_READ_TOOLS.contains(&name))
+                    || (writes && VAULT_READ_TOOLS.contains(&name))
             }
         });
         if self.compact {
@@ -2909,7 +3113,7 @@ fn knowledge_at_doc(input: &KnowledgeAtInput) -> CallToolResult {
 /// doctor assemblies plus source-of-truth constants. The registry is only
 /// read; a corrupt registry is classified `store_error` and never yields a
 /// fabricated repository count.
-fn health_doc(vault_write: bool) -> CallToolResult {
+fn health_doc(vault_write: bool, vault_ui: bool) -> CallToolResult {
     let reg = match registry::load(&paths::registry_path()) {
         Ok(reg) => reg,
         Err(e) => return tool_error("store_error", &e),
@@ -2971,6 +3175,7 @@ fn health_doc(vault_write: bool) -> CallToolResult {
                 "riltra_knowledge_related",
                 "riltra_knowledge_search",
                 "riltra_knowledge_show",
+                "riltra_note_history",
                 "riltra_note_links",
                 "riltra_note_list",
                 "riltra_note_read",
@@ -3013,8 +3218,11 @@ fn health_doc(vault_write: bool) -> CallToolResult {
     if let Some(tools) = value["capabilities"]["tools"].as_array_mut() {
         if vault_write {
             tools.extend(VAULT_WRITE_TOOLS.map(serde_json::Value::from));
-            tools.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
         }
+        if vault_ui {
+            tools.extend(VAULT_UI_TOOLS.map(serde_json::Value::from));
+        }
+        tools.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
     }
     #[cfg(feature = "semantic-knowledge")]
     let value = {
@@ -3038,8 +3246,9 @@ fn health_doc(vault_write: bool) -> CallToolResult {
 /// 0 clean shutdown (client EOF/disconnect), 3 runtime failure. `all_tools`
 /// is `--all-tools`: list every tool instead of the core set. `compact` is
 /// `--compact`: successful `code_grep` answers are text only. `vault_write` is
-/// `--vault-write`: offer the Scratch note write tools.
-pub(crate) fn run(all_tools: bool, compact: bool, vault_write: bool) -> i32 {
+/// `--vault-write`: offer the Scratch note write tools. `vault_ui` is
+/// `--vault-ui`: offer the desktop app's write tools.
+pub(crate) fn run(all_tools: bool, compact: bool, vault_write: bool, vault_ui: bool) -> i32 {
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
         Err(e) => {
@@ -3053,6 +3262,7 @@ pub(crate) fn run(all_tools: bool, compact: bool, vault_write: bool) -> i32 {
                 all_tools,
                 compact,
                 vault_write,
+                vault_ui,
             },
             rmcp::transport::io::stdio(),
         )
@@ -3105,6 +3315,7 @@ fn in_process_self_test_after_startup(
                 all_tools: false,
                 compact: false,
                 vault_write: false,
+                vault_ui: false,
             },
             server_io,
         )));
@@ -3419,6 +3630,7 @@ mod tests {
                     all_tools: false,
                     compact: false,
                     vault_write: false,
+                    vault_ui: false,
                 },
                 server_io,
             ));

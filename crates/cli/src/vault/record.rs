@@ -231,6 +231,73 @@ fn parse_origin(text: Option<&str>) -> Origin {
     }
 }
 
+/// One committed row, as the history of a note shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryRow {
+    pub revision: i64,
+    pub at_unix: i64,
+    pub action: String,
+    pub path: String,
+    pub from_path: Option<String>,
+    pub writer: String,
+    /// `None` on move and delete rows: they do not change the text.
+    pub origin: Option<String>,
+    pub hash: String,
+}
+
+/// The committed rows of the note now at `path`, newest first, followed back
+/// through its moves; `true` when there are more than `limit`.
+pub fn history(
+    c: &Connection,
+    path: &str,
+    limit: usize,
+) -> Result<(Vec<HistoryRow>, bool), Refusal> {
+    let mut statement = c
+        .prepare(
+            "SELECT id, at_unix, action, path, from_path, writer, origin, hash
+             FROM revisions WHERE status = 'committed' ORDER BY id DESC",
+        )
+        .map_err(storage)?;
+    let rows = statement
+        .query_map([], |r| {
+            Ok(HistoryRow {
+                revision: r.get(0)?,
+                at_unix: r.get(1)?,
+                action: r.get(2)?,
+                path: r.get(3)?,
+                from_path: r.get(4)?,
+                writer: r.get(5)?,
+                origin: r.get(6)?,
+                hash: r.get(7)?,
+            })
+        })
+        .map_err(storage)?;
+    let mut current = path.to_string();
+    let mut found = Vec::new();
+    for row in rows {
+        let row = row.map_err(storage)?;
+        if row.path != current {
+            // Moved or deleted away: whatever is older belongs to another note.
+            if row.from_path.as_deref() == Some(current.as_str()) {
+                break;
+            }
+            continue;
+        }
+        if found.len() == limit {
+            return Ok((found, true));
+        }
+        let created = row.action == Action::Create.as_str();
+        if let Some(from) = &row.from_path {
+            current.clone_from(from);
+        }
+        found.push(row);
+        if created {
+            break;
+        }
+    }
+    Ok((found, false))
+}
+
 /// The latest committed row that ends at `path`.
 pub fn last_revision(c: &Connection, path: &str) -> Result<Option<Revision>, Refusal> {
     c.query_row(
@@ -439,6 +506,27 @@ mod tests {
             );
             assert_eq!(std::fs::read(&db).unwrap(), before);
         }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn history_is_bounded_and_says_so() {
+        let home = tmpdir("vault-record-history");
+        let c = open_write(&home, ID).unwrap();
+        c.execute_batch("BEGIN").unwrap();
+        for _ in 0..1001 {
+            add(&c, &row("Scratch/a.md", "h", Origin::Human), "committed");
+        }
+        c.execute_batch("COMMIT").unwrap();
+        // `create` ends a walk, so all but the oldest are updates.
+        c.execute_batch("UPDATE revisions SET action = 'update' WHERE id > 1")
+            .unwrap();
+        let (rows, more) = history(&c, "Scratch/a.md", 1000).unwrap();
+        assert_eq!((rows.len(), more), (1000, true));
+        assert!(rows[0].revision > rows[999].revision);
+        let (rows, more) = history(&c, "Scratch/a.md", 1001).unwrap();
+        assert_eq!((rows.len(), more), (1001, false));
+        drop(c);
         std::fs::remove_dir_all(home).unwrap();
     }
 }

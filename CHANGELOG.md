@@ -1,8 +1,43 @@
 # Changelog
 
-All notable changes to Riltra are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, the [stability notes](README.md#stability-pre-10) say what stays fixed within `0.5.x`.
+All notable changes to Riltra are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, the [stability notes](README.md#stability-pre-10) say what stays fixed within `0.6.x`.
 
 ## [Unreleased]
+
+## [0.6.0] - 2026-12-24
+
+The date is the publication target.
+
+### Added
+
+- `riltra mcp --vault-ui`: note writing for a desktop app, where a person
+  saves. `riltra_ui_note_create` and `riltra_ui_note_update` write in all three
+  zones, `riltra_ui_note_move` moves the note the person saw (the CLI promotion
+  rules apply), and `riltra_ui_vault_init` creates the first vault. Update and
+  move are refused when the note changed since it was read. No tool deletes a
+  note. Saved notes are recorded as written by a human, and an `origin: agent`
+  line in them becomes `origin: human`. The option marks a path, not an
+  identity: do not put it in an agent's configuration. It cannot be combined
+  with `--vault-write`.
+- Note history: `riltra vault history <note>` and the read tool
+  `riltra_note_history` list what happened to a note, newest first, across its
+  moves. The record keeps fingerprints, not old text. `--all-tools` now lists
+  twenty-eight tools; the default nine are unchanged.
+
+### Changed
+
+- Vault refusal messages say in plain words what to do, such as which
+  requirements a promotion still lacks. Error codes and `items` are unchanged.
+- `projects` and `anchors` are also read as `[a, b]` and as `- item` lines.
+  Before, the brackets stayed part of the names, and a property block with
+  `- item` lines was unreadable.
+- `vault init` and `vault restore` run one at a time per Riltra home; a second
+  one that cannot get its turn answers `vault_busy`.
+
+### Security
+
+- Git commands that Riltra starts can no longer fetch. In a partial clone,
+  reading a missing object could contact the remote.
 
 ## [0.5.0] - 2026-12-20
 
@@ -565,7 +600,8 @@ First pre-release. The version number is already in the build. Native archives f
 - This release makes no general performance, accuracy, product-comparison or agent-benefit claim. Supported scope and known limitations are listed in the [README](README.md).
 - C++ results remain candidates, and macOS CI coverage is x64 only ([Known limitations](README.md#known-limitations)).
 
-[Unreleased]: https://github.com/terapetralabs/riltra/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/terapetralabs/riltra/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/terapetralabs/riltra/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/terapetralabs/riltra/compare/v0.4.7...v0.5.0
 [0.4.7]: https://github.com/terapetralabs/riltra/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/terapetralabs/riltra/compare/v0.4.5...v0.4.6

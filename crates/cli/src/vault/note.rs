@@ -74,6 +74,12 @@ fn key_value(line: &str) -> Option<(&str, &str)> {
     (!key.is_empty() && !key.contains(char::is_whitespace)).then(|| (key, value.trim()))
 }
 
+/// A `- item` line of a list, indented or not: the text after the dash.
+fn item(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix('-')?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
 fn head(bytes: &[u8]) -> Head {
     let first = bom_len(bytes);
     let (end, mut at) = line_at(bytes, first);
@@ -81,6 +87,8 @@ fn head(bytes: &[u8]) -> Head {
         return Head::None;
     }
     let mut lines = Vec::new();
+    // The last key had no value, so `- item` lines belong to it.
+    let mut open = false;
     while at < bytes.len() {
         let (end, next) = line_at(bytes, at);
         if &bytes[at..end] == b"---" {
@@ -90,21 +98,37 @@ fn head(bytes: &[u8]) -> Head {
                 body_start: next,
             });
         }
-        match std::str::from_utf8(&bytes[at..end]) {
-            Ok(text) if text.trim().is_empty() || key_value(text).is_some() => {
-                lines.push((at, end));
-            }
-            _ => return Head::Unreadable,
+        let Ok(text) = std::str::from_utf8(&bytes[at..end]) else {
+            return Head::Unreadable;
+        };
+        if !(text.trim().is_empty() || open && item(text).is_some()) {
+            let Some((_, value)) = key_value(text) else {
+                return Head::Unreadable;
+            };
+            open = value.is_empty();
         }
+        lines.push((at, end));
         at = next;
     }
     Head::Unreadable
 }
 
+/// Without one pair of quotes around it.
+fn unquote(value: &str) -> &str {
+    ['"', '\'']
+        .into_iter()
+        .find_map(|q| value.strip_prefix(q)?.strip_suffix(q))
+        .unwrap_or(value)
+}
+
+/// `a, b`, as people also write it: `[a, "b"]`.
 fn list(value: &str) -> Vec<String> {
     value
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .unwrap_or(value)
         .split(',')
-        .map(str::trim)
+        .map(|s| unquote(s.trim()))
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect()
@@ -142,10 +166,25 @@ pub fn parse_note(stem: &str, bytes: &[u8]) -> Note {
         Head::Closed(block) => {
             note.body_start = block.body_start;
             let mut seen: Vec<&str> = Vec::new();
+            // The key that the `- item` lines below belong to.
+            let mut current = None;
             for &(start, end) in &block.lines {
+                if let Some(value) = item(&text[start..end]) {
+                    let into = match current {
+                        Some("projects") => &mut note.props.projects,
+                        Some("anchors") => &mut note.props.anchors,
+                        _ => continue,
+                    };
+                    let value = unquote(value);
+                    if !value.is_empty() {
+                        into.push(value.to_string());
+                    }
+                    continue;
+                }
                 let Some((key, value)) = key_value(&text[start..end]) else {
                     continue;
                 };
+                current = (!seen.contains(&key)).then_some(key);
                 if seen.contains(&key) {
                     if !note.duplicate_keys.iter().any(|k| k == key) {
                         note.duplicate_keys.push(key.to_string());
@@ -207,14 +246,25 @@ pub fn set_origin(bytes: &[u8], origin: Origin) -> Vec<u8> {
     let mut out = bytes.to_vec();
     match head(bytes) {
         Head::Closed(block) => {
-            let existing = block.lines.iter().find(|&&(start, end)| {
-                std::str::from_utf8(&bytes[start..end])
-                    .ok()
-                    .and_then(key_value)
-                    .is_some_and(|(key, _)| key == "origin")
-            });
+            let text = |&(start, end): &(usize, usize)| {
+                std::str::from_utf8(&bytes[start..end]).unwrap_or_default()
+            };
+            let existing = block
+                .lines
+                .iter()
+                .position(|line| key_value(text(line)).is_some_and(|(key, _)| key == "origin"));
             match existing {
-                Some(&(start, end)) => {
+                Some(at) => {
+                    let (start, mut end) = block.lines[at];
+                    // A list under `origin` goes with it, or its items would be
+                    // left after a value and the block could not be read.
+                    for line in &block.lines[at + 1..] {
+                        if item(text(line)).is_some() {
+                            end = line.1;
+                        } else if !text(line).trim().is_empty() {
+                            break;
+                        }
+                    }
                     out.splice(start..end, value);
                 }
                 None => {
@@ -417,5 +467,61 @@ mod tests {
         for good in ["Catatan 18 Des", "console", "v1.2", max.as_str()] {
             assert_eq!(validate_note_name(good), Ok(()), "{good:?}");
         }
+    }
+
+    #[test]
+    fn projects_in_brackets_and_quotes() {
+        let n =
+            parse("---\nprojects: [riltra, \"two words\", 'x']\nanchors: [\"r:p.rs:1\"]\n---\n");
+        assert_eq!(n.props.projects, ["riltra", "two words", "x"]);
+        assert_eq!(n.props.anchors, ["r:p.rs:1"]);
+        assert!(parse("---\nprojects: []\n---\n").props.projects.is_empty());
+    }
+
+    #[test]
+    fn block_lists_are_read() {
+        let text = "---\nprojects:\n  - riltra\n\n- \"other\"\nanchors:\n  - r:p.rs:1\ntitle: T\n---\nbody\n";
+        for text in [text.to_string(), text.replace('\n', "\r\n")] {
+            let n = parse(&text);
+            assert!(n.props_readable);
+            assert_eq!(n.props.projects, ["riltra", "other"]);
+            assert_eq!(n.props.anchors, ["r:p.rs:1"]);
+            assert_eq!(n.title, "T");
+            assert!(text[n.body_start..].starts_with("body"));
+        }
+        // A second key of the same name keeps its items to itself.
+        let n = parse("---\nprojects: a\nprojects:\n- b\n---\n");
+        assert_eq!(n.props.projects, ["a"]);
+    }
+
+    #[test]
+    fn an_unknown_key_with_a_list_keeps_the_block_readable() {
+        let n = parse("---\ntags:\n  - x\n  -\ntitle: T\norigin:\n- agent\n---\n");
+        assert!(n.props_readable);
+        assert_eq!(n.title, "T");
+        assert_eq!(n.props.origin, None);
+    }
+
+    #[test]
+    fn a_dash_line_without_a_list_key_stays_unreadable() {
+        for text in [
+            "---\n- item\n---\n",
+            "---\ntitle: X\n- item\n---\n",
+            "---\ntags:\n-item\n---\n",
+        ] {
+            assert!(!parse(text).props_readable, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn set_origin_keeps_a_block_list() {
+        let out = set_origin(b"---\ntags:\n  - x\n---\nbody\n", Origin::Agent);
+        assert_eq!(out, b"---\ntags:\n  - x\norigin: agent\n---\nbody\n");
+        let out = set_origin(b"---\norigin: agent\ntags:\n  - x\n---\n", Origin::Human);
+        assert_eq!(out, b"---\norigin: human\ntags:\n  - x\n---\n");
+        // Items under `origin` go with the line they belong to.
+        let out = set_origin(b"---\norigin:\n  - x\ntitle: T\n---\n", Origin::Agent);
+        assert_eq!(out, b"---\norigin: agent\ntitle: T\n---\n");
+        assert!(parse_note("s", &out).props_readable);
     }
 }

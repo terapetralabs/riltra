@@ -19,7 +19,11 @@ you configure explicitly, and Riltra never starts one by default:
 
 The MCP server can also write when you start it with `riltra mcp --vault-write`:
 an agent can then create notes, and update its own, in the `Scratch` zone of your
-Markdown vault. Without that option it cannot change vault notes.
+Markdown vault. `riltra mcp --vault-ui` is for a desktop app that a person
+operates: it can create, rewrite and move notes in every zone, and create the
+first vault. Riltra cannot tell who is on the other end, so do not put it in an
+agent's MCP configuration. Without one of these two options the server cannot
+change vault notes.
 
 ## Supported versions
 

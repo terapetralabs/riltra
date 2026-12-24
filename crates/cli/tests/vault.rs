@@ -448,7 +448,8 @@ impl Drop for Mcp {
     }
 }
 
-const READS: [&str; 5] = [
+const READS: [&str; 6] = [
+    "riltra_note_history",
     "riltra_note_links",
     "riltra_note_list",
     "riltra_note_read",
@@ -474,7 +475,7 @@ fn write_tools_are_listed_and_callable_only_with_the_flag() {
 
     let mut all = Mcp::start(&s, &["--all-tools"]);
     let tools = all.tools();
-    assert_eq!((listed(&tools, &READS), listed(&tools, &WRITES)), (5, 0));
+    assert_eq!((listed(&tools, &READS), listed(&tools, &WRITES)), (6, 0));
     let note = serde_json::json!({"name": "n", "content": "x"});
     assert_eq!(
         all.refusal("riltra_note_create", note.clone()),
@@ -491,11 +492,11 @@ fn write_tools_are_listed_and_callable_only_with_the_flag() {
 
     let mut writing = Mcp::start(&s, &["--all-tools", "--vault-write"]);
     let tools = writing.tools();
-    assert_eq!((listed(&tools, &READS), listed(&tools, &WRITES)), (5, 2));
+    assert_eq!((listed(&tools, &READS), listed(&tools, &WRITES)), (6, 2));
     let mut only_writes = Mcp::start(&s, &["--vault-write"]);
     let tools = only_writes.tools();
-    assert_eq!((listed(&tools, &READS), listed(&tools, &WRITES)), (5, 2));
-    assert_eq!(tools.len(), 16, "{tools:?}");
+    assert_eq!((listed(&tools, &READS), listed(&tools, &WRITES)), (6, 2));
+    assert_eq!(tools.len(), 17, "{tools:?}");
 
     // Health names the same tools that tools/list offers.
     for (mcp, writes) in [(&mut all, 0), (&mut writing, 2)] {
@@ -503,10 +504,10 @@ fn write_tools_are_listed_and_callable_only_with_the_flag() {
         let health: Value = serde_json::from_str(&health).unwrap();
         let tools: Vec<String> =
             serde_json::from_value(health["capabilities"]["tools"].clone()).unwrap();
-        assert_eq!(tools.len(), 27 + writes, "{tools:?}");
+        assert_eq!(tools.len(), 28 + writes, "{tools:?}");
         assert_eq!(
             (listed(&tools, &READS), listed(&tools, &WRITES)),
-            (5, writes)
+            (6, writes)
         );
     }
 
@@ -716,4 +717,343 @@ fn status_caps_the_project_names_and_keeps_the_total() {
     let shown = status["projects"].as_array().unwrap();
     assert_eq!((shown.len(), &status["projects_total"]), (50, &60.into()));
     assert_eq!(shown[49], serde_json::json!({"name": "p49", "notes": 1}));
+}
+
+/// The `action` of every history entry, newest first.
+fn actions(history: &Value) -> Vec<&str> {
+    history["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn history_follows_moves_back_to_create() {
+    let s = Sandbox::init("history-moves");
+    let made = s.create("Scratch", "a", "---\nprojects: p\n---\n# A\n", None);
+    let file = s.file("---\nprojects: p\n---\n# A2\n");
+    let hash = made["hash"].as_str().unwrap();
+    s.ok(
+        &[
+            "update",
+            "Scratch/a.md",
+            "--expected-hash",
+            hash,
+            "--file",
+            &file,
+        ],
+        None,
+    );
+    s.ok(
+        &["move", "Scratch/a.md", "--to", "Workspace"],
+        Some("Scratch/a.md"),
+    );
+
+    let h = s.ok(&["history", "Workspace/a.md"], None);
+    assert_eq!(actions(&h), ["move", "update", "create"]);
+    assert_eq!(h["path"], "Workspace/a.md");
+    assert_eq!(h["hash"], s.read("Workspace/a.md")["hash"]);
+    assert_eq!(h["latest_matches"], true);
+    assert_eq!(h["truncated"], false);
+    let moved = &h["entries"][0];
+    assert_eq!(moved["from_path"], "Scratch/a.md");
+    assert_eq!(moved["path"], "Workspace/a.md");
+    assert_eq!(moved["origin"], Value::Null);
+    assert_eq!(moved["writer"], "cli-tty");
+    assert_eq!(moved["hash"], h["hash"]);
+    assert!(moved["at_unix"].as_u64().unwrap() > 0);
+    let created = &h["entries"][2];
+    assert_eq!(created["from_path"], Value::Null);
+    assert_eq!(created["writer"], "cli-pipe");
+    assert_eq!(created["origin"], "unknown");
+    assert!(created["revision"].as_i64().unwrap() < moved["revision"].as_i64().unwrap());
+
+    let cut = s.ok(&["history", "Workspace/a.md", "--limit", "1"], None);
+    assert_eq!(
+        (actions(&cut), &cut["truncated"]),
+        (vec!["move"], &true.into())
+    );
+    for bad in ["0", "1001"] {
+        s.refused(
+            &["history", "Workspace/a.md", "--limit", bad],
+            None,
+            2,
+            "invalid_limit",
+        );
+    }
+    s.refused(&["history", "Scratch/a.md"], None, 2, "not_found");
+    s.refused(&["history", "../a.md"], None, 2, "path_outside_vault");
+
+    let mut mcp = Mcp::start(&s, &["--all-tools"]);
+    let text = mcp.text(
+        "riltra_note_history",
+        serde_json::json!({"path": "Workspace/a.md"}),
+    );
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), h);
+}
+
+#[test]
+fn a_reused_name_does_not_inherit_history() {
+    let s = Sandbox::init("history-reused");
+    s.create("Scratch", "a", "---\nprojects: p\n---\n# A\n", None);
+    s.ok(
+        &["move", "Scratch/a.md", "--to", "Workspace"],
+        Some("Scratch/a.md"),
+    );
+    s.create("Scratch", "a", "second\n", None);
+    let h = s.ok(&["history", "Scratch/a.md"], None);
+    assert_eq!(actions(&h), ["create"]);
+
+    s.ok(&["delete", "Scratch/a.md"], Some("Scratch/a.md"));
+    std::fs::write(s.base.join("notes/Scratch/a.md"), "by hand\n").unwrap();
+    let h = s.ok(&["history", "Scratch/a.md"], None);
+    assert_eq!(actions(&h), Vec::<&str>::new());
+    assert_eq!(h["latest_matches"], false);
+}
+
+#[test]
+fn history_says_when_the_text_changed_outside() {
+    let s = Sandbox::init("history-outside");
+    s.create("Scratch", "a", "one\n", None);
+    std::fs::write(s.base.join("notes/Scratch/a.md"), "edited\n").unwrap();
+    let h = s.ok(&["history", "Scratch/a.md"], None);
+    assert_eq!(actions(&h), ["create"]);
+    assert_eq!(h["latest_matches"], false);
+}
+
+#[test]
+fn history_says_when_older_text_was_restored() {
+    let s = Sandbox::init("history-restored");
+    let made = s.create("Scratch", "a", "one\n", None);
+    let file = s.file("two\n");
+    let hash = made["hash"].as_str().unwrap();
+    s.ok(
+        &[
+            "update",
+            "Scratch/a.md",
+            "--expected-hash",
+            hash,
+            "--file",
+            &file,
+        ],
+        None,
+    );
+    std::fs::write(s.base.join("notes/Scratch/a.md"), "one\n").unwrap();
+    let h = s.ok(&["history", "Scratch/a.md"], None);
+    assert_eq!(actions(&h), ["update", "create"]);
+    assert_eq!(h["latest_matches"], false);
+}
+
+#[test]
+fn history_of_a_note_moved_outside_is_empty_and_not_matching() {
+    let s = Sandbox::init("history-moved");
+    s.create("Scratch", "a", "one\n", None);
+    let notes = s.base.join("notes/Scratch");
+    std::fs::rename(notes.join("a.md"), notes.join("b.md")).unwrap();
+    let h = s.ok(&["history", "Scratch/b.md"], None);
+    assert_eq!(
+        (&h["entries"], &h["latest_matches"]),
+        (&serde_json::json!([]), &false.into())
+    );
+}
+
+#[test]
+fn history_of_an_unrecorded_note_is_empty() {
+    let s = Sandbox::init("history-unrecorded");
+    s.create("Scratch", "other", "x\n", None);
+    std::fs::write(s.base.join("notes/Wiki/a.md"), "hand\n").unwrap();
+    let h = s.ok(&["history", "Wiki/a.md"], None);
+    assert_eq!(
+        (&h["entries"], &h["latest_matches"], &h["truncated"]),
+        (&serde_json::json!([]), &false.into(), &false.into())
+    );
+}
+
+#[test]
+fn history_reads_create_nothing() {
+    let s = Sandbox::init("history-read-only");
+    std::fs::write(s.base.join("notes/Wiki/a.md"), "hand\n").unwrap();
+    let h = s.ok(&["history", "Wiki/a.md"], None);
+    assert_eq!(h["entries"], serde_json::json!([]));
+    assert!(!s.base.join("home").join("vault").exists());
+}
+
+const UI: [&str; 4] = [
+    "riltra_ui_note_create",
+    "riltra_ui_note_move",
+    "riltra_ui_note_update",
+    "riltra_ui_vault_init",
+];
+
+fn ui_arguments(tool: &str) -> Value {
+    match tool {
+        "riltra_ui_note_create" => {
+            serde_json::json!({"zone": "Scratch", "name": "n", "content": "x"})
+        }
+        "riltra_ui_note_update" => {
+            serde_json::json!({"path": "Scratch/n.md", "expected_hash": "0", "content": "x"})
+        }
+        "riltra_ui_note_move" => {
+            serde_json::json!({"path": "Scratch/n.md", "expected_hash": "0", "to": "Wiki"})
+        }
+        _ => serde_json::json!({"path": "unused"}),
+    }
+}
+
+fn health_tools(mcp: &mut Mcp) -> Vec<String> {
+    let health: Value =
+        serde_json::from_str(&mcp.text("riltra_health", serde_json::json!({}))).unwrap();
+    serde_json::from_value(health["capabilities"]["tools"].clone()).unwrap()
+}
+
+#[test]
+fn ui_tools_need_their_own_flag() {
+    let s = Sandbox::init("ui-flag");
+    for flags in [&[][..], &["--all-tools"], &["--vault-write"]] {
+        let mut mcp = Mcp::start(&s, flags);
+        assert_eq!(listed(&mcp.tools(), &UI), 0, "{flags:?}");
+        for tool in UI {
+            assert_eq!(
+                mcp.refusal(tool, ui_arguments(tool)),
+                "write_disabled",
+                "{flags:?} {tool}"
+            );
+        }
+    }
+    assert!(!s.base.join("notes/Scratch/n.md").exists());
+
+    let mut all = Mcp::start(&s, &["--all-tools", "--vault-ui"]);
+    let tools = all.tools();
+    assert_eq!(
+        (listed(&tools, &UI), listed(&tools, &WRITES), tools.len()),
+        (4, 0, 32),
+        "{tools:?}"
+    );
+    let health = health_tools(&mut all);
+    assert_eq!((listed(&health, &UI), health.len()), (4, 32), "{health:?}");
+
+    let mut alone = Mcp::start(&s, &["--vault-ui"]);
+    let tools = alone.tools();
+    assert_eq!(
+        (listed(&tools, &UI), listed(&tools, &READS), tools.len()),
+        (4, 6, 19),
+        "{tools:?}"
+    );
+}
+
+#[test]
+fn vault_write_and_vault_ui_are_exclusive() {
+    let s = Sandbox::new("ui-exclusive");
+    let status = Command::new(env!("CARGO_BIN_EXE_riltra"))
+        .args(["mcp", "--vault-write", "--vault-ui"])
+        .env("RILTRA_HOME", s.base.join("home"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(2));
+}
+
+#[test]
+fn ui_tools_write_move_and_report() {
+    let s = Sandbox::init("ui-write");
+    let mut mcp = Mcp::start(&s, &["--vault-ui"]);
+    let parse = |text: String| serde_json::from_str::<Value>(&text).unwrap();
+    let create = serde_json::json!({"zone": "Scratch", "name": "a", "content": "one\n"});
+    let made = parse(mcp.text("riltra_ui_note_create", create.clone()));
+    assert_eq!(made["path"], "Scratch/a.md");
+    assert_eq!(mcp.refusal("riltra_ui_note_create", create), "exists");
+
+    let update = serde_json::json!({"path": "Scratch/a.md", "expected_hash": made["hash"],
+        "content": "---\nprojects: p\n---\ntwo\n"});
+    let saved = parse(mcp.text("riltra_ui_note_update", update.clone()));
+    assert_eq!(
+        mcp.refusal("riltra_ui_note_update", update),
+        "hash_mismatch"
+    );
+
+    let to_workspace = |hash: &Value| serde_json::json!({"path": "Scratch/a.md", "expected_hash": hash, "to": "Workspace"});
+    assert_eq!(
+        mcp.refusal("riltra_ui_note_move", to_workspace(&saved["hash"])),
+        "requirement_unmet"
+    );
+    let update = serde_json::json!({"path": "Scratch/a.md", "expected_hash": saved["hash"],
+        "content": "---\nprojects: p\n---\n# A\n"});
+    let saved = parse(mcp.text("riltra_ui_note_update", update));
+    let moved = parse(mcp.text("riltra_ui_note_move", to_workspace(&saved["hash"])));
+    assert_eq!(moved["path"], "Workspace/a.md");
+
+    let history = parse(mcp.text(
+        "riltra_note_history",
+        serde_json::json!({"path": "Workspace/a.md"}),
+    ));
+    assert_eq!(actions(&history), ["move", "update", "update", "create"]);
+    for entry in history["entries"].as_array().unwrap() {
+        assert_eq!(entry["writer"], "ui");
+    }
+    assert_eq!(s.read("Workspace/a.md")["origin"], "human");
+
+    let unknown_zone = serde_json::json!({"zone": "Trash", "name": "b", "content": "x"});
+    assert_eq!(
+        mcp.refusal("riltra_ui_note_create", unknown_zone),
+        "zone_forbidden"
+    );
+    let extra = serde_json::json!({"zone": "Scratch", "name": "b", "content": "x",
+        "writer": "cli-tty"});
+    let v = mcp.call("riltra_ui_note_create", extra);
+    assert!(
+        v["error"].is_object() || v["result"]["isError"] == true,
+        "{v}"
+    );
+    assert!(!s.base.join("notes/Scratch/b.md").exists());
+}
+
+#[test]
+fn ui_init_is_first_time_only() {
+    let s = Sandbox::new("ui-init");
+    let mut mcp = Mcp::start(&s, &["--vault-ui"]);
+    assert_eq!(
+        mcp.refusal("riltra_vault_status", serde_json::json!({})),
+        "vault_missing"
+    );
+    let first = serde_json::json!({"path": s.path("notes")});
+    let made: Value =
+        serde_json::from_str(&mcp.text("riltra_ui_vault_init", first.clone())).unwrap();
+    assert_eq!(made["vault_id"].as_str().unwrap().len(), 32);
+    assert!(s.base.join("notes/Wiki").is_dir());
+
+    std::fs::create_dir_all(s.base.join("other")).unwrap();
+    let saved = std::fs::read(s.base.join("home/vault.json")).unwrap();
+    for again in [first, serde_json::json!({"path": s.path("other")})] {
+        assert_eq!(mcp.refusal("riltra_ui_vault_init", again), "exists");
+    }
+    assert_eq!(
+        std::fs::read(s.base.join("home/vault.json")).unwrap(),
+        saved
+    );
+    assert!(!s.base.join("other/Scratch").exists());
+}
+
+#[test]
+fn ui_takes_a_note_of_the_limit() {
+    let s = Sandbox::init("ui-limit");
+    let mut mcp = Mcp::start(&s, &["--vault-ui"]);
+    let note = |name: &str, len: usize| serde_json::json!({"zone": "Scratch", "name": name, "content": "\"".repeat(len)});
+    let made: Value =
+        serde_json::from_str(&mcp.text("riltra_ui_note_create", note("full", 262_144))).unwrap();
+    assert_eq!(
+        mcp.refusal("riltra_ui_note_create", note("over", 262_145)),
+        "too_large"
+    );
+    let read: Value = serde_json::from_str(&mcp.text(
+        "riltra_note_read",
+        serde_json::json!({"path": "Scratch/full.md"}),
+    ))
+    .unwrap();
+    assert_eq!(read["hash"], made["hash"]);
+    assert_eq!(read["content"].as_str().unwrap().len(), 262_144);
+    assert!(!s.base.join("notes/Scratch/over.md").exists());
 }

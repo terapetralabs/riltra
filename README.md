@@ -106,25 +106,26 @@ guessing.
 
 <a id="mcp-server-twenty-one-read-only-tools-one-provider-backed-tool"></a>
 
-## MCP server (twenty-six read-only tools, one provider-backed tool)
+## MCP server (twenty-seven read-only tools, one provider-backed tool)
 
+<a id="mcp-server-twenty-six-read-only-tools-one-provider-backed-tool"></a>
 <a id="mcp-server-twelve-read-only-tools-one-provider-backed-tool"></a>
 <a id="mcp-server-sixteen-read-only-tools-one-provider-backed-tool"></a>
 <a id="mcp-server-eighteen-read-only-tools-one-provider-backed-tool"></a>
 <a id="mcp-server-nineteen-read-only-tools-one-provider-backed-tool"></a>
 <a id="mcp-server-twenty-read-only-tools-one-provider-backed-tool"></a>
 
-Run `riltra mcp` to start a local stdio MCP server with twenty-seven tools: twenty-six
+Run `riltra mcp` to start a local stdio MCP server with twenty-eight tools: twenty-seven
 read-only tools for repository, code, text search in files, knowledge, project overview, the area map, selected-anchor packets, change checks, documents linked to code, and vault notes, plus
 `riltra_code_semantic`, which starts the language server configured by the
 operator. That server may write its own cache, run project tools, or access the
-network. Riltra's read handlers do not create, migrate, or replace a database; the two
-vault write tools exist only with `--vault-write`.
+network. Riltra's read handlers do not create, migrate, or replace a database; the
+vault write tools exist only with `--vault-write` or `--vault-ui`.
 A missing index returns `no-index`; an unsupported schema is refused with
 `schema_outdated`. Prepare repositories with the CLI before querying them.
 
 By default `riltra mcp` lists nine core tools; `riltra mcp --all-tools` lists
-all twenty-seven. A client that lets the model call only listed tools needs
+all twenty-eight. A client that lets the model call only listed tools needs
 `--all-tools` in its MCP configuration to reach the rest; calling by name helps
 only a client that calls by name directly.
 
@@ -225,10 +226,13 @@ to `PATH`, or configure the full path to the executable.
 ## Markdown vault
 
 `riltra vault init --path <dir>` turns a folder of your own into a vault with
-`Scratch`, `Workspace` and `Wiki` zones. You promote notes. The MCP write tools
-exist only with `riltra mcp --vault-write` and write only in Scratch. That binds
-the MCP path, not every program: the core does not authenticate callers, a shell
-can write through the CLI, and files can be written directly. Commands and limits:
+`Scratch`, `Workspace` and `Wiki` zones. You promote notes. The agent's MCP write
+tools exist only with `riltra mcp --vault-write` and write only in Scratch.
+`riltra mcp --vault-ui` is for a desktop app where you save and move notes
+yourself, in every zone. These rules bind the MCP path, not every program: the
+core does not authenticate callers, a shell can write through the CLI, and files
+can be written directly. `riltra vault history <note>` shows what happened to a
+note. Commands and limits:
 [capabilities](docs/guide/capabilities.md#markdown-vault).
 
 ## Language support
@@ -250,15 +254,16 @@ other coverage limits and unsupported cases.
 
 ## Stability (pre-1.0)
 
-Within `0.5.x`, CLI exit codes (`0` success, `2` usage error, `3` repository or
+Within `0.6.x`, CLI exit codes (`0` success, `2` usage error, `3` repository or
 data error), JSON key order, and MCP tool names are stable. New JSON keys are
 opt-in or appended; changes to existing keys are released in a minor version
 and described in the release notes. The on-disk index schema is versioned: an
 older schema is reported as stale or `schema_outdated` and rebuilt with
 `riltra index`, never silently reused. Since `0.3.0`, `riltra mcp` lists nine
 core tools by default and `riltra mcp --all-tools` lists the rest; since `0.5.0`
-the two vault write tools are listed only with `--vault-write`. No existing tool
-was renamed or removed. These are compatibility commitments for the `0.5.x` line
+the two agent vault write tools are listed only with `--vault-write`, and since
+`0.6.0` the four desktop app tools only with `--vault-ui`. No existing tool
+was renamed or removed. These are compatibility commitments for the `0.6.x` line
 only. They are not API guarantees for a 1.0 release, and this
 release makes no claim about measured results on real projects.
 

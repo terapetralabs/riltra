@@ -289,6 +289,7 @@ fn mcp_tools_list_advertises_the_twenty_one_tools() {
             "riltra_knowledge_related",
             "riltra_knowledge_search",
             "riltra_knowledge_show",
+            "riltra_note_history",
             "riltra_note_links",
             "riltra_note_list",
             "riltra_note_read",
@@ -299,7 +300,7 @@ fn mcp_tools_list_advertises_the_twenty_one_tools() {
             "riltra_repo_status",
             "riltra_vault_status"
         ],
-        "the server advertises exactly the twenty-seven tools"
+        "the server advertises exactly the twenty-eight tools"
     );
     assert!(
         !names.iter().any(|n| n.contains("ingest")),
@@ -730,7 +731,7 @@ fn default_tools_list_is_the_core_set() {
     let all_names = tool_names(&mut all, 2);
     assert_eq!(
         all_names.len(),
-        27,
+        28,
         "--all-tools lists every tool: {all_names:?}"
     );
     let mut expected: Vec<String> = CORE_TOOLS.iter().map(|name| name.to_string()).collect();
@@ -755,7 +756,7 @@ fn all_tools_flag_lists_every_tool() {
     let all_names = tool_names(&mut all, 2);
     assert_eq!(
         all_names.len(),
-        27,
+        28,
         "--all-tools lists every tool: {all_names:?}"
     );
     let mut core = ready(&h);
@@ -1217,6 +1218,7 @@ fn t1_health_composition_matches_cli_and_creates_nothing() {
             "riltra_knowledge_related",
             "riltra_knowledge_search",
             "riltra_knowledge_show",
+            "riltra_note_history",
             "riltra_note_links",
             "riltra_note_list",
             "riltra_note_read",
@@ -1227,7 +1229,7 @@ fn t1_health_composition_matches_cli_and_creates_nothing() {
             "riltra_repo_status",
             "riltra_vault_status"
         ],
-        "the health document must list the twenty-seven tools"
+        "the health document must list the twenty-eight tools"
     );
     assert_eq!(
         d["capabilities"]["core_tools"],
@@ -8707,7 +8709,7 @@ fn mcp_tools_list_2026_07_28_advertises_twenty_one_tools_with_cache_hints() {
     let result = modern_request(&mut modern, 3, "tools/list", json!({}));
     assert_eq!(result["ttlMs"], 0);
     assert_eq!(result["cacheScope"], "public");
-    assert_eq!(result["tools"].as_array().unwrap().len(), 27);
+    assert_eq!(result["tools"].as_array().unwrap().len(), 28);
     assert_eq!(result["tools"], legacy_result["tools"]);
     let (code, _) = modern.finish();
     assert_eq!(code, 0);

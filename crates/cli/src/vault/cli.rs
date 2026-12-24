@@ -138,15 +138,20 @@ impl Reader {
     }
 }
 
-/// The page of `entries` and the keys that say how much there is.
-fn page_json(reader: &Reader, entries: &[&Entry], page: Page) -> Result<String, Refusal> {
-    let limit = page.limit.unwrap_or(index::DEFAULT_SEARCH_LIMIT);
+fn limit_of(wanted: Option<usize>) -> Result<usize, Refusal> {
+    let limit = wanted.unwrap_or(index::DEFAULT_SEARCH_LIMIT);
     if !(1..=index::MAX_SEARCH_LIMIT).contains(&limit) {
         return Err(Refusal::new(
             "invalid_limit",
             format!("limit is 1 to {}", index::MAX_SEARCH_LIMIT),
         ));
     }
+    Ok(limit)
+}
+
+/// The page of `entries` and the keys that say how much there is.
+fn page_json(reader: &Reader, entries: &[&Entry], page: Page) -> Result<String, Refusal> {
+    let limit = limit_of(page.limit)?;
     let offset = page.offset.unwrap_or(0);
     let shown = entries.iter().skip(offset).take(limit).copied();
     Ok(format!(
@@ -238,14 +243,19 @@ pub fn list(
     ))
 }
 
-pub fn read(home: &Path, path: &str) -> Result<String, Refusal> {
-    let reader = Reader::open(home)?;
-    let target = reader.vault.resolve(path)?;
-    let bytes = std::fs::read(&target).map_err(|e| match e.kind() {
+/// The bytes of the note at `path`.
+fn bytes_of(vault: &Vault, path: &str) -> Result<Vec<u8>, Refusal> {
+    let target = vault.resolve(path)?;
+    std::fs::read(&target).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => Refusal::new("not_found", format!("no note '{path}'")),
         std::io::ErrorKind::PermissionDenied => Refusal::new("unreadable", format!("{path}: {e}")),
         _ => Refusal::new("storage", format!("{path}: {e}")),
-    })?;
+    })
+}
+
+pub fn read(home: &Path, path: &str) -> Result<String, Refusal> {
+    let reader = Reader::open(home)?;
+    let bytes = bytes_of(&reader.vault, path)?;
     let name = path.rsplit('/').next().unwrap_or(path);
     let note = parse_note(name.rsplit_once('.').map_or(name, |(stem, _)| stem), &bytes);
     let zone = Zone::ALL
@@ -353,6 +363,42 @@ pub fn links_and_backlinks(home: &Path, path: &str) -> Result<String, Refusal> {
     ))
 }
 
+/// What the record says about the note at `path`. The record keeps fingerprints,
+/// not text, so `latest_matches` speaks about the newest entry only.
+pub fn history(home: &Path, path: &str, limit: Option<usize>) -> Result<String, Refusal> {
+    let limit = limit_of(limit)?;
+    let reader = Reader::open(home)?;
+    let hash = record::sha256_hex(&bytes_of(&reader.vault, path)?);
+    let (rows, truncated) = match &reader.record {
+        Some(c) => record::history(c, path, limit)?,
+        None => (Vec::new(), false),
+    };
+    let optional = |value: &Option<String>| value.as_deref().map_or("null".to_string(), text);
+    let entries: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            format!(
+                "{{\"revision\":{},\"at_unix\":{},\"action\":{},\"path\":{},\"from_path\":{},\"writer\":{},\"origin\":{},\"hash\":{}}}",
+                r.revision,
+                r.at_unix,
+                text(&r.action),
+                text(&r.path),
+                optional(&r.from_path),
+                text(&r.writer),
+                optional(&r.origin),
+                text(&r.hash)
+            )
+        })
+        .collect();
+    Ok(format!(
+        "{{\"path\":{},\"hash\":{},\"latest_matches\":{},\"entries\":[{}],\"truncated\":{truncated}}}",
+        text(path),
+        text(&hash),
+        rows.first().is_some_and(|r| r.hash == hash),
+        entries.join(",")
+    ))
+}
+
 pub fn written(w: &write::Written) -> String {
     format!(
         "{{\"path\":{},\"hash\":{},\"revision\":{}}}",
@@ -410,6 +456,7 @@ fn document(home: PathBuf, op: VaultOp) -> Result<String, Refusal> {
         VaultOp::Search { query, page } => search(&home, &query, page),
         VaultOp::Links { path } => links(&home, &path),
         VaultOp::Backlinks { path } => backlinks(&home, &path),
+        VaultOp::History { path, limit } => history(&home, &path, limit),
         VaultOp::Init { path } => {
             confirm(&path)?;
             location::init(&home, Path::new(&path)).map(|v| vault_json(&v))

@@ -139,6 +139,10 @@ pub enum VaultOp {
     Backlinks {
         path: String,
     },
+    History {
+        path: String,
+        limit: Option<usize>,
+    },
     Create {
         zone: Zone,
         name: String,
@@ -1524,12 +1528,13 @@ fn parse_vault(args: &[String]) -> Result<VaultOp, String> {
     let sub = args.first().ok_or_else(crate::usage)?.as_str();
     let positional = matches!(
         sub,
-        "read" | "search" | "links" | "backlinks" | "update" | "move" | "delete"
+        "read" | "search" | "links" | "backlinks" | "history" | "update" | "move" | "delete"
     );
     let flags: &[&str] = match sub {
         "init" => &["--path"],
         "status" | "read" | "links" | "backlinks" | "delete" => &[],
         "search" => &["--limit", "--offset"],
+        "history" => &["--limit"],
         "list" => &["--zone", "--project", "--limit", "--offset"],
         "create" => &["--zone", "--name", "--file"],
         "update" => &["--expected-hash", "--file"],
@@ -1595,6 +1600,10 @@ fn parse_vault(args: &[String]) -> Result<VaultOp, String> {
         },
         "links" => VaultOp::Links { path: target },
         "backlinks" => VaultOp::Backlinks { path: target },
+        "history" => VaultOp::History {
+            path: target,
+            limit: page.limit,
+        },
         "create" => VaultOp::Create {
             zone: zone(need("--zone")?)?,
             name: need("--name")?,

@@ -8,8 +8,8 @@
 //! (`riltra_change_checks`) makes it twenty, and the documents tool
 //! (`riltra_docs_scan`) makes it twenty-one, and the text search tool
 //! (`riltra_code_grep`) makes it twenty-two, through the rmcp tool macros.
-//! Five vault read tools (`riltra_note_*`, `riltra_vault_status`) make it
-//! twenty-seven; `riltra mcp --vault-write` adds the two Scratch write tools.
+//! Six vault read tools (`riltra_note_*`, `riltra_vault_status`) make it
+//! twenty-eight; `riltra mcp --vault-write` adds the two Scratch write tools.
 //! The default `tools/list` shows only `CORE_TOOLS`; `riltra mcp --all-tools`
 //! shows every tool. Every tool stays callable by name either way.
 //! Tool calls reuse the CLI's response formatters byte-for-byte, and the index read path
@@ -505,8 +505,19 @@ struct NoteUpdateInput {
     content: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+struct NoteHistoryInput {
+    /// Note path inside the vault, such as "Scratch/idea.md".
+    path: String,
+    /// Maximum entries to return (default 50, maximum 1000).
+    limit: Option<usize>,
+}
+
 /// Also listed with `--vault-write`: writing needs a way to find and read notes.
-const VAULT_READ_TOOLS: [&str; 5] = [
+const VAULT_READ_TOOLS: [&str; 6] = [
+    "riltra_note_history",
     "riltra_note_links",
     "riltra_note_list",
     "riltra_note_read",
@@ -1024,6 +1035,23 @@ impl RiltraMcp {
         Parameters(input): Parameters<NotePathInput>,
     ) -> CallToolResult {
         vault_tool(move |home| vault::cli::links_and_backlinks(&home, &input.path)).await
+    }
+
+    #[tool(
+        name = "riltra_note_history",
+        description = "What happened to a note, newest first: when, create, update, move or delete, and which path wrote it (same document as CLI `vault history`). When to call: to see how a note got here. Not for: the text itself; use riltra_note_read. `latest_matches` false means the newest entry does not hold the current text. The record keeps fingerprints, not old text. Read-only.",
+        annotations(
+            title = "Note history",
+            read_only_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn riltra_note_history(
+        &self,
+        Parameters(input): Parameters<NoteHistoryInput>,
+    ) -> CallToolResult {
+        vault_tool(move |home| vault::cli::history(&home, &input.path, input.limit)).await
     }
 
     #[tool(
@@ -2971,6 +2999,7 @@ fn health_doc(vault_write: bool) -> CallToolResult {
                 "riltra_knowledge_related",
                 "riltra_knowledge_search",
                 "riltra_knowledge_show",
+                "riltra_note_history",
                 "riltra_note_links",
                 "riltra_note_list",
                 "riltra_note_read",

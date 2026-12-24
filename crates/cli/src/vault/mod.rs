@@ -35,6 +35,9 @@ pub enum Writer {
     McpAgent,
     CliTty,
     CliPipe,
+    /// The desktop app, through `riltra mcp --vault-ui`.
+    #[cfg_attr(not(test), allow(dead_code))] // Built by the MCP tools, added with them.
+    Ui,
 }
 
 impl Writer {
@@ -43,6 +46,7 @@ impl Writer {
             Writer::McpAgent => "mcp-agent",
             Writer::CliTty => "cli-tty",
             Writer::CliPipe => "cli-pipe",
+            Writer::Ui => "ui",
         }
     }
 }

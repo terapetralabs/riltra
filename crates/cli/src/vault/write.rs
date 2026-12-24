@@ -38,7 +38,7 @@ fn fault(point: &str) {
 fn origin_for(w: Writer) -> Origin {
     match w {
         Writer::McpAgent => Origin::Agent,
-        Writer::CliTty => Origin::Human,
+        Writer::CliTty | Writer::Ui => Origin::Human,
         Writer::CliPipe => Origin::Unknown,
     }
 }
@@ -58,10 +58,15 @@ fn may_write(w: Writer, zone: Zone) -> Result<(), Refusal> {
     }
 }
 
-/// The bytes to store: the agent's `origin` added, limits and anchors checked.
+/// The bytes to store: the agent's `origin` added (or, from the app, taken back),
+/// limits and anchors checked.
 fn prepare(w: Writer, name: &str, content: &[u8]) -> Result<Vec<u8>, Refusal> {
     let bytes = match w {
         Writer::McpAgent => set_origin(content, Origin::Agent),
+        // A person saved it in the app. Only that value is theirs to change.
+        Writer::Ui if parse_note(name, content).props.origin.as_deref() == Some("agent") => {
+            set_origin(content, Origin::Human)
+        }
         _ => content.to_vec(),
     };
     let too_large = |why: String| Err(Refusal::new("too_large", why));
@@ -415,13 +420,17 @@ fn broken_by_move(s: &Scan, moved: &Entry, dest: &str, to: Zone, gaps: &mut Vec<
     }
 }
 
-/// Promotion, demotion and delete are for a human at a terminal.
+/// Delete, and a move without the hash the person saw, are for a human at a terminal.
 fn human_only(w: Writer) -> Result<(), Refusal> {
     match w {
         Writer::CliTty => Ok(()),
         Writer::McpAgent => Err(Refusal::new(
             "zone_forbidden",
             "the agent cannot move or delete notes",
+        )),
+        Writer::Ui => Err(Refusal::new(
+            "zone_forbidden",
+            "the app cannot delete, or move a note it has not shown",
         )),
         Writer::CliPipe => Err(Refusal::new(
             "non_interactive",
@@ -1164,6 +1173,76 @@ mod tests {
             gaps(&v, "Scratch/s.md", Zone::Workspace),
             ["broken_link: t.md"]
         );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ui_writes_every_zone_as_human() {
+        let (base, v) = vault("vault-ui-zones");
+        for zone in Zone::ALL {
+            let content = b"---\nprojects: p\n---\n# N\n";
+            let w = create(&v, Writer::Ui, zone, "n", content).unwrap();
+            assert_eq!(read(&v, &w.path).as_bytes(), content, "{zone:?}");
+            let info = origin(&v, &w.path);
+            assert_eq!(info.origin, Origin::Human, "{zone:?}");
+            assert_eq!(info.writer.as_deref(), Some("ui"), "{zone:?}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ui_rewrites_the_agent_origin_line_only() {
+        let (base, v) = vault("vault-ui-origin");
+        let own = create(&v, Writer::McpAgent, Zone::Scratch, "a", b"# A\ntext\n").unwrap();
+        let agent = read(&v, &own.path);
+        update(&v, Writer::Ui, &own.path, &own.hash, agent.as_bytes()).unwrap();
+        assert_eq!(
+            read(&v, &own.path),
+            agent.replace("origin: agent", "origin: human")
+        );
+        for (name, content) in [
+            ("none", "plain\n"),
+            ("else", "---\norigin: something-else\n---\nx\n"),
+        ] {
+            let w = create(&v, Writer::Ui, Zone::Wiki, name, content.as_bytes()).unwrap();
+            assert_eq!(read(&v, &w.path), content, "{name}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ui_keeps_bom_and_unreadable_block() {
+        let (base, v) = vault("vault-ui-bytes");
+        for (name, content) in [
+            ("bom", "\u{feff}---\nprojects: p\n---\n# B\n"),
+            ("open", "---\norigin: agent\nno closing line\n"),
+        ] {
+            let w = create(&v, Writer::Ui, Zone::Scratch, name, content.as_bytes()).unwrap();
+            assert_eq!(read(&v, &w.path), content, "{name}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn agent_cannot_retake_a_note_the_ui_saved() {
+        let (base, v) = vault("vault-ui-retake");
+        let own = create(&v, Writer::McpAgent, Zone::Scratch, "a", b"one\n").unwrap();
+        let saved = update(&v, Writer::Ui, &own.path, &own.hash, b"two\n").unwrap();
+        let again = update(&v, Writer::McpAgent, &own.path, &saved.hash, b"three\n");
+        assert_eq!(code(again), "not_agent_authored");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ui_cannot_move_without_a_hash_or_delete() {
+        let (base, v) = vault("vault-ui-gate");
+        let w = create(&v, Writer::Ui, Zone::Wiki, "a", b"x").unwrap();
+        assert_eq!(
+            code(move_note(&v, Writer::Ui, &w.path, Zone::Scratch)),
+            "zone_forbidden"
+        );
+        assert_eq!(code(delete(&v, Writer::Ui, &w.path)), "zone_forbidden");
+        assert_eq!(read(&v, &w.path), "x");
         std::fs::remove_dir_all(base).unwrap();
     }
 }

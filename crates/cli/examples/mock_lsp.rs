@@ -240,6 +240,7 @@ fn barrier() {
 }
 
 fn main() {
+    log_event("started");
     let mode = std::env::var("RILTRA_MOCK_LSP").unwrap_or_default();
     let stdin = std::io::stdin();
     let mut lock = stdin.lock();

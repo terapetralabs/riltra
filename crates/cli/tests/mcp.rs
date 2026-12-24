@@ -6716,6 +6716,48 @@ fn semantic_args(repo: &str, path: &str, operation: &str) -> Value {
 }
 
 #[test]
+fn b11_provider_starts_only_for_explicit_semantic_query() {
+    let cfg = home("b11-home");
+    let dir = home("b11-repo");
+    let scratch = home("b11-scratch");
+    semantic_repo(&cfg, &dir, "demo");
+    let before_repo = files_snapshot(&dir);
+    let mut s = semantic_session(&cfg, &dir, &scratch, "success");
+    let ordinary = call_tool(
+        &mut s,
+        2,
+        "riltra_code_grep",
+        &json!({"repo":"demo", "pattern":"caf"}),
+    );
+    assert!(!is_error(&ordinary), "{ordinary}");
+    assert!(doc(&ordinary).to_string().contains("caf"));
+    assert!(
+        !scratch.join("mock.log").exists(),
+        "ordinary query started the provider"
+    );
+    let semantic = call_tool(
+        &mut s,
+        3,
+        "riltra_code_semantic",
+        &semantic_args("demo", "main.rs", "definition"),
+    );
+    assert!(!is_error(&semantic), "{semantic}");
+    assert_eq!(doc(&semantic)["provider"], "lsp-subprocess");
+    assert_eq!(s.finish().0, 0);
+    let provider_log = std::fs::read_to_string(scratch.join("mock.log"))
+        .expect("explicit query must start the mock provider");
+    assert!(provider_log.contains("started"), "{provider_log}");
+    assert!(
+        provider_log.contains("shutdown") || provider_log.contains("exit"),
+        "{provider_log}"
+    );
+    assert_eq!(files_snapshot(&dir), before_repo);
+    for path in [cfg, dir, scratch] {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
 fn semantic_mcp_carries_the_cli_document() {
     let cfg = home("semantic-parity");
     let dir = cfg.join("repo");

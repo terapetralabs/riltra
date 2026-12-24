@@ -313,7 +313,7 @@ fn exclusive(file: &Path, busy: &str) -> Result<Guard, Refusal> {
 
 /// Held while the saved preference is read and replaced. It is one per Riltra
 /// home: two setups may name different folders, so no vault's own lock covers them.
-fn lock_home(home: &Path) -> Result<Guard, Refusal> {
+pub(super) fn lock_home(home: &Path) -> Result<Guard, Refusal> {
     let file = home.join("setup.lock.db");
     exclusive(&file, "another process is setting up a vault")
 }

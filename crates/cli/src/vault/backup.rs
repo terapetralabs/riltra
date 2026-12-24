@@ -333,6 +333,8 @@ pub fn restore(home: &Path, src: &Path, folder: &Path) -> Result<Vault, Refusal>
         Err(_) => return Err(not_empty()),
     }
     location::refuse_repositories(home, &target)?;
+    // It saves the preference too, so it takes the same turn as a setup.
+    let _setup = location::lock_home(home)?;
     let db = record::db_path(home, &manifest.vault_id);
     if db.try_exists().map_err(storage)? {
         return Err(Refusal::new(
@@ -563,6 +565,20 @@ mod tests {
         let out = base.join("out");
         let report = backup(&v, &out).unwrap();
         assert_eq!(verify(&out).unwrap(), report);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn restore_waits_its_turn_with_a_vault_setup() {
+        let (base, v) = vault("vault-backup-setup-lock");
+        let out = base.join("out");
+        backup(&v, &out).unwrap();
+        let (home, target) = (base.join("other-home"), base.join("restored"));
+        let held = location::lock_home(&home).unwrap();
+        assert_eq!(code(restore(&home, &out, &target)), "vault_busy");
+        assert!(!target.exists() && !home.join("vault.json").exists());
+        drop(held);
+        restore(&home, &out, &target).unwrap();
         std::fs::remove_dir_all(base).unwrap();
     }
 }

@@ -177,6 +177,11 @@ fn choose_id(home: &Path, root: &Path) -> Result<String, Refusal> {
 
 /// Creates the zones, the marker and the preference. Every check runs first.
 pub fn init(home: &Path, folder: &Path) -> Result<Vault, Refusal> {
+    let _setup = lock_home(home)?;
+    init_locked(home, folder)
+}
+
+fn init_locked(home: &Path, folder: &Path) -> Result<Vault, Refusal> {
     let root = paths::canonical_root(folder)
         .map_err(|e| io_refusal(&e, "not_a_folder", "vault folder"))?;
     let Some(root_text) = root.to_str() else {
@@ -204,10 +209,11 @@ pub fn init(home: &Path, folder: &Path) -> Result<Vault, Refusal> {
 /// The app's `init`: the first vault only. It never points a saved preference
 /// somewhere else, even one whose folder is gone.
 pub fn init_first(home: &Path, folder: &Path) -> Result<Vault, Refusal> {
+    let _setup = lock_home(home)?;
     if preference(home)?.is_some() {
         return Err(Refusal::new("exists", "a vault is already set up"));
     }
-    init(home, folder)
+    init_locked(home, folder)
 }
 
 /// Read-only: never creates or repairs anything.
@@ -282,21 +288,34 @@ impl Vault {
     }
 
     pub fn lock(&self) -> Result<Guard, Refusal> {
-        let folder = self.home.join("vault");
-        std::fs::create_dir_all(&folder).map_err(storage)?;
-        let conn =
-            Connection::open(folder.join(format!("{}.lock.db", self.id))).map_err(storage)?;
-        conn.busy_timeout(Duration::from_millis(3000))
-            .map_err(storage)?;
-        conn.execute_batch("BEGIN EXCLUSIVE").map_err(|e| {
-            if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) {
-                Refusal::new("vault_busy", "another process is writing to the vault")
-            } else {
-                storage(e)
-            }
-        })?;
-        Ok(Guard { _conn: conn })
+        let file = self.home.join("vault").join(format!("{}.lock.db", self.id));
+        exclusive(&file, "another process is writing to the vault")
     }
+}
+
+/// An exclusive lock held on `file`, waited for briefly.
+fn exclusive(file: &Path, busy: &str) -> Result<Guard, Refusal> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder).map_err(storage)?;
+    }
+    let conn = Connection::open(file).map_err(storage)?;
+    conn.busy_timeout(Duration::from_millis(3000))
+        .map_err(storage)?;
+    conn.execute_batch("BEGIN EXCLUSIVE").map_err(|e| {
+        if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) {
+            Refusal::new("vault_busy", busy)
+        } else {
+            storage(e)
+        }
+    })?;
+    Ok(Guard { _conn: conn })
+}
+
+/// Held while the saved preference is read and replaced. It is one per Riltra
+/// home: two setups may name different folders, so no vault's own lock covers them.
+fn lock_home(home: &Path) -> Result<Guard, Refusal> {
+    let file = home.join("setup.lock.db");
+    exclusive(&file, "another process is setting up a vault")
 }
 
 #[cfg(test)]
@@ -564,6 +583,23 @@ mod tests {
             init(&home, &folder).unwrap_err().message,
             "choose an empty folder or one with only Markdown notes; found: a.txt"
         );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn only_one_vault_setup_runs_at_a_time() {
+        let (base, home, folder) = setup("vault-setup-lock");
+        let held = lock_home(&home).unwrap();
+        assert_eq!(code(init_first(&home, &folder)), "vault_busy");
+        assert_eq!(code(init(&home, &folder)), "vault_busy");
+        assert!(untouched(&folder, &home));
+        drop(held);
+        init_first(&home, &folder).unwrap();
+        // The check for a saved preference is inside the lock, not before it.
+        let held = lock_home(&home).unwrap();
+        assert_eq!(code(init_first(&home, &folder)), "vault_busy");
+        drop(held);
+        assert_eq!(code(init_first(&home, &folder)), "exists");
         std::fs::remove_dir_all(base).unwrap();
     }
 }

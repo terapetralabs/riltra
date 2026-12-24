@@ -879,3 +879,181 @@ fn history_reads_create_nothing() {
     assert_eq!(h["entries"], serde_json::json!([]));
     assert!(!s.base.join("home").join("vault").exists());
 }
+
+const UI: [&str; 4] = [
+    "riltra_ui_note_create",
+    "riltra_ui_note_move",
+    "riltra_ui_note_update",
+    "riltra_ui_vault_init",
+];
+
+fn ui_arguments(tool: &str) -> Value {
+    match tool {
+        "riltra_ui_note_create" => {
+            serde_json::json!({"zone": "Scratch", "name": "n", "content": "x"})
+        }
+        "riltra_ui_note_update" => {
+            serde_json::json!({"path": "Scratch/n.md", "expected_hash": "0", "content": "x"})
+        }
+        "riltra_ui_note_move" => {
+            serde_json::json!({"path": "Scratch/n.md", "expected_hash": "0", "to": "Wiki"})
+        }
+        _ => serde_json::json!({"path": "unused"}),
+    }
+}
+
+fn health_tools(mcp: &mut Mcp) -> Vec<String> {
+    let health: Value =
+        serde_json::from_str(&mcp.text("riltra_health", serde_json::json!({}))).unwrap();
+    serde_json::from_value(health["capabilities"]["tools"].clone()).unwrap()
+}
+
+#[test]
+fn ui_tools_need_their_own_flag() {
+    let s = Sandbox::init("ui-flag");
+    for flags in [&[][..], &["--all-tools"], &["--vault-write"]] {
+        let mut mcp = Mcp::start(&s, flags);
+        assert_eq!(listed(&mcp.tools(), &UI), 0, "{flags:?}");
+        for tool in UI {
+            assert_eq!(
+                mcp.refusal(tool, ui_arguments(tool)),
+                "write_disabled",
+                "{flags:?} {tool}"
+            );
+        }
+    }
+    assert!(!s.base.join("notes/Scratch/n.md").exists());
+
+    let mut all = Mcp::start(&s, &["--all-tools", "--vault-ui"]);
+    let tools = all.tools();
+    assert_eq!(
+        (listed(&tools, &UI), listed(&tools, &WRITES), tools.len()),
+        (4, 0, 32),
+        "{tools:?}"
+    );
+    let health = health_tools(&mut all);
+    assert_eq!((listed(&health, &UI), health.len()), (4, 32), "{health:?}");
+
+    let mut alone = Mcp::start(&s, &["--vault-ui"]);
+    let tools = alone.tools();
+    assert_eq!(
+        (listed(&tools, &UI), listed(&tools, &READS), tools.len()),
+        (4, 6, 19),
+        "{tools:?}"
+    );
+}
+
+#[test]
+fn vault_write_and_vault_ui_are_exclusive() {
+    let s = Sandbox::new("ui-exclusive");
+    let status = Command::new(env!("CARGO_BIN_EXE_riltra"))
+        .args(["mcp", "--vault-write", "--vault-ui"])
+        .env("RILTRA_HOME", s.base.join("home"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(2));
+}
+
+#[test]
+fn ui_tools_write_move_and_report() {
+    let s = Sandbox::init("ui-write");
+    let mut mcp = Mcp::start(&s, &["--vault-ui"]);
+    let parse = |text: String| serde_json::from_str::<Value>(&text).unwrap();
+    let create = serde_json::json!({"zone": "Scratch", "name": "a", "content": "one\n"});
+    let made = parse(mcp.text("riltra_ui_note_create", create.clone()));
+    assert_eq!(made["path"], "Scratch/a.md");
+    assert_eq!(mcp.refusal("riltra_ui_note_create", create), "exists");
+
+    let update = serde_json::json!({"path": "Scratch/a.md", "expected_hash": made["hash"],
+        "content": "---\nprojects: p\n---\ntwo\n"});
+    let saved = parse(mcp.text("riltra_ui_note_update", update.clone()));
+    assert_eq!(
+        mcp.refusal("riltra_ui_note_update", update),
+        "hash_mismatch"
+    );
+
+    let to_workspace = |hash: &Value| serde_json::json!({"path": "Scratch/a.md", "expected_hash": hash, "to": "Workspace"});
+    assert_eq!(
+        mcp.refusal("riltra_ui_note_move", to_workspace(&saved["hash"])),
+        "requirement_unmet"
+    );
+    let update = serde_json::json!({"path": "Scratch/a.md", "expected_hash": saved["hash"],
+        "content": "---\nprojects: p\n---\n# A\n"});
+    let saved = parse(mcp.text("riltra_ui_note_update", update));
+    let moved = parse(mcp.text("riltra_ui_note_move", to_workspace(&saved["hash"])));
+    assert_eq!(moved["path"], "Workspace/a.md");
+
+    let history = parse(mcp.text(
+        "riltra_note_history",
+        serde_json::json!({"path": "Workspace/a.md"}),
+    ));
+    assert_eq!(actions(&history), ["move", "update", "update", "create"]);
+    for entry in history["entries"].as_array().unwrap() {
+        assert_eq!(entry["writer"], "ui");
+    }
+    assert_eq!(s.read("Workspace/a.md")["origin"], "human");
+
+    let unknown_zone = serde_json::json!({"zone": "Trash", "name": "b", "content": "x"});
+    assert_eq!(
+        mcp.refusal("riltra_ui_note_create", unknown_zone),
+        "zone_forbidden"
+    );
+    let extra = serde_json::json!({"zone": "Scratch", "name": "b", "content": "x",
+        "writer": "cli-tty"});
+    let v = mcp.call("riltra_ui_note_create", extra);
+    assert!(
+        v["error"].is_object() || v["result"]["isError"] == true,
+        "{v}"
+    );
+    assert!(!s.base.join("notes/Scratch/b.md").exists());
+}
+
+#[test]
+fn ui_init_is_first_time_only() {
+    let s = Sandbox::new("ui-init");
+    let mut mcp = Mcp::start(&s, &["--vault-ui"]);
+    assert_eq!(
+        mcp.refusal("riltra_vault_status", serde_json::json!({})),
+        "vault_missing"
+    );
+    let first = serde_json::json!({"path": s.path("notes")});
+    let made: Value =
+        serde_json::from_str(&mcp.text("riltra_ui_vault_init", first.clone())).unwrap();
+    assert_eq!(made["vault_id"].as_str().unwrap().len(), 32);
+    assert!(s.base.join("notes/Wiki").is_dir());
+
+    std::fs::create_dir_all(s.base.join("other")).unwrap();
+    let saved = std::fs::read(s.base.join("home/vault.json")).unwrap();
+    for again in [first, serde_json::json!({"path": s.path("other")})] {
+        assert_eq!(mcp.refusal("riltra_ui_vault_init", again), "exists");
+    }
+    assert_eq!(
+        std::fs::read(s.base.join("home/vault.json")).unwrap(),
+        saved
+    );
+    assert!(!s.base.join("other/Scratch").exists());
+}
+
+#[test]
+fn ui_takes_a_note_of_the_limit() {
+    let s = Sandbox::init("ui-limit");
+    let mut mcp = Mcp::start(&s, &["--vault-ui"]);
+    let note = |name: &str, len: usize| serde_json::json!({"zone": "Scratch", "name": name, "content": "\"".repeat(len)});
+    let made: Value =
+        serde_json::from_str(&mcp.text("riltra_ui_note_create", note("full", 262_144))).unwrap();
+    assert_eq!(
+        mcp.refusal("riltra_ui_note_create", note("over", 262_145)),
+        "too_large"
+    );
+    let read: Value = serde_json::from_str(&mcp.text(
+        "riltra_note_read",
+        serde_json::json!({"path": "Scratch/full.md"}),
+    ))
+    .unwrap();
+    assert_eq!(read["hash"], made["hash"]);
+    assert_eq!(read["content"].as_str().unwrap().len(), 262_144);
+    assert!(!s.base.join("notes/Scratch/over.md").exists());
+}

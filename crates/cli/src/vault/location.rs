@@ -198,6 +198,15 @@ pub fn init(home: &Path, folder: &Path) -> Result<Vault, Refusal> {
     })
 }
 
+/// The app's `init`: the first vault only. It never points a saved preference
+/// somewhere else, even one whose folder is gone.
+pub fn init_first(home: &Path, folder: &Path) -> Result<Vault, Refusal> {
+    if preference(home)?.is_some() {
+        return Err(Refusal::new("exists", "a vault is already set up"));
+    }
+    init(home, folder)
+}
+
 /// Read-only: never creates or repairs anything.
 pub fn open(home: &Path) -> Result<Vault, Refusal> {
     let Some(current) = preference(home)? else {

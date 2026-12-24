@@ -36,7 +36,6 @@ pub enum Writer {
     CliTty,
     CliPipe,
     /// The desktop app, through `riltra mcp --vault-ui`.
-    #[cfg_attr(not(test), allow(dead_code))] // Built by the MCP tools, added with them.
     Ui,
 }
 

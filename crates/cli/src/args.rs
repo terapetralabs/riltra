@@ -106,6 +106,8 @@ pub enum Command {
     Mcp {
         /// `--vault-write` offers the two note write tools.
         vault_write: bool,
+        /// `--vault-ui` offers the desktop app's write tools; not with `--vault-write`.
+        vault_ui: bool,
         all_tools: bool,
         /// `--compact`: successful `code_grep` answers are text only.
         compact: bool,
@@ -409,22 +411,29 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "status" if args.len() == 1 => Ok(Command::Status),
         "vault" => parse_vault(&args[1..]).map(Command::Vault),
         "mcp" => {
-            let (mut all_tools, mut compact, mut vault_write) = (false, false, false);
+            let (mut all_tools, mut compact) = (false, false);
+            let (mut vault_write, mut vault_ui) = (false, false);
             for arg in &args[1..] {
                 let flag = match arg.as_str() {
                     "--all-tools" => &mut all_tools,
                     "--compact" => &mut compact,
                     "--vault-write" => &mut vault_write,
+                    "--vault-ui" => &mut vault_ui,
                     _ => return Err(crate::usage()),
                 };
                 if std::mem::replace(flag, true) {
                     return Err(crate::usage());
                 }
             }
+            // One server is one kind of writer: an agent's, or the app's.
+            if vault_write && vault_ui {
+                return Err(crate::usage());
+            }
             Ok(Command::Mcp {
                 all_tools,
                 compact,
                 vault_write,
+                vault_ui,
             })
         }
         "overview" => {
@@ -1776,6 +1785,7 @@ mod tests {
             p(&["mcp"]),
             Ok(Command::Mcp {
                 vault_write: false,
+                vault_ui: false,
                 all_tools: false,
                 compact: false
             })
@@ -1784,6 +1794,7 @@ mod tests {
             p(&["mcp", "--compact"]),
             Ok(Command::Mcp {
                 vault_write: false,
+                vault_ui: false,
                 all_tools: false,
                 compact: true
             })

@@ -503,7 +503,6 @@ pub fn move_note(v: &Vault, w: Writer, path: &str, to: Zone) -> Result<Written, 
 }
 
 /// A move of the note as the person saw it: the app's way, and a terminal's.
-#[cfg_attr(not(test), allow(dead_code))] // Called by the MCP tools, added with them.
 pub fn move_reviewed(
     v: &Vault,
     w: Writer,

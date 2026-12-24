@@ -408,7 +408,7 @@ pub fn written(w: &write::Written) -> String {
     )
 }
 
-fn vault_json(v: &Vault) -> String {
+pub fn vault_json(v: &Vault) -> String {
     format!(
         "{{\"vault_id\":{},\"path\":{}}}",
         text(&v.id),

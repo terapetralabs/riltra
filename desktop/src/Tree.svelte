@@ -10,10 +10,12 @@
 
   // The window's left panel: notes by zone and folder, then each project and its screens.
   // Every name and number is the core's own; the folders are read from the note paths.
-  let { view, call, hide }: {
+  let { view, call, hide, writing = false }: {
     view: View;
     call: (command: string, args?: Record<string, unknown>) => void;
     hide: () => void;
+    /** A new note is being written: no row stands for it. */
+    writing?: boolean;
   } = $props();
 
   const zones = ["Scratch", "Workspace", "Wiki"];
@@ -37,7 +39,7 @@
   const unfolded = (name: string) => projectFolds[name] ?? view.repo === name;
   // One row is framed: what the middle shows.
   const listed = $derived(view.vault_tree.flatMap((p) => ((of(p)?.notes ?? []) as { path: string }[]).map((n) => n.path)));
-  const current = $derived(notesRow(view, !!status, !!view.vault_path && noteOnScreen(view.vault_path, openZones, closed, listed)));
+  const current = $derived(writing ? null : notesRow(view, !!status, !!view.vault_path && noteOnScreen(view.vault_path, openZones, closed, listed)));
 
   $effect(() => {
     if (view.vault_status.state === "idle") call("vault_show");

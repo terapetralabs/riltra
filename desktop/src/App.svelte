@@ -6,6 +6,8 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import Changes from "./Changes.svelte";
   import Code from "./Code.svelte";
+  import { dirty, held, keeps, newDraft, settle, startEdit, toDisk, type Draft } from "./edit";
+  import Editor from "./Editor.svelte";
   import Icon from "./Icon.svelte";
   import Knowledge from "./Knowledge.svelte";
   import { closesSettings, crumbs, folderCardShown, headingWait, opens, overlays, panelAfterMove, panelShown, projectChange, screenNames, setPanel, type Crumb } from "./nav";
@@ -62,13 +64,151 @@
     await tick();
     settingsDialog?.showModal();
   }
-  const call = (name: string, args?: Record<string, unknown>) =>
-    invoke(name, ["search_notes", "changes"].includes(name) ? {
+  // Every command of the window passes here, so unsaved text is guarded in one place.
+  const call = (name: string, args?: Record<string, unknown>): Promise<boolean> => {
+    // Untracked: an effect that sends a command must not run again on every key typed.
+    const ask = untrack(() => {
+      if (held(name, args, draft)) return true;
+      if (draft && !keeps(name, args)) closeEditor();
+      return false;
+    });
+    if (ask) {
+      guard(() => call(name, args));
+      return Promise.resolve(false);
+    }
+    return invoke(name, ["search_notes", "changes"].includes(name) ? {
       ...args, sourceScreen: view?.screen, sourceRepo: view?.repo, sourceFolder: view?.folder_path, sourceGeneration: view?.navigation_generation,
     } : args).then(
-      () => (problem = ""),
-      (e) => (problem = String(e)),
+      () => ((problem = ""), true),
+      (e) => ((problem = String(e)), false),
     );
+  };
+
+  // The one note being written; the window keeps no other result of its own.
+  let draft = $state<Draft | null>(null);
+  /** Why the last save or reload did not succeed, in the core's words. */
+  let refused = $state("");
+  let saved = $state(false);
+  /** While "Load current version" waits: the number of the note answer on screen before it. */
+  let loading = $state<number | null>(null);
+  /** A command held back until the write on its way is answered. */
+  let later: (() => unknown) | null = null;
+  let question = $state<{ title: string; text: string; yes: string; then: () => void } | null>(null);
+  let questionDialog = $state<HTMLDialogElement>();
+  const unsaved = $derived(!!draft && dirty(draft));
+  const saving = $derived(!!draft && draft.sent !== null);
+
+  function closeEditor() {
+    draft = null;
+    refused = "";
+    saved = false;
+    loading = null;
+    later = null;
+  }
+  async function ask(title: string, text: string, yes: string, then: () => void) {
+    question = { title, text, yes, then };
+    await tick();
+    if (!questionDialog?.open) questionDialog?.showModal();
+  }
+  function answer(yes: boolean) {
+    const then = question?.then;
+    questionDialog?.close();
+    question = null;
+    if (yes) then?.();
+  }
+  function guard(run: () => unknown) {
+    if (!draft || !dirty(draft)) run();
+    else if (draft.sent !== null) later = run;
+    else {
+      ask("Discard unsaved changes?", "The text you typed has not been saved.", "Discard", async () => {
+        closeEditor();
+        await call("set_dirty", { dirty: false });
+        run();
+      });
+    }
+  }
+  // The close button and Alt+F4 are stopped in Rust while the flag is set.
+  const closeWindow = async () => {
+    await call("set_dirty", { dirty: false });
+    windowDo("close");
+  };
+  listen("close-blocked", () => guard(closeWindow));
+  $effect(() => {
+    const value = unsaved;
+    untrack(() => call("set_dirty", { dirty: value }));
+  });
+
+  function edit(note: { path: string; hash: string; content: string }) {
+    closeEditor();
+    draft = startEdit(note);
+    focusLater("#note-text");
+  }
+  function create() {
+    closeEditor();
+    draft = newDraft();
+    focusLater("#note-name");
+  }
+  function done() {
+    guard(() => {
+      closeEditor();
+      focusLater(view?.vault_path ? "#vault-note-title" : "#vault-list-title");
+    });
+  }
+  function save() {
+    if (!view || !draft || !dirty(draft) || draft.sent !== null || loading !== null || busy(view.vault_write)) return;
+    const id = view.vault_write_id + 1;
+    const note = { ...draft.note, content: toDisk(draft.text, draft.original) };
+    draft.sent = id;
+    refused = "";
+    saved = false;
+    call("vault_write", { id, note }).then((ok) => {
+      if (!ok && draft?.sent === id) draft.sent = null;
+    });
+  }
+  function loadCurrent() {
+    ask("Load current version?", "Your unsaved text will be replaced by the file as it is now. Copy it first if you want to keep it.", "Load current version", () => {
+      loading = view?.vault_note.state === "done" ? view.vault_note.list : -1;
+      call("reload");
+    });
+  }
+  const outcome = (panel: View["vault_write"]) => (panel.state === "failed" ? `${panel.error}: ${panel.message}` : (words[panel.state] ?? ""));
+  // A snapshot answers the write, or brings the core's own text of what was saved.
+  $effect(() => {
+    if (!view || !draft) return;
+    const { vault_write_id: id, vault_write: write, vault_note: note } = view;
+    const next = settle(draft, id, write, note);
+    if (next === draft) return;
+    untrack(() => {
+      const answered = draft!.sent !== null && next.sent === null;
+      draft = next;
+      if (!answered) return;
+      saved = write.state === "done";
+      refused = saved ? "" : outcome(write);
+      const run = later;
+      later = null;
+      if (run) guard(run);
+    });
+  });
+  $effect(() => {
+    const note = view?.vault_note;
+    if (!note || loading === null) return;
+    const since = loading;
+    untrack(() => {
+      if (note.state === "done" && note.list !== since) {
+        loading = null;
+        // A cut note would be saved without its end.
+        if (note.data?.truncated) refused = "truncated: true";
+        else if (draft?.note.kind === "update" && note.data?.path === draft.note.path) {
+          draft = startEdit(note.data);
+          refused = "";
+          saved = false;
+        }
+      } else if (["failed", "cancelled", "timed-out"].includes(note.state)) {
+        loading = null;
+        refused = outcome(note);
+      }
+    });
+  });
   listen<View>("view", (e) => show(e.payload)).then(async () => show(await invoke<View | null>("view")));
   listen<string>("problem", (e) => (problem = e.payload));
 
@@ -168,6 +308,12 @@
     return true;
   }
   function shortcut(event: KeyboardEvent) {
+    // Ctrl+S is the editor's, never the webview's "save page".
+    if (draft && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      if (!question && !settings) save();
+      return;
+    }
     // Under the settings dialog there is no page to drive; its keys stay off the webview.
     if (settings) {
       const key = event.key.toLowerCase();
@@ -219,7 +365,9 @@
     const name = screenNames[tab.screen];
     return tab.label ? `${name}: ${tab.label}` : name;
   };
-  const trail = $derived(view ? crumbs(view) : []);
+  const creating = $derived(draft?.note.kind === "create");
+  // A note that is not saved yet has no place of its own.
+  const trail = $derived(!view ? [] : creating ? [{ text: "Notes", to: null }, { text: "New note", to: null }] : crumbs(view));
   // A step of the location that leads back: a project to its Overview, a zone to its list.
   function way(to: NonNullable<Crumb["to"]>) {
     if ("zone" in to) {
@@ -254,6 +402,7 @@
     const code = screen === "changes" ? `Changes ${view.changes.state}. Test candidates ${view.checks.state}.` : screen !== "code" ? "" : view.detail.state !== "idle"
       ? `Definition ${view.detail.state === "done" ? (view.detail.data?.anchors?.[0]?.status ?? "") : view.detail.state}.`
       : view.search.state === "done" ? `${view.search.data?.total ?? 0} results.` : `Search ${view.search.state}.`;
+    if (draft) return saving ? "Saving." : refused || (saved ? "Saved." : "");
     if (vault) {
       const note = view.vault_note;
       if (view.vault_path) {
@@ -275,7 +424,7 @@
   });
 </script>
 
-<svelte:window onkeydown={shortcut} bind:innerWidth={width} />
+<svelte:window onkeydown={shortcut} onbeforeunload={(e) => unsaved && e.preventDefault()} bind:innerWidth={width} />
 
 {#snippet command(text: string)}
   <p class="command">
@@ -328,6 +477,19 @@
   {/if}
 </dialog>
 
+<dialog bind:this={questionDialog} id="question" aria-labelledby="question-title"
+  onclose={() => { if (!questionDialog?.open) question = null; }}>
+  {#if question}
+    <h3 id="question-title">{question.title}</h3>
+    <p>{question.text}</p>
+    <div class="actions end">
+      <!-- svelte-ignore a11y_autofocus -->
+      <button id="question-no" autofocus onclick={() => answer(false)}>Keep editing</button>
+      <button id="question-yes" class="primary" onclick={() => answer(true)}>{question.yes}</button>
+    </div>
+  {/if}
+</dialog>
+
 <Palette bind:this={palette} canNotes={openable} canCode={!!view?.repo && ready}
   search={searchFromDialog} />
 
@@ -337,7 +499,7 @@
 </nav>
 
 {#if view && openable && treeOpen}
-  {#key view.folder_path}<Tree {view} {call} hide={() => showTree(false)} />{/key}
+  {#key view.folder_path}<Tree {view} {call} writing={creating} hide={() => showTree(false)} />{/key}
 {/if}
 
 <div class="content">
@@ -347,7 +509,7 @@
     <div class="tabs-open" role="tablist" aria-label="Open tabs">
     {#each view.tabs as tab, i}
       <span class="tabslot" class:active={i === view.active}>
-        <button id={`wtab-${i}`} role="tab" aria-selected={i === view.active} title={tabTitle(tab)} onclick={() => call("tab_select", { index: i })}><Icon name={tab.screen} /><bdi>{tab.label ?? tabTitle(tab)}</bdi></button>
+        <button id={`wtab-${i}`} role="tab" aria-selected={i === view.active} title={tabTitle(tab)} onclick={() => call("tab_select", { index: i })}><Icon name={tab.screen} /><bdi>{creating && i === view.active ? "New note" : (tab.label ?? tabTitle(tab))}</bdi></button>
         {#if view.tabs.length > 1}
           <button id={`wtab-close-${i}`} class="icon" title="Close tab (Ctrl+W)" aria-label={`Close ${tabTitle(tab)}`} onclick={() => closeTab(i)}><Icon name="close" /></button>
         {/if}
@@ -402,9 +564,16 @@
 {/if}
 
 <div class="tabarea" class:no-details={!detailsOpen} class:overlay={overlays(width)}>
-{#if view && vault}
+{#if view && draft}
+  <!-- Before any screen: text that is typed is never off the page without being asked about. -->
   <main id="workspace" tabindex="-1">
-    {#key view.folder_path}<Vault {view} {call} />{/key}
+    <div class="vault"><section class="v-main" aria-label="Note editor">
+      <Editor bind:draft {view} {refused} busy={saving || loading !== null} {saving} {save} {done} {loadCurrent} />
+    </section></div>
+  </main>
+{:else if view && vault}
+  <main id="workspace" tabindex="-1">
+    {#key view.folder_path}<Vault {view} {call} {edit} {create} />{/key}
   </main>
 {:else if view && ready}
   {#if block}

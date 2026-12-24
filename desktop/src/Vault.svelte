@@ -4,13 +4,15 @@
   import Side from "./Side.svelte";
   import Waiting from "./Waiting.svelte";
   import type { Panel, View } from "./types";
-  import { fields, focusLater, incomplete, shown, stepRows } from "./words";
+  import { busy, fields, focusLater, incomplete, shown, stateWords, stepRows } from "./words";
 
   // The notes as the core lists them, or the one being read and what the core says about it.
-  // Read only. Note text is shown as text, and every value is the core's own.
-  let { view, call }: {
+  // Note text is shown as text, and every value is the core's own; writing is the editor's.
+  let { view, call, edit, create }: {
     view: View;
     call: (command: string, args?: Record<string, unknown>) => void;
+    edit: (note: { path: string; hash: string; content: string }) => void;
+    create: () => void;
   } = $props();
 
   const of = (p: Panel) => (p.state === "done" ? (p.data as any) : null);
@@ -55,12 +57,24 @@
 <div class="vault">
   <section class="v-main" aria-label={view.vault_path ? "Note" : "Notes"}>
     <div class="v-read">
-      {#if missing}
-        <Waiting panel={view.vault_status} name="vaultstatus" label="Notes" {call} />
+      {#if missing && view.vault_status.state === "failed"}
+        <h2 id="vault-list-title" tabindex="-1">Notes</h2>
+        <p id="vaultstatus-state" class="err">{view.vault_status.error}: {view.vault_status.message}</p>
+        <!-- A closed folder picker sends nothing back: only a write on its way disables this. -->
+        <div class="actions">
+          <button id="vault-create" class="primary" disabled={busy(view.vault_write)}
+            onclick={() => call("vault_init", { id: view.vault_write_id + 1 })}>Create vault…</button>
+        </div>
+        {#if view.vault_write.state === "failed"}
+          <p class="refusal err" role="alert">{view.vault_write.error}: {view.vault_write.message}</p>
+        {:else if view.vault_write.state !== "idle" && view.vault_write.state !== "done"}
+          <p class="muted">{stateWords[view.vault_write.state]}</p>
+        {/if}
       {:else if !view.vault_path}
         <h2 id="vault-list-title" tabindex="-1">
           {#if query.text}Search: <bdi>{query.text}</bdi>{:else}{query.zone ?? "All zones"}{#if query.project}{" · "}<bdi>{query.project}</bdi>{/if}{/if}
         </h2>
+        <div class="actions"><button id="note-new" class="primary" onclick={create}>New note</button></div>
         {#if !listing}
           <Waiting panel={view.vault_list} name="vaultlist" label="Notes" {call} retry={again("vaultlist")} />
         {:else}
@@ -90,6 +104,9 @@
       {:else}
         <h2 id="vault-note-title" tabindex="-1">{#if note}<bdi>{note.title}</bdi>{:else}Note{/if}</h2>
         {#if note}
+          {#if !note.truncated}
+            <div class="actions"><button id="note-edit" class="primary" onclick={() => edit(note)}>Edit</button></div>
+          {/if}
           {@render raisedList(undefined, true)}
           <div id="vault-content" class="note-text" dir="auto">{note.content}</div>
         {:else}

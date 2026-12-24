@@ -351,10 +351,15 @@ fn tab_move(app: State<'_, App>, from: usize, to: usize) -> Result<(), String> {
     send(&app, Cmd::TabMove { from, to })
 }
 
+/// Whether the window holds text that closing it would lose.
+fn unsaved(app: &App) -> bool {
+    app.dirty.load(Ordering::Relaxed)
+}
+
 /// Save the choice, then switch. A choice that cannot be saved is not applied.
 fn apply(app: &App, chosen: Option<PathBuf>) -> Result<(), String> {
     // The picker goes around the window, so its draft is guarded here.
-    if app.dirty.load(Ordering::Relaxed) {
+    if unsaved(app) {
         return Err("save or discard the note first".into());
     }
     let preference = {
@@ -400,6 +405,11 @@ fn vault_init(handle: AppHandle, id: u64) {
             let _ = after.emit("problem", e);
         }
     });
+}
+
+#[tauri::command]
+fn set_dirty(app: State<'_, App>, dirty: bool) {
+    app.dirty.store(dirty, Ordering::Relaxed);
 }
 
 /// Stop the sidecar, wait for it, then remove this instance's temp folder.
@@ -457,13 +467,19 @@ fn main() {
             choose_folder,
             use_default,
             vault_write,
-            vault_init
+            vault_init,
+            set_dirty
         ])
         .setup(|app| Ok(start(app.handle())?))
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let handle = window.app_handle().clone();
+                // The window asks its reader, then closes again.
+                if unsaved(&handle.state::<App>()) {
+                    let _ = handle.emit("close-blocked", ());
+                    return;
+                }
                 tauri::async_runtime::spawn(async move {
                     shut_down(&handle).await;
                     handle.exit(0);
@@ -477,6 +493,14 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_with_unsaved_text_is_not_closed() {
+        let app = App::default();
+        assert!(!unsaved(&app));
+        app.dirty.store(true, Ordering::Relaxed);
+        assert!(unsaved(&app));
+    }
 
     #[test]
     fn a_folder_is_not_changed_under_unsaved_text() {

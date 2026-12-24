@@ -77,6 +77,9 @@ export interface View {
   vault_path: string | null;
   vault_note: Panel;
   vault_links: Panel;
+  /** The one write to the vault: its outcome, and the id the window sent with it. */
+  vault_write: Panel;
+  vault_write_id: number;
   /** The window's tabs; `label` is what its place was asked about. */
   tabs: { screen: View["screen"]; label: string | null }[];
   active: number;

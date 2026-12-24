@@ -93,7 +93,7 @@
   let loading = $state<number | null>(null);
   /** A command held back until the write on its way is answered. */
   let later: (() => unknown) | null = null;
-  let question = $state<{ title: string; text: string; yes: string; then: () => void } | null>(null);
+  let question = $state<{ title: string; text: string; yes: string; no: string; then: () => void } | null>(null);
   let questionDialog = $state<HTMLDialogElement>();
   const unsaved = $derived(!!draft && dirty(draft));
   const saving = $derived(!!draft && draft.sent !== null);
@@ -105,8 +105,8 @@
     loading = null;
     later = null;
   }
-  async function ask(title: string, text: string, yes: string, then: () => void) {
-    question = { title, text, yes, then };
+  async function ask(title: string, text: string, yes: string, then: () => void, no = "Keep editing") {
+    question = { title, text, yes, no, then };
     await tick();
     if (!questionDialog?.open) questionDialog?.showModal();
   }
@@ -147,6 +147,14 @@
     closeEditor();
     draft = newDraft();
     focusLater("#note-name");
+  }
+  // The hash is the one of the text on screen when asked: a newer file is refused.
+  function move(note: { path: string; title: string; zone: string; hash: string }, to: string) {
+    ask(`Move this note to ${to}?`, `${note.title}: ${note.zone} to ${to}`, "Move", () => {
+      if (!view) return;
+      call("vault_write", { id: view.vault_write_id + 1, note: { kind: "move", path: note.path, expected_hash: note.hash, to } });
+      focusLater("#vault-note-title");
+    }, "Cancel");
   }
   function done() {
     guard(() => {
@@ -484,7 +492,7 @@
     <p>{question.text}</p>
     <div class="actions end">
       <!-- svelte-ignore a11y_autofocus -->
-      <button id="question-no" autofocus onclick={() => answer(false)}>Keep editing</button>
+      <button id="question-no" autofocus onclick={() => answer(false)}>{question.no}</button>
       <button id="question-yes" class="primary" onclick={() => answer(true)}>{question.yes}</button>
     </div>
   {/if}
@@ -573,7 +581,7 @@
   </main>
 {:else if view && vault}
   <main id="workspace" tabindex="-1">
-    {#key view.folder_path}<Vault {view} {call} {edit} {create} />{/key}
+    {#key view.folder_path}<Vault {view} {call} {edit} {create} {move} />{/key}
   </main>
 {:else if view && ready}
   {#if block}

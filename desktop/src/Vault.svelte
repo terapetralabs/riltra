@@ -8,16 +8,19 @@
 
   // The notes as the core lists them, or the one being read and what the core says about it.
   // Note text is shown as text, and every value is the core's own; writing is the editor's.
-  let { view, call, edit, create }: {
+  let { view, call, edit, create, move }: {
     view: View;
     call: (command: string, args?: Record<string, unknown>) => void;
     edit: (note: { path: string; hash: string; content: string }) => void;
     create: () => void;
+    move: (note: { path: string; title: string; zone: string; hash: string }, to: string) => void;
   } = $props();
 
   const of = (p: Panel) => (p.state === "done" ? (p.data as any) : null);
   const note = $derived(of(view.vault_note));
   const links = $derived(of(view.vault_links));
+  const history = $derived(of(view.vault_history));
+  const zones = ["Scratch", "Workspace", "Wiki"];
   const missing = $derived(view.vault_status.state === "failed" && view.vault_status.error === "vault_missing");
 
   const listing = $derived(of(view.vault_list));
@@ -54,6 +57,15 @@
   {/if}
 {/snippet}
 
+<!-- A write's refusal or wait, in the core's words. -->
+{#snippet written()}
+  {#if view.vault_write.state === "failed"}
+    <p class="refusal err" role="alert">{view.vault_write.error}: {view.vault_write.message}</p>
+  {:else if view.vault_write.state !== "idle" && view.vault_write.state !== "done"}
+    <p class="muted">{stateWords[view.vault_write.state]}</p>
+  {/if}
+{/snippet}
+
 <div class="vault">
   <section class="v-main" aria-label={view.vault_path ? "Note" : "Notes"}>
     <div class="v-read">
@@ -65,11 +77,7 @@
           <button id="vault-create" class="primary" disabled={busy(view.vault_write)}
             onclick={() => call("vault_init", { id: view.vault_write_id + 1 })}>Create vault…</button>
         </div>
-        {#if view.vault_write.state === "failed"}
-          <p class="refusal err" role="alert">{view.vault_write.error}: {view.vault_write.message}</p>
-        {:else if view.vault_write.state !== "idle" && view.vault_write.state !== "done"}
-          <p class="muted">{stateWords[view.vault_write.state]}</p>
-        {/if}
+        {@render written()}
       {:else if !view.vault_path}
         <h2 id="vault-list-title" tabindex="-1">
           {#if query.text}Search: <bdi>{query.text}</bdi>{:else}{query.zone ?? "All zones"}{#if query.project}{" · "}<bdi>{query.project}</bdi>{/if}{/if}
@@ -104,9 +112,14 @@
       {:else}
         <h2 id="vault-note-title" tabindex="-1">{#if note}<bdi>{note.title}</bdi>{:else}Note{/if}</h2>
         {#if note}
-          {#if !note.truncated}
-            <div class="actions"><button id="note-edit" class="primary" onclick={() => edit(note)}>Edit</button></div>
-          {/if}
+          <div class="actions">
+            {#if !note.truncated}<button id="note-edit" class="primary" onclick={() => edit(note)}>Edit</button>{/if}
+            <span class="grow"></span>
+            {#each zones.filter((zone) => zone !== note.zone) as to}
+              <button id={`note-move-${to}`} disabled={busy(view.vault_write)} onclick={() => move(note, to)}>Move to {to}</button>
+            {/each}
+          </div>
+          {@render written()}
           {@render raisedList(undefined, true)}
           <div id="vault-content" class="note-text" dir="auto">{note.content}</div>
         {:else}
@@ -117,7 +130,7 @@
   </section>
 
   {#if view.vault_path}
-    <Side extra="v-detail" label="Details" tabs>
+    <Side extra="v-detail" label="Details" tabs history>
       {#snippet head()}{@render raisedList("vault-warnings")}{/snippet}
       {#snippet children(tab)}
         {#if tab === "connections"}
@@ -146,6 +159,24 @@
             <p class="muted">complete: {links.complete} · omitted: {links.omitted}</p>
           {:else}
             <Waiting panel={view.vault_links} name="vaultlinks" label="Links" {call} retry={again("vaultlinks")} />
+          {/if}
+        {:else if tab === "history"}
+          {#if history}
+            {#if !history.latest_matches}<p class="warn">latest_matches: false</p>{/if}
+            <ul class="v-history">
+              {#each history.entries as entry}
+                <li>
+                  <strong>{entry.action}</strong> <span class="muted v-small">{new Date(entry.at_unix * 1000).toLocaleString()}</span>
+                  <div class="mono v-small">{#if entry.from_path}<bdi>{entry.from_path}</bdi>{" → "}{/if}<bdi>{entry.path}</bdi></div>
+                  <div class="muted v-small">writer: {entry.writer}{entry.origin ? ` · origin: ${entry.origin}` : ""}</div>
+                </li>
+              {:else}
+                <li class="muted">No history returned.</li>
+              {/each}
+            </ul>
+            {#if history.truncated}<p class="warn">truncated: true</p>{/if}
+          {:else}
+            <Waiting panel={view.vault_history} name="vaulthistory" label="History" {call} retry={again("vaulthistory")} />
           {/if}
         {:else if note}
           <dl class="v-facts">

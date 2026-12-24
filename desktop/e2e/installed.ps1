@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Install the package, drive the first flow in the installed app with fixtures of its own,
-# check that nothing it read changed, then uninstall. PowerShell 7, a normal user, a
+# check that nothing it only read changed, then uninstall. PowerShell 7, a normal user, a
 # terminal that sees the real %LOCALAPPDATA% and HKCU.
 #   -Installer  the NSIS setup to test
 #   -Work       a folder that does not exist yet; fixtures and the transcript go there
@@ -11,7 +11,7 @@ param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][string]$Work,
     [Parameter(Mandatory)][string]$Shim,
-    [string]$CoreSha = '26916caf9eba7cdc46ae7c8c1b973def23d4358a96ef91ba135fd37b5d570e11',
+    [string]$CoreSha = '90306cb3e0c4200746eb8d1be31a48ee43a3124345989a030f339e3f011055f6',
     [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
@@ -160,9 +160,8 @@ Add-Type -Namespace W -Name U -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] public static extern IntPtr SendText(IntPtr window, int message, IntPtr w, string l);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, int message, IntPtr w, IntPtr l);
 '@
-function Choose-Folder($app, $path) {
-    Open-Settings
-    Click 'choose'
+# Name a folder in the picker the app has just opened.
+function Pick-Folder($app, $path) {
     $A = [Windows.Automation.AutomationElement]
     $scope = [Windows.Automation.TreeScope]
     function Cond($property, $value) { [Windows.Automation.PropertyCondition]::new($property, $value) }
@@ -186,6 +185,11 @@ function Choose-Folder($app, $path) {
     if (-not $box) { throw 'no folder name box in the dialog' }
     $null = [W.U]::SendText($box, 0x000C, [IntPtr]::Zero, $path)           # WM_SETTEXT
     $null = [W.U]::PostMessage([W.U]::GetDlgItem($hwnd, 1), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)  # BM_CLICK
+}
+function Choose-Folder($app, $path) {
+    Open-Settings
+    Click 'choose'
+    Pick-Folder $app $path
     if (-not (Wait-Until { if ((Folder-Text 'folder-path') -eq $path) { $true } } 15)) { throw "the app did not take the folder $path" }
 }
 
@@ -332,7 +336,7 @@ try {
     $i = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
     $core = Join-Path $install 'riltra-core.exe'
     Check 'installed per user' ($i.ExitCode -eq 0 -and (Test-Path $core)) $install
-    Check 'installed core is the released v0.5.0 binary' ((Sha $core) -eq $CoreSha) (Sha $core)
+    Check 'installed core is the released v0.6.0 binary' ((Sha $core) -eq $CoreSha) (Sha $core)
     Get-ChildItem $install -File | ForEach-Object { Note "installed $($_.Name) sha256=$(Sha $_.FullName)" }
 
     # The bundler patches the executable, so the release gate reads this installed copy.
@@ -442,7 +446,7 @@ try {
     Choose-Folder $app $empty
     Check 'empty registry : "No registered repositories"' (Wait-Folder 'folder-state' 'No registered repositories') (Folder-Text 'folder-state')
     Check 'empty registry : differs from the missing folder' ((Folder-Text 'folder-state') -notmatch 'unavailable')
-    Check 'empty registry : active folder, source and core version shown' ((Folder-Text 'folder-path') -eq $empty -and (Folder-Text 'folder-origin') -eq 'Saved choice' -and (Folder-Text 'folder') -match 'riltra 0\.5\.0') ((Folder-Text 'folder') -replace '\s+', ' ')
+    Check 'empty registry : active folder, source and core version shown' ((Folder-Text 'folder-path') -eq $empty -and (Folder-Text 'folder-origin') -eq 'Saved choice' -and (Folder-Text 'folder') -match 'riltra 0\.6\.0') ((Folder-Text 'folder') -replace '\s+', ' ')
     Close-Settings
     Check 'empty registry without a vault : the folder card with Choose folder is on the page' ([bool](Wait-Until { if (Page-Eval "!!document.querySelector('.content #folder.card #choose')?.checkVisibility()") { $true } })) (Text 'folder-state')
 
@@ -722,6 +726,7 @@ try {
 
     # --- the Vault view, on a vault of its own (vault.ps1) -------------------------------------
     Test-Vault
+    Test-VaultWrite
     Stop-Watch
 
     if ($Offline) { Check 'offline : the network was still cut when the app checks ended' (-not (Reachable)) }

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # The Vault view in the installed app, by keyboard: no vault, zones and projects, a note
-# as plain text, links and backlinks, search, pages, and nothing written. Dot-sourced by
-# installed.ps1, after ui.ps1 (Key, Tab-To, Has, Search-Dialog).
+# as plain text, links and backlinks, search, pages, and nothing written by reading. Then
+# writing, on a second vault: create, save, move, history and unsaved text. Dot-sourced by
+# installed.ps1, after ui.ps1 (Key, Tab-To, Has, Search-Dialog, Side-Tab).
 # The expected values are what the installed core answers for the same vault.
 
 Add-Type -Namespace W -Name In -MemberDefinition @'
@@ -62,6 +63,13 @@ projects: pilot
 '@ -replace "`r`n", "`n")
 }
 
+# Keyboard only: reach the control, then press it. $at names the caller's section.
+function Use($name, $test) {
+    $reached = Tab-To $test 200
+    Check "$at : Tab reaches $name" $reached (Focused)
+    if ($reached) { Key 'Enter' }
+}
+
 function Test-Vault {
     $at = 'vault'
     $script:noOutline = @()
@@ -76,12 +84,6 @@ function Test-Vault {
         $want = @($answer.notes.path) -join "`n"
         $same = [bool]$want -and [bool](Wait-Until { if ((Rows $ids) -ceq $want) { $true } })
         Check "$at : $name" $same ("{0} rows, core {1}" -f @((Rows $ids) -split "`n" | Where-Object { $_ }).Count, @($answer.notes).Count)
-    }
-    # Keyboard only: reach the control, then press it.
-    function Use($name, $test) {
-        $reached = Tab-To $test 200
-        Check "$at : Tab reaches $name" $reached (Focused)
-        if ($reached) { Key 'Enter' }
     }
     function Opened($answer) {
         $title = ConvertTo-Json $answer.title; $text = ConvertTo-Json $answer.content
@@ -211,4 +213,146 @@ function Test-Vault {
     Add-Content (Join-Path $notes 'Scratch\Ganda.md') 'planted'
     $seen = @(Changed $after (Snapshot $notes, $vh))
     Check "$at : control, one changed note is detected" (($seen -join ',') -eq (Join-Path $notes 'Scratch\Ganda.md')) ($seen -join ' ')
+}
+
+# Type over everything in a field of the page.
+function Set-Field($id, [string]$text) {
+    $null = Page-Eval "(() => { const e = document.getElementById('$id'); e.focus(); e.select(); return true })()"
+    $null = Page-Send 'Input.insertText' @{ text = $text }
+}
+
+# Writing, on a vault the app makes itself. Its folders are under $extra: no "nothing
+# changed" comparison covers them, and every other comparison stays as it was.
+function Test-VaultWrite {
+    $at = 'vault write'
+    $wh = Join-Path $extra 'write-home'; $wn = Join-Path $extra 'write-notes'
+    New-Item -ItemType Directory $wh, $wn | Out-Null
+    @{ data_folder = $wh } | ConvertTo-Json | Set-Content (Join-Path $data 'preference.json')
+
+    function On-Disk($path) { $f = Join-Path $wn $path; if (Test-Path -LiteralPath $f) { [IO.File]::ReadAllText($f) } }
+    function Wait-Disk($path, $text) { [bool](Wait-Until { if ((On-Disk $path) -ceq $text) { $true } }) }
+    function Typed($text) { Has "document.getElementById('note-text')?.value === $(ConvertTo-Json $text)" }
+    function Asked($title) { Has "document.getElementById('question')?.open && document.getElementById('question-title').textContent === $(ConvertTo-Json $title)" }
+    function Saved { Has "document.getElementById('note-text') && !document.getElementById('note-unsaved') && document.getElementById('note-save').disabled" }
+    function Start-Writer {
+        $app = Start-App $null
+        $scale = [W.V]::GetDpiForWindow($app.MainWindowHandle) / 96
+        $null = [W.V]::SetWindowPos($app.MainWindowHandle, [IntPtr]::Zero, 20, 20, [int](1400 * $scale), [int](900 * $scale), 4)
+        $app
+    }
+    function Open-Note($path) {
+        $title = ConvertTo-Json $path
+        $null = Has "[...document.querySelectorAll('[id^=vault-row-]')].some(e => e.title === $title)"
+        Use "the row $path" "e.id.startsWith('vault-row-') && e.title === $title"
+    }
+    function Edit-Note($path) {
+        Open-Note $path
+        Use 'Edit' "e.id === 'note-edit'"
+        $null = Has "document.getElementById('note-text')"
+    }
+    function Type-Unsaved($text) {
+        Set-Field 'note-text' $text
+        $null = Has "document.getElementById('note-unsaved')"
+        # The mark shows before the flag the window's close button reads has arrived.
+        Start-Sleep -Milliseconds 300
+    }
+    function New-Note($name, $text) {
+        Use 'New note' "e.id === 'note-new'"
+        $null = Has "document.getElementById('note-name')"
+        Set-Field 'note-name' $name
+        Set-Field 'note-text' $text
+        Key 's' 2
+        Check "$at : the new note $name is saved as typed" ((Wait-Disk "Scratch/$name.md" $text) -and (Saved)) (Text 'note-refused')
+        Use 'Done' "e.id === 'note-done'"
+        Use 'All zones' "e.id === 'zone-all'"
+    }
+
+    $env:RILTRA_HOME = $wh
+    $app = Start-Writer
+
+    # --- the first vault, from the app ---
+    Use 'Notes' "e.id === 'nav-vault'"
+    Check "$at : control, there is no vault yet" (Wait-Text 'vaultstatus-state' '^vault_missing: ') (Text 'vaultstatus-state')
+    Use 'Create vault' "e.id === 'vault-create'"
+    Pick-Folder $app $wn
+    $shown = Has "document.getElementById('note-new') && document.getElementById('vault-path')?.textContent === $(ConvertTo-Json $wn)"
+    $zones = @('Scratch', 'Workspace', 'Wiki' | Where-Object { Test-Path (Join-Path $wn $_) })
+    Check "$at : the vault is made in the picked folder and shown" ($shown -and $zones.Count -eq 3) "$(Text 'vault-path') : $($zones -join ',')"
+
+    # --- new notes, saved ---
+    $naik = "---`nprojects: e2e`n---`n`n# Naik`n`n[[Tujuan]]`n"
+    New-Note 'Tujuan' "# Tujuan`n"
+    New-Note 'Naik' $naik
+
+    # --- a CRLF note, written outside, stays CRLF ---
+    $crlf = Join-Path $wn 'Scratch\crlf.md'
+    [IO.File]::WriteAllText($crlf, "# Baris`r`n`r`nsatu`r`n")
+    Use 'Reload data' "e.id === 'reload'"
+    Edit-Note 'Scratch/crlf.md'
+    Set-Field 'note-text' "# Baris`n`nsatu`ndua`n"
+    Key 's' 2
+    Check "$at : a CRLF note stays CRLF" ((Wait-Disk 'Scratch/crlf.md' "# Baris`r`n`r`nsatu`r`ndua`r`n") -and (Saved)) (ConvertTo-Json (On-Disk 'Scratch/crlf.md'))
+
+    # --- changed outside while being edited: refused, nothing lost, and a way out ---
+    $mine = "# Baris`n`nketikan saya`n"
+    $theirs = "# Baris`r`n`r`ndari luar`r`n"
+    Type-Unsaved $mine
+    [IO.File]::WriteAllText($crlf, $theirs)
+    Key 's' 2
+    $refusal = "hash_mismatch: 'Scratch/crlf.md' was changed somewhere else; load the latest version first"
+    Check "$at : a save over an outside edit is refused in the core's words" (Has "document.getElementById('note-refused')?.innerText.startsWith($(ConvertTo-Json $refusal))") (Text 'note-refused')
+    Check "$at : the typed text is kept and the file is untouched" ((Typed $mine) -and (On-Disk 'Scratch/crlf.md') -ceq $theirs)
+    Use 'Load current version' "e.id === 'note-load'"
+    Check "$at : loading asks first" (Asked 'Load current version?')
+    Use 'Load current version, confirmed' "e.id === 'question-yes'"
+    Check "$at : the file's text is loaded" ((Typed "# Baris`n`ndari luar`n") -and (Has "!document.getElementById('note-refused')"))
+
+    # --- unsaved text is asked about before the page is left ---
+    $draft = "# Baris`n`nbelum disimpan`n"
+    Type-Unsaved $draft
+    Use 'All zones' "e.id === 'zone-all'"
+    Check "$at : leaving the page asks first" (Asked 'Discard unsaved changes?')
+    Use 'Keep editing' "e.id === 'question-no'"
+    Check "$at : Keep editing keeps the page and the text" ((Has "!document.getElementById('question').open") -and (Typed $draft))
+    Use 'All zones' "e.id === 'zone-all'"
+    $null = Asked 'Discard unsaved changes?'
+    Use 'Discard' "e.id === 'question-yes'"
+    Check "$at : Discard leaves the editor and writes nothing" ((Has "!document.getElementById('note-text') && document.getElementById('vault-rows')") -and (On-Disk 'Scratch/crlf.md') -ceq $theirs)
+
+    # --- and before the window closes ---
+    Edit-Note 'Scratch/crlf.md'
+    Type-Unsaved $draft
+    $null = $app.CloseMainWindow()
+    Check "$at : closing the window asks first" ((Asked 'Discard unsaved changes?') -and (Get-Process -Id $app.Id -ErrorAction SilentlyContinue))
+    Use 'Keep editing' "e.id === 'question-no'"
+    Check "$at : the window stays with the text" (Typed $draft)
+    $below = @(Tree $app.Id $app.StartTime)
+    $null = $app.CloseMainWindow()
+    $null = Asked 'Discard unsaved changes?'
+    # Clicked from a timer: the page is gone before a key press could be let go.
+    $null = Page-Eval "setTimeout(() => document.getElementById('question-yes').click(), 200); true"
+    $gone = Wait-Until { if (-not (Get-Process -Id $app.Id -ErrorAction SilentlyContinue) -and -not (Alive $below)) { $true } } 30
+    Check "$at : Discard then closes the app and its sidecar, writing nothing" ($gone -and (On-Disk 'Scratch/crlf.md') -ceq $theirs) $app.Id
+
+    # --- up to Wiki and down again, and the history of it ---
+    $app = Start-Writer
+    Use 'Notes' "e.id === 'nav-vault'"
+    Open-Note 'Scratch/Naik.md'
+    foreach ($to in 'Workspace', 'Wiki', 'Scratch') {
+        $null = Has "document.getElementById('note-move-$to') && !document.getElementById('note-move-$to').disabled"
+        Use "Move to $to" "e.id === 'note-move-$to'"
+        Check "$at : the move to $to is asked about" (Asked "Move this note to $($to)?")
+        Use 'Move' "e.id === 'question-yes'"
+        $landed = Wait-Disk "$to/Naik.md" $naik
+        $copies = @('Scratch', 'Workspace', 'Wiki' | Where-Object { Test-Path (Join-Path $wn "$_\Naik.md") })
+        $follows = Has "document.getElementById('vault-content') && !document.getElementById('note-move-$to') && document.querySelectorAll('[id^=note-move-]').length === 2"
+        Check "$at : the note moves to $to with its text, and the window follows" ($landed -and ($copies -join ',') -ceq $to -and $follows) "copies: $($copies -join ',')"
+    }
+    Side-Tab 'history'
+    $want = @((Core-Vault history 'Scratch/Naik.md').entries.action) -join ','
+    $got = "[...document.querySelectorAll('.v-history li strong')].map(e => e.textContent).join(',')"
+    Check "$at : the history the core keeps is shown" (@($want -split ',').Count -eq 4 -and (Has "$got === $(ConvertTo-Json $want)")) "$(Page-Eval $got) / core $want"
+    Shot 'vault-4-history'
+    Close-App $app
+    $env:RILTRA_HOME = $null
 }

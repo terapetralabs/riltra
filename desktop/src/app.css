@@ -25,7 +25,7 @@ header {
   padding: 8px 16px; background: var(--chrome); border-bottom: 1px solid var(--line);
 }
 .grow { flex: 1; }
-button, select, input { font: inherit; color: var(--text); background: var(--canvas); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; }
+button, select, input, textarea { font: inherit; color: var(--text); background: var(--canvas); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; }
 button:disabled, select:disabled, input:disabled { color: var(--disabled); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 main, .card { padding: 16px; }
@@ -118,6 +118,7 @@ header .crumbs button:focus-visible { outline-offset: -2px; }
 .v-warnings { margin: 8px 0; }
 .v-detail summary { cursor: pointer; margin-top: 16px; }
 .v-facts { grid-template-columns: fit-content(60%) minmax(0, 1fr); gap: 2px 8px; margin-top: 8px; }
+.v-history li { border-bottom: 1px solid var(--line); padding: 6px 0; }
 .v-pages { display: flex; gap: 4px; margin: 4px 0; }
 /* Every view: one page in the middle and its details beside it. Each scrolls by itself. */
 .cols { flex: 1; min-height: 240px; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-auto-flow: column; grid-auto-columns: 280px; }
@@ -179,12 +180,25 @@ header .crumbs button:focus-visible { outline-offset: -2px; }
 .tree .v-row bdi { flex: 1; }
 .notice { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .grow-left { margin-left: auto; }
-#palette, #settings-dialog { width: min(38em, 90vw); margin-top: 12vh; padding: 8px; color: var(--text); background: var(--panel); border: 1px solid var(--accent); border-radius: 6px; }
+#palette, #settings-dialog, #question { width: min(38em, 90vw); margin-top: 12vh; padding: 8px; color: var(--text); background: var(--panel); border: 1px solid var(--accent); border-radius: 6px; }
 #settings-dialog { max-height: 76vh; overflow: auto; padding: 16px; }
 #close-settings { float: right; }
 #palette form { flex-wrap: nowrap; }
 #palette input { flex: 1; min-width: 0; }
-#palette::backdrop, #settings-dialog::backdrop { background: rgb(0 0 0 / 0.4); }
+#palette::backdrop, #settings-dialog::backdrop, #question::backdrop { background: rgb(0 0 0 / 0.4); }
 .when-closed { display: none; }
 .no-details .when-closed { display: block; }
+/* Writing a note: the editor fills the page, its text takes what is left. */
+.v-read.editing { box-sizing: border-box; height: 100%; display: flex; flex-direction: column; padding-bottom: 16px; }
+.editing textarea { box-sizing: border-box; flex: 1; min-height: 14em; width: 100%; resize: none; font-family: ui-monospace, Consolas, monospace; line-height: 1.5; }
+.v-read h2 { overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 12px; }
+.actions.end { justify-content: flex-end; margin: 16px 0 0; }
+button.primary:not(:disabled) { border-color: var(--accent); background: #12443e; }
+.fields { display: flex; flex-wrap: wrap; gap: 12px; margin: 0 0 8px; }
+.fields label { display: flex; gap: 6px; align-items: center; }
+.refusal { border: 1px solid var(--err); border-radius: 4px; padding: 8px 10px; margin: 0 0 12px; overflow-wrap: anywhere; }
+.refusal .actions { margin: 8px 0 0; }
+#question { width: min(30em, 92vw); margin-top: 18vh; padding: 16px; }
+#question h3 { font-size: 14px; margin: 0 0 8px; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

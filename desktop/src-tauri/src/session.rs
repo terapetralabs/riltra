@@ -45,6 +45,9 @@ pub enum Target {
     VaultList,
     VaultNote,
     VaultLinks,
+    VaultHistory,
+    /// The one write to the vault; navigation never drops it.
+    VaultWrite,
 }
 
 /// Which change `changes` and `checks` describe.
@@ -201,6 +204,101 @@ pub struct VaultQuery {
     pub offset: u64,
 }
 
+/// A note to write, as the window sends it.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum NoteWrite {
+    Create {
+        zone: String,
+        name: String,
+        content: String,
+    },
+    Update {
+        path: String,
+        expected_hash: String,
+        content: String,
+    },
+    Move {
+        path: String,
+        expected_hash: String,
+        to: String,
+    },
+}
+
+/// A move whose answer never came: the note is at one of these two paths.
+struct LostMove {
+    from: String,
+    to: String,
+    /// The old path was not found, and the new one is being read.
+    tried: bool,
+}
+
+/// What a read of the note says about such a move.
+#[derive(Debug, PartialEq)]
+enum Found {
+    /// No news: asked again later.
+    Wait,
+    /// The move did not land, or another note is on screen.
+    Forget,
+    TryNew,
+    Arrived,
+    BackToOld,
+}
+
+impl LostMove {
+    /// `answer` is the read of `path`: `Err` holds the refusal's code.
+    fn read(&self, path: &str, answer: Result<(), &str>) -> Found {
+        let asked = if self.tried { &self.to } else { &self.from };
+        match answer {
+            _ if path != asked.as_str() => Found::Forget,
+            Ok(()) if self.tried => Found::Arrived,
+            Ok(()) => Found::Forget,
+            Err("not_found") if self.tried => Found::BackToOld,
+            Err("not_found") => Found::TryNew,
+            Err(_) => Found::Wait,
+        }
+    }
+}
+
+/// The write waiting for its answer: the call, and what it may change.
+struct Write {
+    tool: &'static str,
+    args: Value,
+    of: Wrote,
+}
+
+enum Wrote {
+    /// `sent` is the place it was asked on; the new note opens only if that is still shown.
+    Create {
+        zone: String,
+        sent: u64,
+    },
+    Update {
+        path: String,
+    },
+    Move {
+        from: String,
+        /// The zone it goes to.
+        to: String,
+    },
+    Init,
+}
+
+/// The note on screen before a save: the counts and tree are asked again only if these differ.
+struct Reread {
+    path: String,
+    before: Option<(Value, Value)>,
+}
+
+fn waiting(panel: &Panel) -> bool {
+    matches!(panel, Panel::Queued | Panel::Loading)
+}
+
+fn zone_of(name: &str) -> Option<usize> {
+    let zone = name.split('/').next()?;
+    ZONES.iter().position(|z| *z == zone)
+}
+
 /// Page sizes of a knowledge list, tried in turn while an answer is too large to read.
 const LADDER: [u64; 3] = [50, 8, 1];
 
@@ -322,7 +420,7 @@ pub enum Place {
 }
 
 /// Every panel that belongs to the place a tab shows.
-const OF_TAB: [Target; 15] = [
+const OF_TAB: [Target; 16] = [
     Target::Status,
     Target::Map,
     Target::Search,
@@ -338,7 +436,11 @@ const OF_TAB: [Target; 15] = [
     Target::Inbound,
     Target::VaultNote,
     Target::VaultLinks,
+    Target::VaultHistory,
 ];
+
+/// The open vault note and what the core says about it.
+const OF_VAULT_NOTE: [Target; 3] = [Target::VaultNote, Target::VaultLinks, Target::VaultHistory];
 
 /// The tree of each zone, in `ZONES` order.
 const TREES: [Target; 3] = [Target::TreeScratch, Target::TreeWorkspace, Target::TreeWiki];
@@ -347,7 +449,7 @@ const TREE_PAGE: usize = 1000;
 const TREE_MAX: usize = 2000;
 
 /// The vault is global: its panels do not belong to the repository on screen.
-const OF_VAULT: [Target; 7] = [
+const OF_VAULT: [Target; 9] = [
     Target::TreeScratch,
     Target::TreeWorkspace,
     Target::TreeWiki,
@@ -355,6 +457,8 @@ const OF_VAULT: [Target; 7] = [
     Target::VaultList,
     Target::VaultNote,
     Target::VaultLinks,
+    Target::VaultHistory,
+    Target::VaultWrite,
 ];
 
 const ZONES: [&str; 3] = ["Scratch", "Workspace", "Wiki"];
@@ -456,10 +560,15 @@ pub struct View {
     pub vault_path: Option<String>,
     pub vault_note: Panel,
     pub vault_links: Panel,
+    /// What the core recorded about the open note.
+    pub vault_history: Panel,
     pub tabs: Vec<TabInfo>,
     pub active: usize,
     /// Every note of a zone, in `ZONES` order, for the folder tree.
     pub vault_tree: [Panel; 3],
+    /// The last write, and the number the window gave it.
+    pub vault_write: Panel,
+    pub vault_write_id: u64,
 }
 
 #[derive(Clone)]
@@ -604,6 +713,16 @@ pub enum Cmd {
         mode: Option<Mode>,
         new_tab: bool,
     },
+    /// Write a note; `id` comes back with the outcome.
+    VaultWrite {
+        id: u64,
+        note: NoteWrite,
+    },
+    /// Make the first vault in a folder the picker returned.
+    VaultInit {
+        id: u64,
+        path: PathBuf,
+    },
     /// Replace the request timeout (tests).
     Timeout(Duration),
     Shutdown,
@@ -702,16 +821,341 @@ struct Session<E: Fn(View)> {
     note_selector: Option<Value>,
     outbound_page: Page,
     inbound_page: Page,
+    write: Option<Write>,
+    reread: Option<Reread>,
+    /// The note and list shown when the write ended: its outcome goes when they do.
+    wrote_at: Option<(Option<String>, VaultQuery)>,
+    lost: Option<LostMove>,
 }
 
 impl<E: Fn(View)> Session<E> {
+    fn new(config: Config, emit: E) -> Self {
+        let view = View {
+            seq: 0,
+            folder_path: String::new(),
+            folder_origin: Origin::Default,
+            folder: FolderState::Queued,
+            core_version: CORE_VERSION.into(),
+            repos: Vec::new(),
+            repo: None,
+            status: Panel::Idle,
+            map: Panel::Idle,
+            query: None,
+            search: Panel::Idle,
+            detail: Panel::Idle,
+            can_go_back: false,
+            can_go_forward: false,
+            history_move: 0,
+            navigation_generation: 0,
+            location_generation: 0,
+            code_tab: CodeTab::Relations,
+            screen: Screen::Overview,
+            history_inspector: false,
+            selected_area: None,
+            callers: Panel::Idle,
+            callees: Panel::Idle,
+            impact: Panel::Idle,
+            changeset: None,
+            changes: Panel::Idle,
+            checks: Panel::Idle,
+            note_query: None,
+            notes: Panel::Idle,
+            note: Panel::Idle,
+            outbound: Panel::Idle,
+            inbound: Panel::Idle,
+            note_binding: None,
+            vault_status: Panel::Idle,
+            vault_query: VaultQuery::default(),
+            vault_list: Panel::Idle,
+            vault_path: None,
+            vault_note: Panel::Idle,
+            vault_links: Panel::Idle,
+            vault_history: Panel::Idle,
+            tabs: Vec::new(),
+            active: 0,
+            vault_tree: [Panel::Idle, Panel::Idle, Panel::Idle],
+            vault_write: Panel::Idle,
+            vault_write_id: 0,
+        };
+        Session {
+            config,
+            emit,
+            view,
+            saved: Ok(None),
+            home: None,
+            starting: None,
+            sidecar: None,
+            flight: None,
+            queue: VecDeque::new(),
+            selector: None,
+            definition_history: Vec::new(),
+            definition_position: None,
+            chosen_tab: CodeTab::Relations,
+            tabs: vec![Tab::new(Screen::Overview)],
+            active: 0,
+            tree_rows: Default::default(),
+            notes_page: Page::default(),
+            vault_page: Page::default(),
+            note_selector: None,
+            outbound_page: Page::default(),
+            inbound_page: Page::default(),
+            write: None,
+            reread: None,
+            wrote_at: None,
+            lost: None,
+        }
+    }
+
     fn publish(&mut self) {
+        self.after_write();
         self.view.seq += 1;
         let shown = self.info();
         self.view.tabs = self.tabs.iter().map(|t| t.info.clone()).collect();
         self.view.tabs[self.active] = shown;
         self.view.active = self.active;
         (self.emit)(self.view.clone());
+    }
+
+    /// What a write leaves to do, checked before every snapshot so no way of ending it
+    /// (answer, time-out, lost core) is missed.
+    fn after_write(&mut self) {
+        if !waiting(&self.view.vault_write) {
+            if let Some(write) = self.write.take() {
+                // A move does not wait for its answer on the page: one left behind is not shown.
+                let left = matches!(&write.of, Wrote::Move { from, .. }
+                    if self.view.vault_path.as_ref() != Some(from));
+                self.follow(write.of);
+                if left {
+                    self.view.vault_write = Panel::Idle;
+                } else {
+                    self.wrote_at = Some(self.vault_place());
+                }
+            }
+        }
+        if let Some(reread) = self.reread.take() {
+            let same = self.view.vault_path.as_ref() == Some(&reread.path);
+            if same && waiting(&self.view.vault_note) {
+                self.reread = Some(reread);
+            } else if !same || reread.before.is_none() || reread.before != self.titled() {
+                self.recount(zone_of(&reread.path));
+            }
+        }
+        if self
+            .wrote_at
+            .as_ref()
+            .is_some_and(|at| *at != self.vault_place())
+        {
+            self.wrote_at = None;
+            self.view.vault_write = Panel::Idle;
+        }
+    }
+
+    fn vault_place(&self) -> (Option<String>, VaultQuery) {
+        (self.view.vault_path.clone(), self.view.vault_query.clone())
+    }
+
+    /// `title` and `projects` of the note on screen, as the core read them.
+    fn titled(&self) -> Option<(Value, Value)> {
+        match &self.view.vault_note {
+            Panel::Done {
+                data: Some(data), ..
+            } => Some((data["title"].clone(), data["projects"].clone())),
+            _ => None,
+        }
+    }
+
+    fn follow(&mut self, of: Wrote) {
+        let zone = match &of {
+            Wrote::Create { zone, .. } => zone_of(zone),
+            Wrote::Update { path } => zone_of(path),
+            Wrote::Move { to, .. } => zone_of(to),
+            Wrote::Init => None,
+        };
+        let Panel::Done { data, .. } = &self.view.vault_write else {
+            // Refused or unanswered: anything it could have changed is asked again.
+            if let Wrote::Move { from, to } = &of {
+                let unanswered = match &self.view.vault_write {
+                    Panel::TimedOut => true,
+                    Panel::Failed { error, .. } => {
+                        ["sidecar_lost", "sidecar_start", "invalid_response"]
+                            .contains(&error.as_str())
+                    }
+                    _ => false,
+                };
+                // A move keeps the path below the zone.
+                if let Some((_, below)) = from.split_once('/').filter(|_| unanswered) {
+                    self.lost = Some(LostMove {
+                        from: from.clone(),
+                        to: format!("{to}/{below}"),
+                        tried: false,
+                    });
+                }
+            }
+            self.enqueue(Target::VaultStatus);
+            self.enqueue(Target::VaultList);
+            if self.view.vault_path.is_some() {
+                self.ask_note();
+            }
+            for i in 0..TREES.len() {
+                if Some(i) == zone || self.view.vault_tree[i] != Panel::Idle {
+                    self.ask_tree(i);
+                }
+            }
+            return;
+        };
+        let made = data.as_ref().and_then(|d| d["path"].as_str());
+        let made = made.map(String::from);
+        match of {
+            Wrote::Create { sent, .. } => {
+                if let Some(path) = made.filter(|_| sent == self.view.location_generation) {
+                    self.show_note(path);
+                }
+                self.stale_list();
+                self.recount(zone);
+            }
+            Wrote::Update { path } => {
+                self.stale_list();
+                if self.view.vault_path.as_ref() == Some(&path) {
+                    let before = self.titled();
+                    self.reread = Some(Reread { path, before });
+                    self.ask_note();
+                } else {
+                    self.recount(zone);
+                }
+            }
+            Wrote::Move { from, .. } => {
+                self.stale_list();
+                if let Some(path) = made {
+                    self.follow_move(&from, &path);
+                    if self.view.vault_path.as_ref() == Some(&path) {
+                        self.ask_note();
+                    }
+                }
+                self.recount(zone_of(&from));
+                if let Some(zone) = zone {
+                    self.ask_tree(zone);
+                }
+            }
+            Wrote::Init => {
+                self.queue.retain(|t| !TREES.contains(t));
+                self.view.vault_tree = [Panel::Idle, Panel::Idle, Panel::Idle];
+                self.enqueue(Target::VaultStatus);
+                self.enqueue(Target::VaultList);
+            }
+        }
+    }
+
+    /// Put the new path wherever the old one is kept. The file keeps its name, so the
+    /// label of a tab stays right.
+    fn follow_move(&mut self, from: &str, to: &str) {
+        let kept = self.tabs.iter_mut().flat_map(|t| &mut t.history);
+        let places = self.definition_history.iter_mut().chain(kept);
+        let paths = places.map(|l| &mut l.vault_path);
+        for path in paths.chain([&mut self.view.vault_path]) {
+            if path.as_deref() == Some(from) {
+                *path = Some(to.to_string());
+            }
+        }
+    }
+
+    /// What the read of a note says about a move that was never answered. `true`: the
+    /// answer is not to be shown, another read takes its place.
+    fn settle_lost(&mut self, answer: Result<(), &str>) -> bool {
+        let (Some(lost), Some(path)) = (&self.lost, &self.view.vault_path) else {
+            return false;
+        };
+        let (found, from, to) = (lost.read(path, answer), lost.from.clone(), lost.to.clone());
+        match found {
+            Found::Wait => false,
+            Found::Forget => {
+                self.lost = None;
+                false
+            }
+            Found::TryNew | Found::BackToOld => {
+                let back = found == Found::BackToOld;
+                self.view.vault_path = Some(if back { from } else { to });
+                if back {
+                    self.lost = None;
+                } else if let Some(lost) = &mut self.lost {
+                    lost.tried = true;
+                }
+                // The write's outcome stays on screen.
+                self.wrote_at = Some(self.vault_place());
+                self.ask_note();
+                true
+            }
+            Found::Arrived => {
+                self.lost = None;
+                self.follow_move(&from, &to);
+                self.view.vault_write = Panel::Idle;
+                self.wrote_at = None;
+                self.stale_list();
+                self.recount(zone_of(&from));
+                if let Some(zone) = zone_of(&to) {
+                    self.ask_tree(zone);
+                }
+                false
+            }
+        }
+    }
+
+    /// The list is out of date: asked again if it is what is shown, else when it next is.
+    fn stale_list(&mut self) {
+        if self.view.screen == Screen::Vault && self.view.vault_path.is_none() {
+            self.enqueue(Target::VaultList);
+        } else {
+            self.queue.retain(|t| *t != Target::VaultList);
+            self.view.vault_list = Panel::Idle;
+        }
+    }
+
+    fn ask_note(&mut self) {
+        self.queue
+            .retain(|t| ![Target::VaultLinks, Target::VaultHistory].contains(t));
+        self.view.vault_links = Panel::Idle;
+        self.view.vault_history = Panel::Idle;
+        self.enqueue(Target::VaultNote);
+    }
+
+    fn ask_tree(&mut self, zone: usize) {
+        self.tree_rows[zone].clear();
+        self.enqueue(TREES[zone]);
+    }
+
+    fn recount(&mut self, zone: Option<usize>) {
+        self.enqueue(Target::VaultStatus);
+        if let Some(zone) = zone {
+            self.ask_tree(zone);
+        }
+    }
+
+    /// Open a vault note in one history entry.
+    fn show_note(&mut self, path: String) {
+        // A first note still has a page to go back to: the vault with none.
+        if self.definition_history.is_empty() {
+            self.view.vault_path = None;
+            self.remember(Screen::Vault, false);
+        }
+        self.view.vault_path = Some(path);
+        self.remember(Screen::Vault, true);
+        self.ask_note();
+    }
+
+    /// Queue a write ahead of the reads. One at a time: another is ignored until it ends.
+    fn send_write(&mut self, id: u64, tool: &'static str, args: Value, of: Wrote) {
+        self.view.vault_write_id = id;
+        self.view.vault_write = Panel::Queued;
+        self.wrote_at = None;
+        self.lost = None;
+        self.write = Some(Write { tool, args, of });
+        self.queue.push_front(Target::VaultWrite);
+    }
+
+    /// A write that is never sent still answers its `id`.
+    fn refuse_write(&mut self, id: u64, error: &str, message: &str) {
+        self.view.vault_write_id = id;
+        self.fail(Target::VaultWrite, error, message);
+        self.wrote_at = Some(self.vault_place());
     }
 
     /// The vault needs a readable data folder, every other place a repository.
@@ -1054,8 +1498,7 @@ impl<E: Fn(View)> Session<E> {
         .await;
         // Another place may hold another note, or none: never keep the one on screen.
         if self.view.vault_path != location.vault_path || location.screen == Screen::Vault {
-            self.drop_panels(&[Target::VaultNote, Target::VaultLinks])
-                .await;
+            self.drop_panels(&OF_VAULT_NOTE).await;
             self.view.vault_path = location.vault_path;
         }
         self.set_vault_query(location.vault_query).await;
@@ -1136,6 +1579,8 @@ impl<E: Fn(View)> Session<E> {
             Target::TreeScratch => Some(&mut self.view.vault_tree[0]),
             Target::TreeWorkspace => Some(&mut self.view.vault_tree[1]),
             Target::TreeWiki => Some(&mut self.view.vault_tree[2]),
+            Target::VaultHistory => Some(&mut self.view.vault_history),
+            Target::VaultWrite => Some(&mut self.view.vault_write),
         }
     }
 
@@ -1264,8 +1709,8 @@ impl<E: Fn(View)> Session<E> {
         let same = self.view.screen == Screen::Vault
             && self.view.vault_path.is_none()
             && self.view.vault_query == query;
-        self.drop_panels(&[Target::VaultList, Target::VaultNote, Target::VaultLinks])
-            .await;
+        self.drop_panels(&[Target::VaultList]).await;
+        self.drop_panels(&OF_VAULT_NOTE).await;
         self.view.vault_path = None;
         self.view.vault_query = query;
         self.vault_page = Page::default();
@@ -1313,6 +1758,10 @@ impl<E: Fn(View)> Session<E> {
     }
 
     fn again(&mut self, target: Target) {
+        // A write is never sent a second time.
+        if target == Target::VaultWrite {
+            return;
+        }
         if !OF_NOTES.contains(&target) && !OF_VAULT.contains(&target) {
             return;
         }
@@ -1332,15 +1781,13 @@ impl<E: Fn(View)> Session<E> {
 
     /// The selection behind these panels changed: their requests are not waited for.
     async fn drop_panels(&mut self, targets: &[Target]) {
-        self.queue.retain(|t| !targets.contains(t));
-        if self
-            .flight
-            .as_ref()
-            .is_some_and(|f| targets.contains(&f.target))
-        {
+        // A write is never stopped: what it did would stay unknown.
+        let dropped = |t: &Target| *t != Target::VaultWrite && targets.contains(t);
+        self.queue.retain(|t| !dropped(t));
+        if self.flight.as_ref().is_some_and(|f| dropped(&f.target)) {
             self.stop().await;
         }
-        for target in targets {
+        for target in targets.iter().filter(|t| dropped(t)) {
             self.set(*target, Panel::Idle);
         }
     }
@@ -1542,7 +1989,16 @@ impl<E: Fn(View)> Session<E> {
         self.view.vault_path = None;
         self.view.vault_note = Panel::Idle;
         self.view.vault_links = Panel::Idle;
+        self.view.vault_history = Panel::Idle;
         self.view.vault_tree = [Panel::Idle, Panel::Idle, Panel::Idle];
+        // Its sidecar is gone: the window is told, not left waiting.
+        self.view.vault_write = match self.write.take() {
+            Some(_) => Panel::Cancelled,
+            None => Panel::Idle,
+        };
+        self.reread = None;
+        self.lost = None;
+        self.wrote_at = Some(self.vault_place());
 
         let saved = self.saved.clone();
         let choice = folder::resolve(
@@ -1883,8 +2339,7 @@ impl<E: Fn(View)> Session<E> {
                 let note = screen == Screen::Vault && self.view.vault_path.is_some();
                 if self.reachable(screen) && (self.view.screen != screen || note) {
                     if note {
-                        self.drop_panels(&[Target::VaultNote, Target::VaultLinks])
-                            .await;
+                        self.drop_panels(&OF_VAULT_NOTE).await;
                         self.view.vault_path = None;
                     }
                     self.go(screen).await;
@@ -1960,6 +2415,9 @@ impl<E: Fn(View)> Session<E> {
             Cmd::Relations => self.relate(&[Target::Callers, Target::Callees]),
             Cmd::Impact => self.relate(&[Target::Impact]),
             Cmd::Cancel(target) => {
+                if target == Target::VaultWrite {
+                    return;
+                }
                 let running = self.flight.as_ref().is_some_and(|f| f.target == target);
                 if !running && !self.queue.contains(&target) {
                     return;
@@ -2049,16 +2507,8 @@ impl<E: Fn(View)> Session<E> {
             } => {
                 // Read first: the links are dropped next.
                 if let Some(named) = self.vault_named(from, list, index, path) {
-                    self.drop_panels(&[Target::VaultNote, Target::VaultLinks])
-                        .await;
-                    // A first note still has a page to go back to: the vault with none.
-                    if self.definition_history.is_empty() {
-                        self.view.vault_path = None;
-                        self.remember(Screen::Vault, false);
-                    }
-                    self.view.vault_path = Some(named);
-                    self.remember(Screen::Vault, true);
-                    self.enqueue(Target::VaultNote);
+                    self.drop_panels(&OF_VAULT_NOTE).await;
+                    self.show_note(named);
                     self.publish();
                 }
             }
@@ -2083,6 +2533,75 @@ impl<E: Fn(View)> Session<E> {
                 }
             }
             Cmd::TabSearch { .. } => unreachable!("made a search above"),
+            Cmd::VaultWrite { id, note } if self.write.is_none() => {
+                let (tool, args, of) = match note {
+                    NoteWrite::Create {
+                        zone,
+                        name,
+                        content,
+                    } => (
+                        "riltra_ui_note_create",
+                        json!({ "zone": zone, "name": name, "content": content }),
+                        Wrote::Create {
+                            zone,
+                            sent: self.view.location_generation,
+                        },
+                    ),
+                    NoteWrite::Update {
+                        path,
+                        expected_hash,
+                        content,
+                    } => (
+                        "riltra_ui_note_update",
+                        json!({ "path": path, "expected_hash": expected_hash,
+                            "content": content }),
+                        Wrote::Update { path },
+                    ),
+                    NoteWrite::Move {
+                        path,
+                        expected_hash,
+                        to,
+                    } => (
+                        "riltra_ui_note_move",
+                        json!({ "path": path, "expected_hash": expected_hash, "to": to }),
+                        Wrote::Move { from: path, to },
+                    ),
+                };
+                let other = |path: &String| {
+                    self.view.screen != Screen::Vault || self.view.vault_path.as_ref() != Some(path)
+                };
+                let unseen = match &of {
+                    Wrote::Update { path } => other(path),
+                    // A move takes what is shown, so the hash must be that of the text shown.
+                    Wrote::Move { from, .. } => {
+                        other(from)
+                            || !matches!(&self.view.vault_note, Panel::Done { data: Some(d), .. }
+                                if d["hash"] == args["expected_hash"])
+                    }
+                    Wrote::Create { .. } | Wrote::Init => false,
+                };
+                if unseen {
+                    let message = "that note is not the one on screen";
+                    self.refuse_write(id, "not_on_screen", message);
+                } else if self.reachable(Screen::Vault) {
+                    self.send_write(id, tool, args, of);
+                } else {
+                    self.refuse_write(id, "not_ready", "the data folder is not ready");
+                }
+                self.publish();
+            }
+            Cmd::VaultInit { id, path } if self.write.is_none() => {
+                match path.to_str() {
+                    Some(path) if self.reachable(Screen::Vault) => {
+                        let args = json!({ "path": path });
+                        self.send_write(id, "riltra_ui_vault_init", args, Wrote::Init);
+                    }
+                    Some(_) => self.refuse_write(id, "not_ready", "the data folder is not ready"),
+                    None => self.refuse_write(id, "invalid_path", "the path is not plain text"),
+                }
+                self.publish();
+            }
+            Cmd::VaultWrite { .. } | Cmd::VaultInit { .. } => {}
             Cmd::Timeout(timeout) => self.config.timeout = timeout,
             Cmd::Shutdown => unreachable!("handled by the loop"),
         }
@@ -2252,8 +2771,16 @@ impl<E: Fn(View)> Session<E> {
                         "limit": TREE_PAGE.min(TREE_MAX - have) }),
                 )
             }
+            Target::VaultWrite => match &self.write {
+                Some(write) => (write.tool, write.args.clone()),
+                None => return,
+            },
             Target::VaultNote => ("riltra_note_read", json!({ "path": self.view.vault_path })),
             Target::VaultLinks => ("riltra_note_links", json!({ "path": self.view.vault_path })),
+            Target::VaultHistory => (
+                "riltra_note_history",
+                json!({ "path": self.view.vault_path }),
+            ),
         };
         let sent = match &self.sidecar {
             Some(sidecar) => sidecar.send(tool, args).await,
@@ -2334,6 +2861,15 @@ impl<E: Fn(View)> Session<E> {
             }
         };
         let payload: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if target == Target::VaultNote {
+            let answer = match is_error {
+                true => Err(payload["kind"].as_str().unwrap_or("error")),
+                false => Ok(()),
+            };
+            if self.settle_lost(answer) {
+                return self.publish();
+            }
+        }
         if is_error {
             let kind = payload["kind"].as_str().unwrap_or("error");
             // `schema_outdated` of a vault is not the state of an index.
@@ -2374,6 +2910,8 @@ impl<E: Fn(View)> Session<E> {
                 | Target::VaultList
                 | Target::VaultNote
                 | Target::VaultLinks
+                | Target::VaultHistory
+                | Target::VaultWrite
                 | Target::TreeScratch
                 | Target::TreeWorkspace
                 | Target::TreeWiki => Some(IndexState::NotApplicable),
@@ -2400,6 +2938,7 @@ impl<E: Fn(View)> Session<E> {
             }
             if target == Target::VaultNote {
                 self.enqueue(Target::VaultLinks);
+                self.enqueue(Target::VaultHistory);
             }
         }
         self.publish();
@@ -2491,73 +3030,7 @@ pub async fn run(
     mut cmds: mpsc::UnboundedReceiver<Cmd>,
     emit: impl Fn(View) + Send + 'static,
 ) {
-    let view = View {
-        seq: 0,
-        folder_path: String::new(),
-        folder_origin: Origin::Default,
-        folder: FolderState::Queued,
-        core_version: CORE_VERSION.into(),
-        repos: Vec::new(),
-        repo: None,
-        status: Panel::Idle,
-        map: Panel::Idle,
-        query: None,
-        search: Panel::Idle,
-        detail: Panel::Idle,
-        can_go_back: false,
-        can_go_forward: false,
-        history_move: 0,
-        navigation_generation: 0,
-        location_generation: 0,
-        code_tab: CodeTab::Relations,
-        screen: Screen::Overview,
-        history_inspector: false,
-        selected_area: None,
-        callers: Panel::Idle,
-        callees: Panel::Idle,
-        impact: Panel::Idle,
-        changeset: None,
-        changes: Panel::Idle,
-        checks: Panel::Idle,
-        note_query: None,
-        notes: Panel::Idle,
-        note: Panel::Idle,
-        outbound: Panel::Idle,
-        inbound: Panel::Idle,
-        note_binding: None,
-        vault_status: Panel::Idle,
-        vault_query: VaultQuery::default(),
-        vault_list: Panel::Idle,
-        vault_path: None,
-        vault_note: Panel::Idle,
-        vault_links: Panel::Idle,
-        tabs: Vec::new(),
-        active: 0,
-        vault_tree: [Panel::Idle, Panel::Idle, Panel::Idle],
-    };
-    let mut session = Session {
-        config,
-        emit,
-        view,
-        saved: Ok(None),
-        home: None,
-        starting: None,
-        sidecar: None,
-        flight: None,
-        queue: VecDeque::new(),
-        selector: None,
-        definition_history: Vec::new(),
-        definition_position: None,
-        chosen_tab: CodeTab::Relations,
-        tabs: vec![Tab::new(Screen::Overview)],
-        active: 0,
-        tree_rows: Default::default(),
-        notes_page: Page::default(),
-        vault_page: Page::default(),
-        note_selector: None,
-        outbound_page: Page::default(),
-        inbound_page: Page::default(),
-    };
+    let mut session = Session::new(config, emit);
     loop {
         // Take every waiting command before starting the next request.
         let idle = session.flight.is_none() && session.starting.is_none();
@@ -2601,5 +3074,97 @@ mod tests {
         );
         let bare = json!({ "path": "a.rs", "line": null, "col": null, "name": null });
         assert_eq!(area_selector(&bare), None);
+    }
+
+    /// A session whose move of `Wiki/a.md` was never answered, at its read of the old path.
+    async fn after_a_lost_move() -> Session<fn(View)> {
+        let config = Config {
+            launch: Launch {
+                bin: "unused".into(),
+                temp_root: "unused".into(),
+                max_line: 0,
+                env: Vec::new(),
+            },
+            env_home: None,
+            base: None,
+            timeout: Duration::from_secs(1),
+        };
+        let mut session: Session<fn(View)> = Session::new(config, |_| {});
+        session.view.screen = Screen::Vault;
+        session.view.vault_path = Some("Wiki/b.md".into());
+        session.remember(Screen::Vault, true);
+        session.view.vault_path = Some("Wiki/a.md".into());
+        session.remember(Screen::Vault, true);
+        session.write = Some(Write {
+            tool: "riltra_ui_note_move",
+            args: json!({}),
+            of: Wrote::Move {
+                from: "Wiki/a.md".into(),
+                to: "Scratch".into(),
+            },
+        });
+        session.view.vault_write = Panel::TimedOut;
+        session.publish();
+        session
+    }
+
+    async fn read(session: &mut Session<fn(View)>, found: bool) {
+        session.queue.retain(|t| *t != Target::VaultNote);
+        let answer = match found {
+            true => (false, r#"{"path":"x","hash":"0"}"#.to_string()),
+            false => (
+                true,
+                r#"{"kind":"not_found","message":"no note"}"#.to_string(),
+            ),
+        };
+        session.finish(Target::VaultNote, Ok(answer)).await;
+    }
+
+    #[tokio::test]
+    async fn a_lost_move_that_landed_follows_the_note() {
+        let mut session = after_a_lost_move().await;
+        read(&mut session, false).await;
+        assert_eq!(session.view.vault_path.as_deref(), Some("Scratch/a.md"));
+        assert!(session.queue.contains(&Target::VaultNote));
+        read(&mut session, true).await;
+        assert_eq!(session.view.vault_path.as_deref(), Some("Scratch/a.md"));
+        assert_eq!(session.view.vault_write, Panel::Idle);
+        let places = session
+            .definition_history
+            .iter()
+            .map(|l| l.vault_path.as_deref());
+        assert_eq!(
+            places.collect::<Vec<_>>(),
+            [Some("Wiki/b.md"), Some("Scratch/a.md")]
+        );
+        for target in [Target::VaultStatus, Target::TreeScratch, Target::TreeWiki] {
+            assert!(session.queue.contains(&target), "{target:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_move_that_did_not_stays() {
+        // The note is still at the old path: the new one is never read.
+        let mut session = after_a_lost_move().await;
+        read(&mut session, true).await;
+        assert_eq!(session.view.vault_path.as_deref(), Some("Wiki/a.md"));
+        assert!(session.lost.is_none());
+        // It is at neither path: the new one is tried once, then the old one is shown.
+        let mut session = after_a_lost_move().await;
+        read(&mut session, false).await;
+        read(&mut session, false).await;
+        assert_eq!(session.view.vault_path.as_deref(), Some("Wiki/a.md"));
+        read(&mut session, false).await;
+        assert_eq!(session.view.vault_path.as_deref(), Some("Wiki/a.md"));
+        assert!(matches!(session.view.vault_note, Panel::Failed { .. }));
+        assert_eq!(session.view.vault_write, Panel::TimedOut);
+        let places = session
+            .definition_history
+            .iter()
+            .map(|l| l.vault_path.as_deref());
+        assert_eq!(
+            places.collect::<Vec<_>>(),
+            [Some("Wiki/b.md"), Some("Wiki/a.md")]
+        );
     }
 }

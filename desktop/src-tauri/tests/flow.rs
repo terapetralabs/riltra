@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use riltra_desktop::session::{
-    self, Changeset, Cmd, CodeTab, Config, FolderState, Mode, NoteBy, NoteQuery, NoteRef, Panel,
-    Pick, Place, Scope, Screen, Target, VaultRef, View,
+    self, Changeset, Cmd, CodeTab, Config, FolderState, Mode, NoteBy, NoteQuery, NoteRef,
+    NoteWrite, Panel, Pick, Place, Scope, Screen, Target, VaultRef, View,
 };
 use riltra_desktop::sidecar::{Launch, Sidecar};
 use riltra_desktop::verdict::{IndexState, Repair};
@@ -335,7 +335,7 @@ async fn missing_folder_empty_registry_and_broken_registry_differ() {
     app.send(Cmd::Folder(Ok(Some(fx.path("empty")))));
     let v = app.until("empty", |v| v.folder == FolderState::Empty).await;
     assert!(v.repos.is_empty());
-    assert_eq!(v.core_version, "0.5.0");
+    assert_eq!(v.core_version, "0.6.0");
     assert_eq!(riltra_desktop::CORE_VERSION, v.core_version);
 
     std::fs::write(fx.path("empty/registry.json"), "{not json").unwrap();
@@ -2671,6 +2671,19 @@ async fn vault_read_tools_reach_the_core_and_write_tools_are_refused() {
         ("riltra_note_read", json!({"path": "Scratch/a.md"})),
         ("riltra_note_search", json!({"query": "a"})),
         ("riltra_note_links", json!({"path": "Scratch/a.md"})),
+        ("riltra_note_history", json!({"path": "Scratch/a.md"})),
+        (
+            "riltra_ui_note_create",
+            json!({"zone": "Scratch", "name": "a", "content": "a"}),
+        ),
+        (
+            "riltra_ui_note_update",
+            json!({"path": "Scratch/a.md", "expected_hash": "0", "content": "a"}),
+        ),
+        (
+            "riltra_ui_note_move",
+            json!({"path": "Scratch/a.md", "expected_hash": "0", "to": "Wiki"}),
+        ),
     ] {
         let handle = match sidecar.send(tool, args).await {
             Ok(handle) => handle,
@@ -2686,6 +2699,9 @@ async fn vault_read_tools_reach_the_core_and_write_tools_are_refused() {
             other => panic!("{tool}: {other:?}"),
         }
     }
+    // Allowed, and not called here: it would make a vault.
+    assert!(riltra_desktop::sidecar::ALLOWLIST.contains(&"riltra_ui_vault_init"));
+    assert_eq!(riltra_desktop::sidecar::ALLOWLIST.len(), 24);
     for tool in ["riltra_note_create", "riltra_note_update"] {
         assert_eq!(
             sidecar.send(tool, json!({})).await.err(),
@@ -2773,7 +2789,9 @@ async fn vault_missing_message_is_the_cores() {
             panel,
             &Panel::Failed {
                 error: "vault_missing".into(),
-                message: "no vault is set up; run 'riltra vault init --path <dir>'".into(),
+                message: "no vault is set up yet; create one in Riltra Desktop or run \
+                          'riltra vault init --path <dir>'"
+                    .into(),
                 command: None,
             }
         );
@@ -2846,7 +2864,8 @@ impl App {
         self.until(path, |v| {
             v.vault_path.as_deref() == Some(path)
                 && answered(&v.vault_note)
-                && (answered(&v.vault_links) || matches!(v.vault_note, Panel::Failed { .. }))
+                && (answered(&v.vault_links) && answered(&v.vault_history)
+                    || matches!(v.vault_note, Panel::Failed { .. }))
         })
         .await
     }
@@ -3707,6 +3726,7 @@ async fn a_new_tab_takes_a_note_an_area_a_vault_row_or_another_project() {
                 && answered(&v.status)
                 && answered(&v.vault_note)
                 && answered(&v.vault_links)
+                && answered(&v.vault_history)
         })
         .await;
     assert_eq!(v.vault_path.as_deref(), Some("Wiki/a.md"));
@@ -4317,5 +4337,717 @@ async fn the_definition_tab_stays_chosen() {
         "a definition in a searched tab"
     );
     app.assert_no_foreign_payload();
+    app.stop().await;
+}
+
+fn create(id: u64, name: &str, content: &str) -> Cmd {
+    Cmd::VaultWrite {
+        id,
+        note: NoteWrite::Create {
+            zone: "Scratch".into(),
+            name: name.into(),
+            content: content.into(),
+        },
+    }
+}
+
+fn update(id: u64, path: &str, hash: &str, content: &str) -> Cmd {
+    Cmd::VaultWrite {
+        id,
+        note: NoteWrite::Update {
+            path: path.into(),
+            expected_hash: hash.into(),
+            content: content.into(),
+        },
+    }
+}
+
+fn waiting(p: &Panel) -> bool {
+    matches!(p, Panel::Queued | Panel::Loading)
+}
+
+fn hash_of(v: &View) -> String {
+    done(&v.vault_note).1["hash"].as_str().unwrap().into()
+}
+
+fn refusal(p: &Panel) -> (&str, &str) {
+    match p {
+        Panel::Failed { error, message, .. } => (error, message),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn disk(root: &Path, path: &str) -> String {
+    std::fs::read_to_string(root.join(path)).unwrap()
+}
+
+impl App {
+    /// The first snapshot that shows the outcome of write `id`.
+    async fn written(&mut self, id: u64) -> View {
+        self.until("written", |v| {
+            v.vault_write_id == id && v.vault_write != Panel::Idle && !waiting(&v.vault_write)
+        })
+        .await
+    }
+
+    /// Every vault panel that was asked for has its answer.
+    async fn settled(&mut self) -> View {
+        self.until("settled", |v| {
+            let all = [
+                &v.vault_status,
+                &v.vault_list,
+                &v.vault_note,
+                &v.vault_links,
+                &v.vault_history,
+                &v.vault_write,
+            ];
+            !all.into_iter().chain(&v.vault_tree).any(waiting)
+        })
+        .await
+    }
+
+    /// The vault screen with one note open and the Scratch and Wiki trees loaded.
+    async fn editing(&mut self, path: &str) -> View {
+        let v = self.vault().await;
+        let index = paths(&v.vault_list).iter().position(|p| p == path).unwrap();
+        self.send(open_vault(VaultRef::Row, done(&v.vault_list).0, index, 0));
+        self.noted_vault(path).await;
+        self.send(Cmd::VaultTree("Scratch".into()));
+        self.send(Cmd::VaultTree("Wiki".into()));
+        self.until("trees", |v| {
+            answered(&v.vault_tree[0]) && answered(&v.vault_tree[2])
+        })
+        .await
+    }
+}
+
+const NOTE: &str = "# Alpha\nbody\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_created_note_is_opened() {
+    let fx = Fixture::new("write-create");
+    let root = fx.vault("empty", "notes", &[]);
+    let mut app = fx.app(Some("empty"));
+    app.vault().await;
+    app.send(create(7, "new", NOTE));
+    let v = app.written(7).await;
+    assert_eq!(done(&v.vault_write).1["path"], "Scratch/new.md");
+    let v = app.noted_vault("Scratch/new.md").await;
+    assert_eq!(done(&v.vault_note).1["content"], NOTE);
+    assert_eq!(disk(&root, "Scratch/new.md"), NOTE);
+    // One entry: one step back is the list, and nothing is behind it.
+    app.send(Cmd::Back);
+    let v = app.until("back", |v| v.vault_path.is_none()).await;
+    assert!(!v.can_go_back);
+    assert_eq!(v.vault_write, Panel::Idle);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_runs_before_waiting_reads() {
+    let fx = Fixture::new("write-front");
+    fx.vault("empty", "notes", &[("Wiki/a.md", NOTE)]);
+    let mut app = fx.app(Some("empty"));
+    app.editing("Wiki/a.md").await;
+    app.send(Cmd::Reload);
+    app.send(create(1, "new", NOTE));
+    let v = app
+        .until("writing", |v| v.vault_write == Panel::Loading)
+        .await;
+    assert_eq!(v.vault_status, Panel::Queued);
+    assert_eq!(v.vault_note, Panel::Queued);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_note_is_read_again() {
+    let fx = Fixture::new("write-update");
+    let root = fx.vault("empty", "notes", &[("Wiki/a.md", NOTE)]);
+    let mut app = fx.app(Some("empty"));
+    let v = app.editing("Wiki/a.md").await;
+
+    // The same title and projects: the counts and the tree stay.
+    let from = app.seen.len();
+    app.send(update(1, "Wiki/a.md", &hash_of(&v), "# Alpha\nmore\n"));
+    let v = app.written(1).await;
+    assert_eq!(v.vault_note, Panel::Queued);
+    assert_eq!(v.vault_list, Panel::Idle);
+    let v = app.noted_vault("Wiki/a.md").await;
+    assert_eq!(done(&v.vault_note).1["content"], "# Alpha\nmore\n");
+    assert!(app.seen[from..]
+        .iter()
+        .all(|v| !waiting(&v.vault_status) && !waiting(&v.vault_tree[2])));
+
+    app.send(update(2, "Wiki/a.md", &hash_of(&v), "# Beta\nmore\n"));
+    app.written(2).await;
+    let v = app
+        .until("new title", |v| {
+            answered(&v.vault_status)
+                && answered(&v.vault_links)
+                && matches!(&v.vault_tree[2], Panel::Done { data: Some(d), .. }
+                    if d["notes"][0]["title"] == "Beta")
+        })
+        .await;
+    assert!(app.seen[from..].iter().any(|v| waiting(&v.vault_status)));
+    assert!(app.seen[from..].iter().all(|v| !waiting(&v.vault_tree[0])));
+
+    // The largest body the core takes, every byte escaped on the way back.
+    let big = "\"".repeat(262_144);
+    app.send(update(3, "Wiki/a.md", &hash_of(&v), &big));
+    app.written(3).await;
+    let v = app.noted_vault("Wiki/a.md").await;
+    assert_eq!(done(&v.vault_note).1["content"], big.as_str());
+    assert_eq!(disk(&root, "Wiki/a.md"), big);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_created_note_is_in_its_tree() {
+    let fx = Fixture::new("write-tree");
+    fx.vault("empty", "notes", &[("Scratch/old.md", NOTE)]);
+    let mut app = fx.app(Some("empty"));
+    app.editing("Scratch/old.md").await;
+    app.send(create(1, "new", NOTE));
+    let v = app.written(1).await;
+    assert_eq!(v.vault_tree[0], Panel::Queued);
+    assert_eq!(v.vault_status, Panel::Queued);
+    let v = app.settled().await;
+    assert_eq!(
+        paths(&v.vault_tree[0]),
+        ["Scratch/new.md", "Scratch/old.md"]
+    );
+    assert_eq!(done(&v.vault_status).1["notes"]["Scratch"], 2);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_note_on_screen_is_saved() {
+    let fx = Fixture::new("write-screen");
+    let root = fx.vault(
+        "empty",
+        "notes",
+        &[("Wiki/a.md", NOTE), ("Wiki/b.md", NOTE)],
+    );
+    let mut app = fx.app(Some("empty"));
+    let v = app.editing("Wiki/a.md").await;
+    // The two notes hold the same text, so this hash would pass the core.
+    app.send(update(1, "Wiki/b.md", &hash_of(&v), "# Other\n"));
+    let v = app.written(1).await;
+    assert_eq!(refusal(&v.vault_write).0, "not_on_screen");
+    app.send(Cmd::Reload);
+    app.settled().await;
+    assert_eq!(disk(&root, "Wiki/b.md"), NOTE);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_write_at_a_time() {
+    let fx = Fixture::new("write-one");
+    let root = fx.vault("empty", "notes", &[]);
+    let mut app = fx.app(Some("empty"));
+    app.vault().await;
+    app.send(create(1, "first", NOTE));
+    app.send(create(2, "second", NOTE));
+    app.written(1).await;
+    let v = app.settled().await;
+    assert_eq!(v.vault_write_id, 1);
+    assert!(!root.join("Scratch/second.md").exists());
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_write_is_not_resent() {
+    let fx = Fixture::new("write-resend");
+    let root = fx.vault("empty", "notes", &[("Scratch/taken.md", "old\n")]);
+    let mut app = fx.app(Some("empty"));
+    app.vault().await;
+    app.send(create(1, "taken", NOTE));
+    let v = app.written(1).await;
+    assert_eq!(refusal(&v.vault_write).0, "exists");
+    app.settled().await;
+    // The cause is gone: a second send would now write the file.
+    std::fs::remove_file(root.join("Scratch/taken.md")).unwrap();
+    app.send(Cmd::Again(Target::VaultWrite));
+    app.send(Cmd::Reload);
+    let from = app.seen.len();
+    let v = app.settled().await;
+    assert!(!root.join("Scratch/taken.md").exists());
+    assert!(app.seen[from..].iter().all(|v| !waiting(&v.vault_write)));
+    assert_eq!(refusal(&v.vault_write).0, "exists");
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn navigation_does_not_stop_a_write() {
+    let fx = Fixture::new("write-navigation");
+    let root = fx.vault("home", "notes", &[("Wiki/a.md", NOTE)]);
+    let mut app = fx.app(Some("home"));
+    let v = app.editing("Wiki/a.md").await;
+    app.send(update(1, "Wiki/a.md", &hash_of(&v), "# Alpha\nkept\n"));
+    app.send(Cmd::Reload);
+    app.send(Cmd::Cancel(Target::VaultWrite));
+    app.send(Cmd::VaultZone(Some("Scratch".into())));
+    app.send(Cmd::Select("one".into()));
+    let v = app.written(1).await;
+    done(&v.vault_write);
+    assert_eq!(disk(&root, "Wiki/a.md"), "# Alpha\nkept\n");
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_error_does_not_follow_to_another_note() {
+    let fx = Fixture::new("write-follow");
+    fx.vault(
+        "empty",
+        "notes",
+        &[("Wiki/a.md", NOTE), ("Wiki/b.md", NOTE)],
+    );
+    let mut app = fx.app(Some("empty"));
+    app.editing("Wiki/a.md").await;
+    app.send(update(1, "Wiki/a.md", "0", "x\n"));
+    let v = app.written(1).await;
+    refusal(&v.vault_write);
+    let v = app.settled().await;
+    refusal(&v.vault_write);
+    app.send(Cmd::VaultZone(None));
+    let v = app.until("list", |v| v.vault_path.is_none()).await;
+    assert_eq!(v.vault_write, Panel::Idle);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_create_can_be_corrected() {
+    let fx = Fixture::new("write-correct");
+    let root = fx.vault("empty", "notes", &[("Scratch/taken.md", NOTE)]);
+    let mut app = fx.app(Some("empty"));
+    app.editing("Scratch/taken.md").await;
+    app.send(Cmd::VaultZone(None));
+    app.settled().await;
+    app.send(create(1, "taken", "new\n"));
+    let v = app.written(1).await;
+    assert_eq!(refusal(&v.vault_write).0, "exists");
+    assert_eq!(v.vault_list, Panel::Queued);
+    assert_eq!(v.vault_tree[0], Panel::Queued);
+    app.settled().await;
+    app.send(create(2, "free", "new\n"));
+    let v = app.written(2).await;
+    done(&v.vault_write);
+    assert_eq!(disk(&root, "Scratch/free.md"), "new\n");
+    assert_eq!(disk(&root, "Scratch/taken.md"), NOTE);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_save_can_be_redone_on_the_current_text() {
+    let fx = Fixture::new("write-redo");
+    let root = fx.vault("empty", "notes", &[("Wiki/a.md", NOTE)]);
+    let mut app = fx.app(Some("empty"));
+    let v = app.editing("Wiki/a.md").await;
+    std::fs::write(root.join("Wiki/a.md"), "# Alpha\noutside\n").unwrap();
+    app.send(update(1, "Wiki/a.md", &hash_of(&v), "# Alpha\nmine\n"));
+    let v = app.written(1).await;
+    assert_eq!(
+        refusal(&v.vault_write),
+        (
+            "hash_mismatch",
+            "'Wiki/a.md' was changed somewhere else; load the latest version first"
+        )
+    );
+    assert_eq!(v.vault_note, Panel::Queued);
+    let v = app.noted_vault("Wiki/a.md").await;
+    assert_eq!(done(&v.vault_note).1["content"], "# Alpha\noutside\n");
+    assert_eq!(disk(&root, "Wiki/a.md"), "# Alpha\noutside\n");
+    app.send(update(2, "Wiki/a.md", &hash_of(&v), "# Alpha\nmine\n"));
+    let v = app.written(2).await;
+    done(&v.vault_write);
+    assert_eq!(disk(&root, "Wiki/a.md"), "# Alpha\nmine\n");
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_write_keeps_nothing_hidden() {
+    let fx = Fixture::new("write-lost");
+    let root = fx.vault("empty", "notes", &[("Wiki/a.md", NOTE)]);
+    let mut app = fx.app(Some("empty"));
+    let v = app.editing("Wiki/a.md").await;
+    let new = "y".repeat(200_000);
+    app.send(Cmd::Timeout(Duration::from_millis(1)));
+    app.send(update(1, "Wiki/a.md", &hash_of(&v), &new));
+    app.until("sent", |v| {
+        !matches!(v.vault_write, Panel::Idle | Panel::Queued)
+    })
+    .await;
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    let v = match app.seen.last() {
+        Some(v) if !waiting(&v.vault_write) => v.clone(),
+        _ => app.written(1).await,
+    };
+    // Whatever happened, what it may have changed is asked for again.
+    assert!(
+        matches!(
+            v.vault_write,
+            Panel::Done { .. } | Panel::TimedOut | Panel::Failed { .. }
+        ),
+        "{:?}",
+        v.vault_write
+    );
+    assert_eq!(v.vault_note, Panel::Queued);
+    if !matches!(v.vault_write, Panel::Done { .. }) {
+        assert!(waiting(&v.vault_status));
+        assert!(waiting(&v.vault_tree[2]));
+    }
+    app.settled().await;
+    app.send(Cmd::Reload);
+    let v = app.settled().await;
+    let text = disk(&root, "Wiki/a.md");
+    assert!(text == NOTE || text == new, "a torn file");
+    assert_eq!(done(&v.vault_note).1["content"], text.as_str());
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_ends_when_the_folder_is_reopened() {
+    let fx = Fixture::new("write-reopen");
+    fx.vault("empty", "notes", &[]);
+    let mut app = fx.app(Some("empty"));
+    app.vault().await;
+    app.send(create(1, "new", NOTE));
+    app.send(Cmd::Retry);
+    let v = app.written(1).await;
+    assert_eq!(v.vault_write, Panel::Cancelled);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_vault_is_created_from_the_app() {
+    let fx = Fixture::new("write-init");
+    std::fs::create_dir_all(fx.path("full")).unwrap();
+    std::fs::write(fx.path("full/x.bin"), "x").unwrap();
+    std::fs::create_dir_all(fx.path("notes")).unwrap();
+    let mut app = fx.app(Some("empty"));
+    app.vault().await;
+    app.send(Cmd::VaultInit {
+        id: 1,
+        path: fx.path("full"),
+    });
+    let v = app.written(1).await;
+    assert_eq!(
+        refusal(&v.vault_write),
+        (
+            "not_a_folder",
+            "choose an empty folder or one with only Markdown notes; found: x.bin"
+        )
+    );
+    assert_eq!(v.vault_status, Panel::Queued);
+    assert_eq!(v.vault_list, Panel::Queued);
+    app.settled().await;
+    app.send(Cmd::VaultInit {
+        id: 2,
+        path: fx.path("notes"),
+    });
+    let v = app.written(2).await;
+    done(&v.vault_write);
+    let v = app.settled().await;
+    assert_eq!(done(&v.vault_status).1["notes"]["Wiki"], 0);
+    assert!(paths(&v.vault_list).is_empty());
+    assert!(fx.path("notes/Wiki").is_dir());
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_created_note_does_not_take_over_a_new_place() {
+    let fx = Fixture::new("write-moved");
+    let root = fx.vault("empty", "notes", &[]);
+    let mut app = fx.app(Some("empty"));
+    app.vault().await;
+    app.send(create(1, "new", NOTE));
+    app.send(Cmd::VaultZone(Some("Wiki".into())));
+    let v = app.written(1).await;
+    done(&v.vault_write);
+    assert_eq!(v.vault_path, None);
+    assert_eq!(disk(&root, "Scratch/new.md"), NOTE);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_without_a_data_folder_is_answered() {
+    let fx = Fixture::new("write-unready");
+    let mut app = fx.app(Some("nowhere"));
+    app.until("unavailable", |v| {
+        matches!(v.folder, FolderState::Unavailable { .. })
+    })
+    .await;
+    app.send(create(1, "new", NOTE));
+    let v = app.written(1).await;
+    assert_eq!(refusal(&v.vault_write).0, "not_ready");
+    app.send(Cmd::VaultInit {
+        id: 2,
+        path: fx.path("notes"),
+    });
+    let v = app.written(2).await;
+    assert_eq!(refusal(&v.vault_write).0, "not_ready");
+    assert!(!fx.path("nowhere").exists());
+    app.stop().await;
+}
+
+fn move_note(id: u64, path: &str, hash: &str, to: &str) -> Cmd {
+    Cmd::VaultWrite {
+        id,
+        note: NoteWrite::Move {
+            path: path.into(),
+            expected_hash: hash.into(),
+            to: to.into(),
+        },
+    }
+}
+
+/// The actions of the history on screen, newest first.
+fn actions(v: &View) -> Vec<String> {
+    done(&v.vault_history).1["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_of_unseen_text_is_refused() {
+    let fx = Fixture::new("move-unseen");
+    let root = fx.vault(
+        "empty",
+        "notes",
+        &[("Wiki/a.md", NOTE), ("Wiki/b.md", NOTE)],
+    );
+    let mut app = fx.app(Some("empty"));
+    let v = app.editing("Wiki/a.md").await;
+    // The two notes hold the same text, so this hash would pass the core.
+    app.send(move_note(1, "Wiki/b.md", &hash_of(&v), "Scratch"));
+    assert_eq!(
+        refusal(&app.written(1).await.vault_write).0,
+        "not_on_screen"
+    );
+    // A hash other than that of the text shown.
+    app.send(move_note(2, "Wiki/a.md", "0", "Scratch"));
+    assert_eq!(
+        refusal(&app.written(2).await.vault_write).0,
+        "not_on_screen"
+    );
+    app.send(Cmd::Reload);
+    app.settled().await;
+    assert_eq!(disk(&root, "Wiki/a.md"), NOTE);
+    assert_eq!(disk(&root, "Wiki/b.md"), NOTE);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn back_and_tabs_follow_a_moved_note() {
+    let fx = Fixture::new("move-places");
+    fx.vault("empty", "notes", &[("Wiki/a.md", NOTE)]);
+    let mut app = fx.app(Some("empty"));
+    let v = app.editing("Wiki/a.md").await;
+    app.send(Cmd::NewTabAt(Place::Vault {
+        from: VaultRef::Wiki,
+        list: done(&v.vault_tree[2]).0,
+        index: 0,
+        path: 0,
+    }));
+    app.noted_vault("Wiki/a.md").await;
+    // Back in the first tab, the note is left and opened again.
+    app.send(Cmd::TabSelect(0));
+    app.noted_vault("Wiki/a.md").await;
+    app.send(Cmd::VaultZone(None));
+    let v = app.settled().await;
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, 0, 0));
+    let v = app.noted_vault("Wiki/a.md").await;
+    app.send(move_note(1, "Wiki/a.md", &hash_of(&v), "Scratch"));
+    done(&app.written(1).await.vault_write);
+    let v = app.noted_vault("Scratch/a.md").await;
+    assert_eq!(v.tabs[1].label.as_deref(), Some("a"));
+    app.send(Cmd::Back);
+    app.until("list", |v| v.vault_path.is_none()).await;
+    app.send(Cmd::Back);
+    let v = app.noted_vault("Scratch/a.md").await;
+    assert_eq!(done(&v.vault_note).1["content"], NOTE);
+    app.send(Cmd::TabSelect(1));
+    let v = app
+        .until("the other tab", |v| {
+            v.active == 1 && answered(&v.vault_note)
+        })
+        .await;
+    assert_eq!(v.vault_path.as_deref(), Some("Scratch/a.md"));
+    assert_eq!(done(&v.vault_note).1["content"], NOTE);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_note_is_in_its_new_zone() {
+    let fx = Fixture::new("move-zone");
+    let root = fx.vault("empty", "notes", &[("Wiki/a.md", NOTE)]);
+    let mut app = fx.app(Some("empty"));
+    let v = app.editing("Wiki/a.md").await;
+    app.send(move_note(1, "Wiki/a.md", &hash_of(&v), "Scratch"));
+    let v = app.written(1).await;
+    assert_eq!(done(&v.vault_write).1["path"], "Scratch/a.md");
+    assert_eq!(v.vault_path.as_deref(), Some("Scratch/a.md"));
+    assert_eq!(v.vault_list, Panel::Idle);
+    for panel in [
+        &v.vault_status,
+        &v.vault_note,
+        &v.vault_tree[0],
+        &v.vault_tree[2],
+    ] {
+        assert!(waiting(panel), "{panel:?}");
+    }
+    let v = app.settled().await;
+    assert_eq!(paths(&v.vault_tree[0]), ["Scratch/a.md"]);
+    assert!(paths(&v.vault_tree[2]).is_empty());
+    assert_eq!(done(&v.vault_status).1["notes"]["Scratch"], 1);
+    assert_eq!(done(&v.vault_status).1["notes"]["Wiki"], 0);
+    assert_eq!(done(&v.vault_links).1["path"], "Scratch/a.md");
+    assert_eq!(done(&v.vault_history).1["path"], "Scratch/a.md");
+    assert_eq!(disk(&root, "Scratch/a.md"), NOTE);
+    assert!(!root.join("Wiki/a.md").exists());
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_move_can_be_fixed_and_repeated() {
+    let fx = Fixture::new("move-refused");
+    let root = fx.vault("empty", "notes", &[("Scratch/a.md", "body\n")]);
+    let mut app = fx.app(Some("empty"));
+    let v = app.editing("Scratch/a.md").await;
+    app.send(move_note(1, "Scratch/a.md", &hash_of(&v), "Workspace"));
+    let v = app.written(1).await;
+    assert_eq!(
+        refusal(&v.vault_write),
+        (
+            "requirement_unmet",
+            "'Scratch/a.md' cannot move to Workspace yet: add a title line (# Title); add a project (projects: name)"
+        )
+    );
+    assert_eq!(v.vault_note, Panel::Queued);
+    let v = app.settled().await;
+    let fixed = "---\nprojects: p\n---\n\n# Alpha\n";
+    app.send(update(2, "Scratch/a.md", &hash_of(&v), fixed));
+    app.written(2).await;
+    let v = app.settled().await;
+    app.send(move_note(3, "Scratch/a.md", &hash_of(&v), "Workspace"));
+    done(&app.written(3).await.vault_write);
+    assert_eq!(disk(&root, "Workspace/a.md"), fixed);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_onto_a_taken_name_changes_nothing() {
+    let fx = Fixture::new("move-taken");
+    let root = fx.vault(
+        "empty",
+        "notes",
+        &[("Wiki/a.md", NOTE), ("Scratch/a.md", "other\n")],
+    );
+    let mut app = fx.app(Some("empty"));
+    let v = app.editing("Wiki/a.md").await;
+    app.send(move_note(1, "Wiki/a.md", &hash_of(&v), "Scratch"));
+    let v = app.written(1).await;
+    assert_eq!(refusal(&v.vault_write).0, "target_exists");
+    let v = app.settled().await;
+    assert_eq!(v.vault_path.as_deref(), Some("Wiki/a.md"));
+    assert_eq!(done(&v.vault_note).1["content"], NOTE);
+    assert_eq!(disk(&root, "Wiki/a.md"), NOTE);
+    assert_eq!(disk(&root, "Scratch/a.md"), "other\n");
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn history_is_shown_for_the_open_note() {
+    let fx = Fixture::new("move-history");
+    fx.vault("empty", "notes", &[("Wiki/old.md", NOTE)]);
+    let mut app = fx.app(Some("empty"));
+    app.vault().await;
+    app.send(create(1, "new", NOTE));
+    app.written(1).await;
+    let v = app.settled().await;
+    assert_eq!(actions(&v), ["create"]);
+    assert_eq!(done(&v.vault_history).1["entries"][0]["writer"], "ui");
+
+    app.send(update(2, "Scratch/new.md", &hash_of(&v), "# Alpha\nmore\n"));
+    app.written(2).await;
+    let v = app.settled().await;
+    assert_eq!(actions(&v), ["update", "create"]);
+
+    app.send(move_note(3, "Scratch/new.md", &hash_of(&v), "Wiki"));
+    app.written(3).await;
+    let v = app.settled().await;
+    // Scratch to Wiki is refused; the history stands as it was.
+    assert_eq!(actions(&v), ["update", "create"]);
+    app.send(update(
+        4,
+        "Scratch/new.md",
+        &hash_of(&v),
+        "---\nprojects: p\n---\n\n# Alpha\n",
+    ));
+    app.written(4).await;
+    let v = app.settled().await;
+    app.send(move_note(5, "Scratch/new.md", &hash_of(&v), "Workspace"));
+    app.written(5).await;
+    let v = app.settled().await;
+    assert_eq!(actions(&v)[0], "move");
+    let entry = &done(&v.vault_history).1["entries"][0];
+    assert_eq!(entry["from_path"], "Scratch/new.md");
+
+    app.send(Cmd::VaultZone(None));
+    let v = app.settled().await;
+    assert_eq!(v.vault_history, Panel::Idle);
+    let index = paths(&v.vault_list)
+        .iter()
+        .position(|p| p == "Wiki/old.md")
+        .unwrap();
+    app.send(open_vault(VaultRef::Row, done(&v.vault_list).0, index, 0));
+    let v = app.noted_vault("Wiki/old.md").await;
+    assert!(actions(&v).is_empty());
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_move_ends_on_the_note_wherever_it_is() {
+    let fx = Fixture::new("move-lost");
+    let root = fx.vault("empty", "notes", &[("Wiki/a.md", NOTE)]);
+    let mut app = fx.app(Some("empty"));
+    let v = app.editing("Wiki/a.md").await;
+    app.send(Cmd::Timeout(Duration::from_millis(1)));
+    app.send(move_note(1, "Wiki/a.md", &hash_of(&v), "Scratch"));
+    app.until("sent", |v| {
+        !matches!(v.vault_write, Panel::Idle | Panel::Queued)
+    })
+    .await;
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    // Whichever way it went, the note on screen is the one on disk.
+    let v = app
+        .until("the note where it is", |v| {
+            let path = v.vault_path.clone().unwrap_or_default();
+            root.join(&path).exists()
+                && matches!(v.vault_note, Panel::Done { .. })
+                && !waiting(&v.vault_write)
+        })
+        .await;
+    assert_eq!(done(&v.vault_note).1["content"], NOTE);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_move_does_not_follow_to_another_page() {
+    let fx = Fixture::new("move-left");
+    fx.vault("empty", "notes", &[("Scratch/a.md", "body\n")]);
+    let mut app = fx.app(Some("empty"));
+    let v = app.editing("Scratch/a.md").await;
+    app.send(move_note(1, "Scratch/a.md", &hash_of(&v), "Workspace"));
+    app.send(Cmd::VaultZone(None));
+    let v = app
+        .until("the list, the write over", |v| {
+            v.vault_write_id == 1 && v.vault_path.is_none() && !waiting(&v.vault_write)
+        })
+        .await;
+    assert_eq!(v.vault_write, Panel::Idle);
     app.stop().await;
 }

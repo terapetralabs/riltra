@@ -113,7 +113,7 @@
         <h2 id="vault-note-title" tabindex="-1">{#if note}<bdi>{note.title}</bdi>{:else}Note{/if}</h2>
         {#if note}
           <div class="actions">
-            {#if !note.truncated}<button id="note-edit" class="primary" onclick={() => edit(note)}>Edit</button>{/if}
+            {#if !note.truncated}<button id="note-edit" class="primary" disabled={busy(view.vault_write)} onclick={() => edit(note)}>Edit</button>{/if}
             {#each zones.filter((zone) => zone !== note.zone) as to}
               <button id={`note-move-${to}`} disabled={busy(view.vault_write)} onclick={() => move(note, to)}>Move to {to}</button>
             {/each}

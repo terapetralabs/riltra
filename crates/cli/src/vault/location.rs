@@ -131,7 +131,10 @@ fn refuse_other_content(root: &Path) -> Result<(), Refusal> {
             if kind.is_dir() {
                 folders.push(path);
             } else if !(kind.is_file() && name.to_ascii_lowercase().ends_with(".md")) {
-                return refuse(&path, "the folder holds something other than Markdown");
+                return refuse(
+                    &path,
+                    "choose an empty folder or one with only Markdown notes; found",
+                );
             }
         }
     }
@@ -212,7 +215,7 @@ pub fn open(home: &Path) -> Result<Vault, Refusal> {
     let Some(current) = preference(home)? else {
         return Err(Refusal::new(
             "vault_missing",
-            "no vault is set up; run 'riltra vault init --path <dir>'",
+            "no vault is set up yet; create one in Riltra Desktop or run 'riltra vault init --path <dir>'",
         ));
     };
     let root = paths::canonical_root(&current.path)
@@ -545,6 +548,21 @@ mod tests {
             } else {
                 "ok"
             }
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn refusals_tell_what_to_do() {
+        let (base, home, folder) = setup("vault-words");
+        assert_eq!(
+            open(&home).unwrap_err().message,
+            "no vault is set up yet; create one in Riltra Desktop or run 'riltra vault init --path <dir>'"
+        );
+        std::fs::write(folder.join("a.txt"), "x").unwrap();
+        assert_eq!(
+            init(&home, &folder).unwrap_err().message,
+            "choose an empty folder or one with only Markdown notes; found: a.txt"
         );
         std::fs::remove_dir_all(base).unwrap();
     }

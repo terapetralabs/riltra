@@ -288,7 +288,7 @@ pub fn update(
     let mismatch = || {
         Refusal::new(
             "hash_mismatch",
-            format!("'{path}' changed; read it again before updating"),
+            format!("'{path}' was changed somewhere else; load the latest version first"),
         )
     };
     if current != expected_hash {
@@ -354,7 +354,7 @@ pub fn promotion_gaps(s: &Scan, path: &str, to: Zone) -> Result<Vec<String>, Ref
     // "No link breaks" cannot be shown from part of the vault.
     if promotes && !s.complete {
         return incomplete(
-            "some notes were left out, are over 256 KiB or are not UTF-8; links cannot be checked",
+            "some notes in the vault are too large or are not plain text, so links cannot be checked; fix them first",
         );
     }
     let mut gaps = Vec::new();
@@ -420,6 +420,43 @@ fn broken_by_move(s: &Scan, moved: &Entry, dest: &str, to: Zone, gaps: &mut Vec<
     }
 }
 
+/// A gap of `promotion_gaps` as the person reads it.
+fn gap_words(gap: &str) -> String {
+    let (kind, about) = gap.split_once(": ").unwrap_or((gap, ""));
+    match kind {
+        "title" => "add a title line (# Title)".to_string(),
+        "project" => "add a project (projects: name)".to_string(),
+        "from_workspace" => "move it to Workspace first".to_string(),
+        "link" => "link it to another note ([[note name]])".to_string(),
+        "broken_link" => format!("fix the broken link {about}"),
+        "ambiguous_link" => format!("the link {about} matches more than one note"),
+        "other_zone" => "it is already in that zone".to_string(),
+        "broken_inbound" => {
+            // `path: target`; either may hold ": ", but the path ends in ".md".
+            let cut = about
+                .match_indices(": ")
+                .find(|(at, _)| about[..*at].to_ascii_lowercase().ends_with(".md"));
+            match cut {
+                Some((at, sep)) => format!(
+                    "moving it would break the link {} in {}",
+                    &about[at + sep.len()..],
+                    &about[..at]
+                ),
+                None => gap.to_string(),
+            }
+        }
+        _ => gap.to_string(),
+    }
+}
+
+/// The note is not the one the person, or the rules, looked at.
+fn changed_before_move(path: &str) -> Refusal {
+    Refusal::new(
+        "hash_mismatch",
+        format!("'{path}' was changed somewhere else; load the latest version before moving it"),
+    )
+}
+
 /// Delete, and a move without the hash the person saw, are for a human at a terminal.
 fn human_only(w: Writer) -> Result<(), Refusal> {
     match w {
@@ -468,7 +505,10 @@ fn relocate(
     let moved = (|| {
         // The rules were checked on this content: an edit since then voids them.
         if file_hash(v, from)?.as_deref() != Some(hash) {
-            return Err(Refusal::new("hash_mismatch", format!("'{from}' changed")));
+            return Err(match action {
+                Action::Move => changed_before_move(from),
+                _ => Refusal::new("hash_mismatch", format!("'{from}' changed")),
+            });
         }
         // Checked under the lock; a rename would replace an existing file. The
         // second test catches names the file system folds but we do not.
@@ -534,19 +574,19 @@ fn promote(
         .ok_or_else(|| missing(path))?;
     // Before the rules: what they would say is about text the person has not seen.
     if expected_hash.is_some_and(|seen| seen != hash) {
-        return Err(Refusal::new(
-            "hash_mismatch",
-            format!("'{path}' changed; read it again before moving"),
-        ));
+        return Err(changed_before_move(path));
     }
     let gaps = promotion_gaps(&s, path, to)?;
     if !gaps.is_empty() {
         let mut refusal = Refusal::new(
             "requirement_unmet",
             format!(
-                "'{path}' cannot move to {}: {}",
+                "'{path}' cannot move to {} yet: {}",
                 to.as_str(),
-                gaps.join(", ")
+                gaps.iter()
+                    .map(|g| gap_words(g))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             ),
         );
         refusal.items = gaps;
@@ -1334,6 +1374,101 @@ mod tests {
             assert_eq!(code(moved), refusal);
         }
         move_reviewed(&v, Writer::CliTty, &w.path, Zone::Workspace, &w.hash).unwrap();
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    fn message<T: std::fmt::Debug>(r: Result<T, Refusal>) -> String {
+        r.unwrap_err().message
+    }
+
+    #[test]
+    fn a_changed_note_is_refused_in_plain_words() {
+        let (base, v) = vault("vault-words-hash");
+        let w = create(&v, Writer::Ui, Zone::Scratch, "a", b"one").unwrap();
+        assert_eq!(
+            message(update(&v, Writer::Ui, &w.path, "0", b"two")),
+            "'Scratch/a.md' was changed somewhere else; load the latest version first"
+        );
+        let moving =
+            "'Scratch/a.md' was changed somewhere else; load the latest version before moving it";
+        assert_eq!(
+            message(move_reviewed(&v, Writer::Ui, &w.path, Zone::Workspace, "0")),
+            moving
+        );
+        // The check right before the rename says the same.
+        let c = record::open_write(&v.home, &v.id).unwrap();
+        let late = relocate(
+            &v,
+            &c,
+            Writer::Ui,
+            Action::Move,
+            &w.path,
+            "Workspace/a.md",
+            "0",
+        );
+        assert_eq!(message(late), moving);
+        drop(c);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn missing_requirements_are_said_in_plain_words() {
+        let (base, v) = vault("vault-words-gaps");
+        put(&v, "Scratch/a.md", "text");
+        put(&v, "Workspace/w.md", "[[nowhere]] [[dup]]\n");
+        put(&v, "Scratch/dup.md", "x");
+        put(&v, "Wiki/dup.md", "x");
+        put(&v, "Workspace/in.md", "# In\n");
+        put(&v, "Workspace/c.md", "[in](in.md)\n");
+        for (path, to, says) in [
+            (
+                "Scratch/a.md",
+                Zone::Workspace,
+                "'Scratch/a.md' cannot move to Workspace yet: add a title line (# Title); add a project (projects: name)",
+            ),
+            (
+                "Scratch/a.md",
+                Zone::Wiki,
+                "'Scratch/a.md' cannot move to Wiki yet: move it to Workspace first",
+            ),
+            (
+                "Scratch/a.md",
+                Zone::Scratch,
+                "'Scratch/a.md' cannot move to Scratch yet: it is already in that zone",
+            ),
+            (
+                "Workspace/w.md",
+                Zone::Wiki,
+                "'Workspace/w.md' cannot move to Wiki yet: add a title line (# Title); fix the broken link nowhere; the link dup matches more than one note; link it to another note ([[note name]])",
+            ),
+            (
+                "Workspace/in.md",
+                Zone::Wiki,
+                "'Workspace/in.md' cannot move to Wiki yet: moving it would break the link in.md in Workspace/c.md",
+            ),
+        ] {
+            assert_eq!(message(move_note(&v, Writer::CliTty, path, to)), says);
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_link_with_a_colon_keeps_its_name() {
+        assert_eq!(
+            gap_words("broken_inbound: Wiki/a.MD: b: c"),
+            "moving it would break the link b: c in Wiki/a.MD"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_vault_is_said_in_plain_words() {
+        let (base, v) = vault("vault-words-scan");
+        put(&v, "Workspace/a.md", "# A\n[[b]]\n");
+        put(&v, "Workspace/big.md", &"a".repeat(MAX_NOTE_BYTES + 1));
+        assert_eq!(
+            message(move_note(&v, Writer::CliTty, "Workspace/a.md", Zone::Wiki)),
+            "some notes in the vault are too large or are not plain text, so links cannot be checked; fix them first"
+        );
         std::fs::remove_dir_all(base).unwrap();
     }
 }

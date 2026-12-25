@@ -1111,6 +1111,34 @@ pub fn semantic_definitions_for(
         .map_err(|e| e.to_string())
 }
 
+/// Every definition fact of one snapshot by import and symbol, each list in the
+/// order `semantic_definitions_for` returns.
+pub type DefinitionFacts = std::collections::BTreeMap<(i64, String), Vec<SemanticFact>>;
+
+pub fn semantic_definitions(
+    conn: &Connection,
+    snapshot_id: i64,
+) -> Result<DefinitionFacts, String> {
+    let mut statement = conn
+        .prepare("SELECT import_id, file_id, rel_path, file_digest, symbol_uri, display_name, roles, start_line, start_col, end_line, end_col, byte_start, byte_end, precision, relationships, external FROM semantic_facts WHERE snapshot_id = ?1 AND symbol_uri IS NOT NULL AND (roles & 1) != 0 ORDER BY rel_path, byte_start, byte_end, id")
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([snapshot_id], |row| {
+            semantic_fact_from_row(snapshot_id, row)
+        })
+        .map_err(|e| e.to_string())?;
+    let mut definitions = DefinitionFacts::new();
+    for fact in rows {
+        let fact = fact.map_err(|e| e.to_string())?;
+        let uri = fact.symbol_uri.clone().unwrap_or_default();
+        definitions
+            .entry((fact.import_id, uri))
+            .or_default()
+            .push(fact);
+    }
+    Ok(definitions)
+}
+
 pub fn file_identity(
     conn: &Connection,
     snapshot_id: i64,
@@ -2585,31 +2613,64 @@ pub fn proven_edge_page(
     Ok((edges, unknown as usize))
 }
 
-/// The proven predicate shared by the area map (`map::is_proven`): `CALLS` or
+/// The proven predicate shared by the area map and `map::is_proven`: `CALLS` or
 /// `REFERENCES` at `Exact` precision, no unresolved marker, and a known callee.
 const PROVEN_EDGE_SQL: &str = "edge_kind IN ('CALLS', 'REFERENCES') AND precision = 'Exact' AND unresolved IS NULL AND callee_kind != 'unknown'";
 
-/// Edge rows for an area map read: `CALLS`, `REFERENCES` and `POTENTIAL_CALL`
-/// (never `IMPORTS`). Proven rows come first, then every other row, each group
-/// in `EDGE_ORDER`, so the `limit` drops candidate rows before any proven row.
-pub fn map_edges(conn: &Connection, snapshot_id: i64, limit: i64) -> Result<Vec<EdgeRow>, String> {
+/// Proven rows of one caller file with the same kind and callee.
+pub struct ProvenGroup {
+    pub caller_path: String,
+    pub edge_kind: String,
+    /// `None` when the stored callee cannot be decoded.
+    pub callee: Option<EdgeEndpoint>,
+    pub count: usize,
+}
+
+/// Every proven row of one snapshot, counted in SQL so the area map reads all
+/// of them without one row per call site.
+pub fn map_proven_groups(conn: &Connection, snapshot_id: i64) -> Result<Vec<ProvenGroup>, String> {
+    const KEY: &str = "caller_file, edge_kind, callee_kind, callee_import_id, callee_uri, callee_doc, callee_path, callee_bs, callee_be";
     let sql = format!(
-        "SELECT {EDGE_COLS} FROM code_edges WHERE snapshot_id = ?1 AND edge_kind IN ('CALLS', 'REFERENCES', 'POTENTIAL_CALL') ORDER BY CASE WHEN {PROVEN_EDGE_SQL} THEN 0 ELSE 1 END, {EDGE_ORDER} LIMIT ?2"
+        "SELECT {KEY}, COUNT(*) FROM code_edges WHERE snapshot_id = ?1 AND {PROVEN_EDGE_SQL} GROUP BY {KEY}"
     );
     let mut statement = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = statement
-        .query_map(params![snapshot_id, limit], read_edge)
+        .query_map([snapshot_id], |row| {
+            let kind: String = row.get(2)?;
+            Ok(ProvenGroup {
+                caller_path: row.get(0)?,
+                edge_kind: row.get(1)?,
+                callee: read_endpoint(
+                    &kind,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                ),
+                count: row.get::<_, i64>(9)? as usize,
+            })
+        })
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
 }
 
-/// Number of proven rows in one snapshot, never capped by a read limit.
-pub fn proven_edge_count(conn: &Connection, snapshot_id: i64) -> Result<usize, String> {
-    let sql =
-        format!("SELECT COUNT(*) FROM code_edges WHERE snapshot_id = ?1 AND {PROVEN_EDGE_SQL}");
-    conn.query_row(&sql, [snapshot_id], |row| row.get::<_, i64>(0))
-        .map(|n| n as usize)
+/// Name-only calls of one snapshot as (caller file, callee name, count).
+pub fn map_candidate_groups(
+    conn: &Connection,
+    snapshot_id: i64,
+) -> Result<Vec<(String, String, usize)>, String> {
+    let mut statement = conn
+        .prepare("SELECT caller_file, callee_name, COUNT(*) FROM code_edges WHERE snapshot_id = ?1 AND edge_kind = 'POTENTIAL_CALL' AND callee_kind = 'unknown' AND callee_name != '' GROUP BY caller_file, callee_name")
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([snapshot_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? as usize))
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
 }
 
@@ -2983,11 +3044,11 @@ pub(crate) mod tests {
         attach_src, carry_semantic_facts, content_digest, content_identity, db_path, detach_src,
         files_of, finish_snapshot, fts_available, grammar_versions, insert_call, insert_edge,
         insert_file, insert_import, insert_semantic_facts, insert_semantic_import, insert_snapshot,
-        insert_symbol, is_readable_db, latest_snapshot, live_base, map_edges, meta_get, meta_set,
-        migrate, open_live, open_memory, open_read, promote_staging, proven_edge_count,
-        proven_edge_page, search_symbols, semantic_facts_for, semantic_generation,
-        semantic_imports_for, staging_path, symbols_in_files, EdgeEndpoint, EdgeRow, FileRow,
-        IndexRead, SemanticFact, SemanticImport, Snapshot, SymbolRow, SCHEMA_VERSION,
+        insert_symbol, is_readable_db, latest_snapshot, live_base, meta_get, meta_set, migrate,
+        open_live, open_memory, open_read, promote_staging, proven_edge_page, search_symbols,
+        semantic_facts_for, semantic_generation, semantic_imports_for, staging_path,
+        symbols_in_files, EdgeEndpoint, EdgeRow, FileRow, IndexRead, SemanticFact, SemanticImport,
+        Snapshot, SymbolRow, SCHEMA_VERSION,
     };
     use crate::testutil::tmpdir;
     use std::path::Path;
@@ -6148,32 +6209,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn map_edges_excludes_imports_and_orders() {
+    fn map_groups_count_proven_and_name_only_rows() {
         let conn = open_memory().unwrap();
-        let mut candidate = stored_edge(
+        let call = stored_edge(
+            Some(scip_endpoint("seed")),
+            Some(scip_endpoint("called")),
+            "CALLS",
+            "Exact",
+            None,
+        );
+        let mut named = stored_edge(
             Some(scip_endpoint("seed")),
             None,
             "POTENTIAL_CALL",
             "Heuristic",
             None,
         );
-        // Sorts before the proven rows by EDGE_ORDER, so only the proven-first
-        // rule can put it last.
-        candidate.caller_path = "a.py".to_string();
-        let proven_call = stored_edge(
-            Some(scip_endpoint("seed")),
-            Some(scip_endpoint("proven-call")),
-            "CALLS",
-            "Exact",
-            None,
-        );
-        let proven_reference = stored_edge(
-            Some(scip_endpoint("seed")),
-            Some(syntax_endpoint("ref.py", 40)),
-            "REFERENCES",
-            "Exact",
-            None,
-        );
+        named.callee_name = "run".to_string();
         let import = stored_edge(
             Some(scip_endpoint("seed")),
             Some(scip_endpoint("imports")),
@@ -6181,24 +6233,19 @@ pub(crate) mod tests {
             "Exact",
             None,
         );
-        for row in [&candidate, &proven_call, &proven_reference, &import] {
+        for row in [&call, &call, &named, &named, &named, &import] {
             insert_edge(&conn, row).unwrap();
         }
-        let rows = map_edges(&conn, 1, 10).unwrap();
-        let kinds: Vec<&str> = rows.iter().map(|row| row.edge_kind.as_str()).collect();
-        assert_eq!(kinds.len(), 3, "IMPORTS is never read: {kinds:?}");
-        assert_eq!(kinds[2], "POTENTIAL_CALL", "proven rows first: {kinds:?}");
-        let mut proven_kinds = kinds[..2].to_vec();
-        proven_kinds.sort_unstable();
-        assert_eq!(proven_kinds, ["CALLS", "REFERENCES"]);
-        let capped = map_edges(&conn, 1, 2).unwrap();
-        let mut capped_kinds: Vec<&str> = capped.iter().map(|row| row.edge_kind.as_str()).collect();
-        capped_kinds.sort_unstable();
-        assert_eq!(capped_kinds, ["CALLS", "REFERENCES"]);
+        let proven = super::map_proven_groups(&conn, 1).unwrap();
+        assert_eq!(proven.len(), 1, "IMPORTS is never read");
+        assert_eq!(proven[0].count, 2);
+        assert_eq!(proven[0].callee, Some(scip_endpoint("called")));
+        let names = super::map_candidate_groups(&conn, 1).unwrap();
+        assert_eq!(names, [(named.caller_path.clone(), "run".to_string(), 3)]);
     }
 
     #[test]
-    fn proven_edge_count_counts_whole_snapshot() {
+    fn map_proven_groups_keep_only_proven_rows_of_one_snapshot() {
         let conn = open_memory().unwrap();
         let rows = [
             stored_edge(
@@ -6247,8 +6294,12 @@ pub(crate) mod tests {
         for row in &rows {
             insert_edge(&conn, row).unwrap();
         }
-        assert_eq!(proven_edge_count(&conn, 1).unwrap(), 3);
-        assert_eq!(proven_edge_count(&conn, 2).unwrap(), 0);
+        let proven = |snapshot| -> usize {
+            let groups = super::map_proven_groups(&conn, snapshot).unwrap();
+            groups.iter().map(|group| group.count).sum()
+        };
+        assert_eq!(proven(1), 3);
+        assert_eq!(proven(2), 0);
     }
 
     #[test]

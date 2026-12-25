@@ -1663,8 +1663,7 @@ fn project_map_doc(input: &MapInput) -> CallToolResult {
         Err(error) => return error,
     };
     let flows = input.flows.unwrap_or(true);
-    let limits = map::Limits::DEFAULT;
-    let area_map = match map::collect_with(&home, &input.repo, &root, depth, limits, flows, || {}) {
+    let area_map = match map::collect_with(&home, &input.repo, &root, depth, flows, || {}) {
         Ok(value) => value,
         Err(error) => return tool_error("store_error", &error),
     };

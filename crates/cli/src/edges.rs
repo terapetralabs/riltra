@@ -1207,14 +1207,31 @@ pub(crate) fn owner_bridges_strict(
 type OwnerLookup<'a> =
     dyn FnMut(i64, &store::SymbolRow, &str, &str) -> Result<Option<EdgeEndpoint>, String> + 'a;
 
-/// Symbol rows per file, kept for one map read of one snapshot.
-pub(crate) type FileSymbols = BTreeMap<String, Vec<store::SymbolRow>>;
+/// What one map read of one snapshot keeps between callees.
+#[derive(Default)]
+pub(crate) struct MapRead {
+    definitions: store::DefinitionFacts,
+    symbols: BTreeMap<String, Vec<store::SymbolRow>>,
+    files: BTreeMap<String, Option<(i64, String)>>,
+    imports: BTreeMap<i64, bool>,
+}
+
+impl MapRead {
+    pub(crate) fn load(conn: &rusqlite::Connection, snapshot_id: i64) -> Result<MapRead, String> {
+        Ok(MapRead {
+            definitions: store::semantic_definitions(conn, snapshot_id)?,
+            symbols: BTreeMap::new(),
+            files: BTreeMap::new(),
+            imports: BTreeMap::new(),
+        })
+    }
+}
 
 pub(crate) fn owner_bridges_map(
     conn: &rusqlite::Connection,
     snapshot_id: i64,
     endpoint: &EdgeEndpoint,
-    symbols: &mut FileSymbols,
+    read: &mut MapRead,
     owner: &mut OwnerLookup<'_>,
 ) -> Result<Vec<OwnerBridge>, String> {
     owner_bridges_checked(
@@ -1224,7 +1241,7 @@ pub(crate) fn owner_bridges_map(
         None,
         || false,
         true,
-        Some((symbols, owner)),
+        Some((read, owner)),
     )
 }
 
@@ -1237,12 +1254,19 @@ fn owner_bridges_checked(
     limit: Option<usize>,
     expired: impl Fn() -> bool,
     strict: bool,
-    cached: Option<(&mut FileSymbols, &mut OwnerLookup<'_>)>,
+    cached: Option<(&mut MapRead, &mut OwnerLookup<'_>)>,
 ) -> Result<Vec<OwnerBridge>, String> {
-    let (mut files, mut cached_owner) = match cached {
-        Some((files, owner)) => (Some(files), Some(owner)),
-        None => (None, None),
-    };
+    let (definitions, mut symbols_read, mut files_read, mut imports_read, mut cached_owner) =
+        match cached {
+            Some((read, owner)) => (
+                Some(&read.definitions),
+                Some(&mut read.symbols),
+                Some(&mut read.files),
+                Some(&mut read.imports),
+                Some(owner),
+            ),
+            None => (None, None, None, None, None),
+        };
     let EdgeEndpoint::Scip {
         import_id,
         symbol_uri,
@@ -1251,20 +1275,40 @@ fn owner_bridges_checked(
     else {
         return Ok(Vec::new());
     };
-    let valid = store::semantic_import_by_id(conn, *import_id)?
-        .is_some_and(|(_, i)| i.snapshot_id == snapshot_id && import_provenance_ok(&i));
+    let known = imports_read
+        .as_ref()
+        .and_then(|m| m.get(import_id))
+        .copied();
+    let valid = match known {
+        Some(valid) => valid,
+        None => store::semantic_import_by_id(conn, *import_id)?
+            .is_some_and(|(_, i)| i.snapshot_id == snapshot_id && import_provenance_ok(&i)),
+    };
+    if let Some(map) = imports_read.as_mut() {
+        map.insert(*import_id, valid);
+    }
     if !valid {
         return Ok(Vec::new());
     }
     let mut aliases = Vec::new();
-    let definitions = store::semantic_definitions_for(
-        conn,
-        snapshot_id,
-        *import_id,
-        symbol_uri,
-        doc.as_deref(),
-        limit.map(|n| n as i64 + 1).unwrap_or(i64::MAX),
-    )?;
+    let queried;
+    let definitions: &[store::SemanticFact] = match definitions {
+        Some(all) => all
+            .get(&(*import_id, symbol_uri.clone()))
+            .map(Vec::as_slice)
+            .unwrap_or_default(),
+        None => {
+            queried = store::semantic_definitions_for(
+                conn,
+                snapshot_id,
+                *import_id,
+                symbol_uri,
+                doc.as_deref(),
+                limit.map(|n| n as i64 + 1).unwrap_or(i64::MAX),
+            )?;
+            &queried
+        }
+    };
     if limit.is_some_and(|cap| definitions.len() > cap) {
         return Err("mapping-budget".to_string());
     }
@@ -1278,14 +1322,25 @@ fn owner_bridges_checked(
         {
             continue;
         }
-        let Some((fid, digest)) = store::file_identity(conn, snapshot_id, &fact.rel_path)? else {
+        let known = files_read
+            .as_ref()
+            .and_then(|m| m.get(&fact.rel_path))
+            .cloned();
+        let identity = match known {
+            Some(identity) => identity,
+            None => store::file_identity(conn, snapshot_id, &fact.rel_path)?,
+        };
+        if let Some(map) = files_read.as_mut() {
+            map.insert(fact.rel_path.clone(), identity.clone());
+        }
+        let Some((fid, digest)) = identity else {
             continue;
         };
         if fact.file_digest != digest || !fact.file_id.is_none_or(|bound| bound == fid) {
             continue;
         }
         let read;
-        let symbols: &[store::SymbolRow] = match files.as_mut() {
+        let symbols: &[store::SymbolRow] = match symbols_read.as_mut() {
             Some(files) => {
                 if !files.contains_key(&fact.rel_path) {
                     let rows = store::symbols_at(conn, snapshot_id, &fact.rel_path)?;
@@ -1324,7 +1379,7 @@ fn owner_bridges_checked(
         };
         if mapped.is_some_and(|mapped| unify(endpoint, &mapped)) {
             let alias = EdgeEndpoint::SyntaxDef {
-                path: fact.rel_path,
+                path: fact.rel_path.clone(),
                 byte_start: owner.byte_start,
                 byte_end: owner.byte_end,
             };

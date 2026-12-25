@@ -802,9 +802,9 @@ MCP. Markdown is CLI only.
   action is to validate the graph with `riltra semantic import` or
   `riltra index --full --repo <name>`. riltra does not repair the token, and the map
   never writes it.
-- **Completeness and bounds.** One report reads at most 50,000 edge rows.
-  `completeness` says whether all edges and all proven relations were read; when
-  they were not, links and hubs describe only what was read. `import_verification`
+- **Completeness and bounds.** A report counts every stored edge of the snapshot,
+  grouped in the database, with no row cap; `completeness` gives those totals.
+  `import_verification`
   counts every semantic import before any list cap, so a `Stale` import past the
   20-import list still appears there and triggers its next action. The named bounds
   are: 50 areas (the ones with most files), 3 entry points and 3 hubs per area, 100

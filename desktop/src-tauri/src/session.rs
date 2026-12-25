@@ -2655,7 +2655,11 @@ impl<E: Fn(View)> Session<E> {
         let (tool, args) = match target {
             Target::Folder => ("riltra_repo_list", json!({})),
             Target::Status => ("riltra_repo_status", json!({ "repo": repo })),
-            Target::Map => ("riltra_project_map", json!({ "repo": repo })),
+            // The Overview shows no flows, and building them more than doubles the wait.
+            Target::Map => (
+                "riltra_project_map",
+                json!({ "repo": repo, "flows": false }),
+            ),
             Target::Search => match &self.view.query {
                 Some(Query {
                     text,

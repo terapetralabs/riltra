@@ -52,7 +52,7 @@ close the window.
 
 ## Build and test
 
-Needs Node, a stable Rust toolchain, `tauri-cli` 2, and the released Riltra v0.6.0
+Needs Node, a stable Rust toolchain, `tauri-cli` 2, and the released Riltra v0.7.0
 Windows binary.
 
 ```
@@ -116,7 +116,7 @@ cover a connection to a numeric address, and says nothing about UDP.
   warning block then shows the index state and no command.
 - The app draws its own title bar, so the Windows 11 snap layout menu on the maximize button
   is not available.
-- Project records only reads. Core 0.6.0 cannot list the code bindings of a note: they show only
+- Project records only reads. Core 0.7.0 cannot list the code bindings of a note: they show only
   for a note opened from a definition.
 - An answer over 8 MiB is refused (`payload_too_large`): a change with many thousands of
   definitions cannot be shown.
@@ -124,7 +124,7 @@ cover a connection to a numeric address, and says nothing about UDP.
 - Unsaved text is not kept: shutting Windows down or logging off is not guarded.
 - The package test cannot cut the network; it samples the TCP endpoints of the app's
   processes and does not see UDP or DNS.
-- Core 0.6.0 does not name the calling definition: callers and impact paths show the file
+- Core 0.7.0 does not name the calling definition: callers and impact paths show the file
   and the byte range of the call.
 - Process lifetime is designed for Windows only.
 - The silent uninstaller keeps the app data folder and a registry key under `HKCU\Software`.

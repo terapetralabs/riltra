@@ -335,7 +335,7 @@ async fn missing_folder_empty_registry_and_broken_registry_differ() {
     app.send(Cmd::Folder(Ok(Some(fx.path("empty")))));
     let v = app.until("empty", |v| v.folder == FolderState::Empty).await;
     assert!(v.repos.is_empty());
-    assert_eq!(v.core_version, "0.6.0");
+    assert_eq!(v.core_version, "0.7.0");
     assert_eq!(riltra_desktop::CORE_VERSION, v.core_version);
 
     std::fs::write(fx.path("empty/registry.json"), "{not json").unwrap();
@@ -1223,6 +1223,16 @@ async fn semantic_import_with_enclosing_occurrence_exposes_proven_relations_and_
         "{area}"
     );
     assert!(area["proven_internal"].as_u64().unwrap_or(0) > 0, "{area}");
+    // The app shows no flows, so it does not ask the core to build them.
+    assert_eq!(map["flows"].as_array().map(Vec::len), Some(0), "{map}");
+    assert!(
+        map["omissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["section"] == "flows" && o["reason"] == "not_requested"),
+        "{map}"
+    );
     let v = app.searched("one", Mode::Name).await;
     let v = app.opened(Pick::Results, done(&v.search).0, 0).await;
     let detail = done(&v.detail).0;

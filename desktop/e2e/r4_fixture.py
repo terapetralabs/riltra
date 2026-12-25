@@ -45,7 +45,21 @@ docs=[doc('alpha/lib.rs',[occ(target,1,7,13)],[info(target,'target')]),
 meta=field(2,field(1,'scip-test-cli')+field(2,'1.0'))+field(3,'file://'+str(repo).replace('\\','/'))+var(4,1)
 scip=base/'fixture.scip'; scip.write_bytes(field(1,meta)+b''.join(field(2,d) for d in docs))
 print(run([str(core),'semantic','import','--repo','semantic','--scip',str(scip)]))
-result=run([str(core),'map','--repo','semantic','--format','json'])
+# The report the app asks for: over MCP and without flows, which the CLI cannot leave out.
+def app_map():
+    start = {'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':'r4','version':'0'}}
+    call = {'name':'riltra_project_map','arguments':{'repo':'semantic','flows':False}}
+    p = subprocess.Popen([str(core),'mcp'], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding='utf-8')
+    for m in ({'id':1,'method':'initialize','params':start},
+              {'method':'notifications/initialized'},
+              {'id':2,'method':'tools/call','params':call}):
+        p.stdin.write(json.dumps({'jsonrpc':'2.0', **m})+'\n')
+    p.stdin.flush()
+    reply = next(r for r in map(json.loads, p.stdout) if r.get('id') == 2)
+    p.stdin.close(); p.wait(timeout=30)
+    if reply['result'].get('isError'): raise RuntimeError(reply)
+    return reply['result']['content'][0]['text']
+result=app_map()
 (base/'map.json').write_text(result,encoding='utf8')
 data=json.loads(result)
 print(json.dumps({'areas':len(data['areas']),'links':data['links'],'hubs':[(a['area'],a['hubs']) for a in data['areas']], 'omissions':data['omissions']}))

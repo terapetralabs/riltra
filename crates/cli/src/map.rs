@@ -2316,6 +2316,12 @@ mod tests {
 
     /// A certified graph whose cross-file callee is attributed through a SCIP bridge.
     fn scip_bridge_fixture(tag: &str) -> Fixture {
+        let target = "scip-test test test-pkg 1.0.0 lib.py/target().";
+        scip_fixture_with(tag, target, "target")
+    }
+
+    /// The bridge fixture with a chosen callee symbol and definition display name.
+    fn scip_fixture_with(tag: &str, target: &str, display: &str) -> Fixture {
         let caller_src: &[u8] = b"def caller():\n    return target()\n";
         let lib_src: &[u8] = b"def target():\n    return 1\n";
         let caller_digest = store::content_digest(caller_src);
@@ -2331,7 +2337,6 @@ mod tests {
             "UTF8",
             "9f2c3a4b5d6e7f80",
         );
-        let target = "scip-test test test-pkg 1.0.0 lib.py/target().";
         let caller = "scip-test test test-pkg 1.0.0 main.py/caller().";
         store::insert_semantic_facts(
             &f.conn,
@@ -2342,7 +2347,7 @@ mod tests {
                     "crates/b/lib.py",
                     &lib_digest,
                     Some(target),
-                    "target",
+                    display,
                     0x1,
                     (1, 5, 1, 11),
                     (4, 10),
@@ -2623,6 +2628,36 @@ mod tests {
         let w = report(&g, 2);
         assert_eq!(w["completeness"]["unattributed_endpoints"], 1);
         assert_eq!(w["links"], json!([]));
+    }
+
+    #[test]
+    fn map_scip_callee_without_display_name_is_linked() {
+        // scip-python sets no display name: the descriptor names the function.
+        let cross = json!({"from":"crates/a","to":"crates/b","kind":"CALLS","count":1});
+        for (tag, symbol) in [
+            ("map-nameless-function", "lib.py/target()."),
+            ("map-nameless-method", "lib.py/Box#target()."),
+        ] {
+            let symbol = format!("scip-test test test-pkg 1.0.0 {symbol}");
+            let v = report(&scip_fixture_with(tag, &symbol, ""), 2);
+            assert!(
+                v["links"].as_array().unwrap().contains(&cross),
+                "{symbol}: {}",
+                v["links"]
+            );
+            assert_eq!(v["completeness"]["unattributed_endpoints"], 0, "{symbol}");
+        }
+
+        // Controls: a longer name and a parameter do not name the function.
+        for (tag, symbol) in [
+            ("map-nameless-suffix", "lib.py/retarget()."),
+            ("map-nameless-parameter", "lib.py/target().(target)"),
+        ] {
+            let symbol = format!("scip-test test test-pkg 1.0.0 {symbol}");
+            let v = report(&scip_fixture_with(tag, &symbol, ""), 2);
+            assert_eq!(v["links"], json!([]), "{symbol}");
+            assert_eq!(v["completeness"]["unattributed_endpoints"], 1, "{symbol}");
+        }
     }
 
     #[test]

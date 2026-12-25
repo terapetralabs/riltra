@@ -1041,6 +1041,10 @@ pub fn semantic_owner_uris(
     digest: &str,
 ) -> Result<Vec<OwnerUri>, String> {
     // Restrict owner lookup to this file instead of scanning the snapshot.
+    // A producer may set no display name (scip-python); the symbol's final
+    // descriptor then names the function or method.
+    // shortcut: only `name().` descriptors; add disambiguated ones when a
+    // nameless producer emits them.
     let mut stmt = conn
         .prepare(
             "SELECT DISTINCT f.symbol_uri,
@@ -1052,7 +1056,7 @@ pub fn semantic_owner_uris(
                (SELECT value FROM meta WHERE key = ?9 || i.artifact_id)
              FROM semantic_facts AS f INDEXED BY idx_semfacts_span
              JOIN semantic_imports AS i ON i.id = f.import_id
-             WHERE f.snapshot_id=?1 AND f.import_id=?2 AND f.rel_path=?3 AND f.display_name=?4 AND (f.roles & 1)!=0 AND f.symbol_uri IS NOT NULL AND f.file_digest=?5 AND (f.file_id IS NULL OR f.file_id=?6) AND f.byte_start>=?7 AND f.byte_end<=?8
+             WHERE f.snapshot_id=?1 AND f.import_id=?2 AND f.rel_path=?3 AND (f.display_name=?4 OR (COALESCE(f.display_name,'')='' AND substr(f.symbol_uri, -(length(?4)+4)) IN ('/'||?4||'().', '#'||?4||'().'))) AND (f.roles & 1)!=0 AND f.symbol_uri IS NOT NULL AND f.file_digest=?5 AND (f.file_id IS NULL OR f.file_id=?6) AND f.byte_start>=?7 AND f.byte_end<=?8
              ORDER BY f.symbol_uri LIMIT 2",
         )
         .map_err(|e| e.to_string())?;
@@ -1328,7 +1332,7 @@ pub fn semantic_generation(conn: &Connection) -> Result<i64, String> {
 
 // Bump when persisted relationship proof rules change. This is derivation
 // compatibility metadata, independent of the SQLite schema version.
-const GRAPH_PROOF_REVISION: &str = "item5-k1-identity-3";
+const GRAPH_PROOF_REVISION: &str = "item5-k1-identity-4";
 
 fn graph_proof_token(conn: &Connection, snapshot_id: i64) -> Result<String, String> {
     let nonce: String = conn
@@ -3168,6 +3172,16 @@ pub(crate) mod tests {
         let conn = open_memory().unwrap();
         let snapshot = insert_snapshot(&conn, &sample_snapshot()).unwrap();
         meta_set(&conn, "graph_proof", "item5-k1-identity-2:test-nonce-1:0").unwrap();
+        assert!(!super::graph_proof_current(&conn, snapshot).unwrap());
+        super::mark_graph_proof(&conn, snapshot).unwrap();
+        assert!(super::graph_proof_current(&conn, snapshot).unwrap());
+    }
+
+    #[test]
+    fn nameless_definition_owner_fix_rejects_old_graph_proof() {
+        let conn = open_memory().unwrap();
+        let snapshot = insert_snapshot(&conn, &sample_snapshot()).unwrap();
+        meta_set(&conn, "graph_proof", "item5-k1-identity-3:test-nonce-1:0").unwrap();
         assert!(!super::graph_proof_current(&conn, snapshot).unwrap());
         super::mark_graph_proof(&conn, snapshot).unwrap();
         assert!(super::graph_proof_current(&conn, snapshot).unwrap());

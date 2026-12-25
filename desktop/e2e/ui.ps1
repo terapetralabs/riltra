@@ -415,6 +415,33 @@ function Test-R4Report {
     Check 'R4 : Back focuses the list heading in a narrow window' (Has "document.activeElement.id === 'areas-title'" 5) (Focused)
     $null = [W.V]::SetWindowPos($app.MainWindowHandle, [IntPtr]::Zero, 20, 20, [int](1024 * $dpi), [int](720 * $dpi), 4)
     Start-Sleep -Milliseconds 500
+
+    # The same report as a graph: one dot an area, one proven line a related pair.
+    Page-Eval "window.__csp = []; addEventListener('securitypolicyviolation', e => __csp.push(e.violatedDirective)); true" | Out-Null
+    Check 'R4 graph : Graph reachable by Tab' (Tab-To "e.id === 'view-graph'") (Focused)
+    Key 'Enter'
+    Check 'R4 graph : one dot for every area of the report' (Has "document.querySelectorAll('#graph [data-area]').length === $($report.areas.Count)")
+    $lines = "(() => { const r = $json; const areas = new Set(r.areas.map(a => a.area)); const listed = l => areas.has(l.from) && areas.has(l.to); const pair = l => [l.from, l.to].sort().join('\n'); const proven = new Set(r.links.filter(listed).map(pair)); const guess = new Set(r.candidate_links.filter(listed).map(pair).filter(p => !proven.has(p))); const drawn = c => [...document.querySelectorAll('#graph line')].filter(l => l.dataset.candidate === c).map(l => l.dataset.a + '\n' + l.dataset.b).sort().join('|'); const same = set => [...set].sort().join('|'); return { proven: drawn('false') === same(proven), none: drawn('true') === '', guess: drawn('true') === same(guess) }; })()"
+    Check 'R4 graph : proven lines are the report pairs, candidates hidden' (Page-Eval "(() => { const x = $lines; return x.proven && x.none; })()")
+    Check 'R4 graph : candidate control reachable by Tab' (Tab-To "e.id === 'graph-candidates'") (Focused)
+    Key 'Space'
+    Check 'R4 graph : candidate lines after Space' (Has "(() => { const x = $lines; return x.proven && x.guess; })()")
+    Key 'Space'
+    Check 'R4 graph : Space hides the candidate lines again' (Has "(() => { const x = $lines; return x.proven && x.none; })()")
+    $dot = @($report.areas)[0].area | ConvertTo-Json -Compress
+    Check 'R4 graph : a dot reachable by Tab' (Tab-To "e.matches('#graph [data-area]') && e.dataset.area === $dot") (Focused)
+    R7-Focus 'R4 graph dot'
+    Shot 'ui-r4-graph'
+    Key 'Space'
+    Check 'R4 graph : Space picks the dot and stays on the graph' (Has "document.getElementById('picked-title')?.textContent === $dot && document.activeElement.dataset.area === $dot && !document.getElementById('area-view')") (Focused)
+    Key 'Enter'
+    Check 'R4 graph : Enter opens the area' (Has "document.activeElement.id === 'area-title' && document.activeElement.innerText === $dot") (Focused)
+    Key 'ArrowLeft' 1
+    Check 'R4 graph : Back returns to the graph' (Has "document.querySelector('#graph [data-area]') && document.activeElement.id === 'areas-title'") (Focused)
+    Check 'R4 graph : nothing blocked by the content security policy' (Page-Eval "__csp.length === 0") (Page-Eval "__csp.join(' ')")
+    Check 'R4 graph : List reachable by Tab' (Tab-To "e.id === 'view-list'") (Focused)
+    Key 'Enter'
+    Check 'R4 graph : List shows every area again' (Has "document.querySelectorAll('.areas .row').length === $($report.areas.Count)")
 }
 
 # The R7 checks below use only key events to select and operate controls. Page-Eval

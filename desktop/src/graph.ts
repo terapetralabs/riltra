@@ -3,6 +3,12 @@
 // this only folds the report's rows and applies the window's filters.
 
 export interface Filters { hidden: Set<string>; calls: boolean; references: boolean; candidates: boolean; search: string }
+/** What the window keeps of the Graph view while one project is open. */
+export interface GraphUi extends Filters { view: "list" | "graph"; selected: string | null; open: boolean; refocus: boolean }
+export const freshUi = (): GraphUi => ({
+  view: "list", selected: null, open: true, refocus: false,
+  hidden: new Set(), calls: true, references: true, candidates: false, search: "",
+});
 export interface GraphNode { id: string; label: string; group: string; definitions: number; match: boolean }
 export interface Line { a: string; b: string; weight: number; toA: boolean; toB: boolean; candidate: boolean }
 export type Empty = "incompatible" | "no-areas" | "all-hidden" | "no-proven" | "none-between" | "lines-hidden" | null;
@@ -95,3 +101,106 @@ export const EMPTY_TEXT: Record<Exclude<Empty, null>, string> = {
   "none-between": "No proven links between folders at this depth.",
   "lines-hidden": "Proven relations are hidden by the filters.",
 };
+
+export interface ViewBox { x: number; y: number; w: number; h: number }
+/** A node with its label, as a rectangle around `x`,`y`. */
+export interface Box { x: number; y: number; hw: number; hh: number }
+
+const PAD = 24;
+/** Fit never enlarges beyond this, so a lone node does not fill the canvas. */
+const MAX_FIT = 1.25;
+
+/** The view box, shaped like the canvas, that holds every point. */
+export function fit(points: { x: number; y: number }[], width: number, height: number): ViewBox {
+  const cw = width || 800;
+  const ch = height || 600;
+  if (!points.length) return { x: -cw / 2, y: -ch / 2, w: cw, h: ch };
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
+  const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  // Graph units per canvas pixel.
+  const unit = Math.max((right - left + 2 * PAD) / cw, (bottom - top + 2 * PAD) / ch, 1 / MAX_FIT);
+  const w = cw * unit;
+  const h = ch * unit;
+  return { x: (left + right - w) / 2, y: (top + bottom - h) / 2, w, h };
+}
+
+/** `factor` over 1 zooms in; the graph point `x`,`y` stays where it was on screen. */
+export function zoomAt(box: ViewBox, x: number, y: number, factor: number): ViewBox {
+  const w = Math.min(16000, Math.max(160, box.w / factor));
+  const by = w / box.w;
+  return { x: x - (x - box.x) * by, y: y - (y - box.y) * by, w, h: box.h * by };
+}
+
+/** Drops a pick and hidden groups the report on screen no longer has. */
+export function prune(selected: string | null, hidden: Set<string>, map: any): { selected: string | null; hidden: Set<string> } {
+  const areas: string[] = (map.areas ?? []).map((x: any) => x.area);
+  const groups = new Set(areas.map(groupOf));
+  const kept = [...hidden].filter((g) => groups.has(g));
+  return {
+    selected: selected !== null && areas.includes(selected) ? selected : null,
+    hidden: kept.length === hidden.size ? hidden : new Set(kept),
+  };
+}
+
+/** One pass that pushes overlapping rectangles apart, along the axis that needs less. */
+export function separate(boxes: Box[]): void {
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i];
+      const b = boxes[j];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const ox = a.hw + b.hw - Math.abs(dx);
+      const oy = a.hh + b.hh - Math.abs(dy);
+      if (ox <= 0 || oy <= 0) continue;
+      // Boxes on the same spot still part: the later one goes right or down.
+      if (ox / (a.hw + b.hw) < oy / (a.hh + b.hh)) {
+        const push = ((dx < 0 ? -ox : ox) / 2) * 0.7;
+        a.x -= push;
+        b.x += push;
+      } else {
+        const push = ((dy < 0 ? -oy : oy) / 2) * 0.7;
+        a.y -= push;
+        b.y += push;
+      }
+    }
+  }
+}
+
+/** What the report leaves out of the graph, in the core's own keys where it has them. */
+export function notices(map: any, unlisted: number): string[] {
+  const rows = (map.omissions ?? []).filter((o: any) => ["areas", "links", "candidate_links"].includes(o.section));
+  const lines: string[] = rows.map(
+    (o: any) => `${o.section}: ${o.reason}, ${o.omitted_count ?? "Omitted count unavailable"}`,
+  );
+  if (map.grouping?.depth > 1 && rows.some((o: any) => o.section === "areas")) {
+    lines.push("A lower depth folds folders into their parents.");
+  }
+  if (map.completeness?.proven_complete === false) lines.push("proven_complete: false");
+  if (unlisted) lines.push(`${unlisted} relations to folders not in this report are not drawn.`);
+  return lines;
+}
+
+export interface Spot { x: number; y: number; r: number }
+/** A dot on someone else's line reads as connected to it: push it off, sideways. */
+export function clearLines(dots: Spot[], lines: [Spot, Spot][]): void {
+  for (const [a, b] of lines) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const length = Math.hypot(dx, dy);
+    if (!length) continue;
+    for (const d of dots) {
+      if (d === a || d === b) continue;
+      const along = ((d.x - a.x) * dx + (d.y - a.y) * dy) / (length * length);
+      if (along <= 0 || along >= 1) continue;
+      // The signed distance from the line.
+      const off = ((d.x - a.x) * -dy + (d.y - a.y) * dx) / length;
+      const short = d.r + 10 - Math.abs(off);
+      if (short <= 0) continue;
+      const push = (off < 0 ? -short : short) * 0.5;
+      d.x += (-dy / length) * push;
+      d.y += (dx / length) * push;
+    }
+  }
+}

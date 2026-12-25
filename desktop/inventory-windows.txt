@@ -249,4 +249,8 @@ cargo	zerovec	0.11.9	Unicode-3.0	shipped
 cargo	zerovec-derive	0.11.7	Unicode-3.0	build-only
 cargo	zmij	1.0.23	MIT	shipped
 npm	@tauri-apps/api	2.13.0	Apache-2.0 OR MIT	shipped
+npm	d3-dispatch	3.0.2	ISC	shipped
+npm	d3-force	3.0.1	ISC	shipped
+npm	d3-quadtree	3.0.2	ISC	shipped
+npm	d3-timer	3.0.2	ISC	shipped
 npm	svelte	5.60.2	MIT	shipped

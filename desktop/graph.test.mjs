@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { EMPTY_TEXT, groupOf, labelOf, model } from "./src/graph.ts";
+import { clearLines, EMPTY_TEXT, fit, groupOf, labelOf, model, notices, prune, separate, zoomAt } from "./src/graph.ts";
 
 const filters = (change = {}) => ({
   hidden: new Set(),
@@ -125,4 +125,84 @@ test("search marks without removing", () => {
   const map = report(["Crates/cli/src", "docs"]);
   const got = model(map, filters({ search: "crates/CLI" }));
   assert.deepEqual(got.nodes.map((n) => n.match), [true, false]);
+});
+
+const inside = (box, p) => p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h;
+
+test("fit holds every point and keeps the shape of the canvas", () => {
+  const points = [{ x: -900, y: -20 }, { x: 700, y: 40 }, { x: 0, y: 300 }];
+  const box = fit(points, 600, 400);
+  for (const p of points) assert.ok(inside(box, p), JSON.stringify({ box, p }));
+  assert.ok(Math.abs(box.w / box.h - 1.5) < 1e-9);
+});
+
+test("fit of no point or one point does not zoom in without limit", () => {
+  assert.deepEqual(fit([], 600, 400), { x: -300, y: -200, w: 600, h: 400 });
+  assert.deepEqual(fit([{ x: 50, y: 20 }], 600, 400), { x: -190, y: -140, w: 480, h: 320 });
+});
+
+test("fit of a canvas that has no size yet still gives a box", () => {
+  const box = fit([{ x: 1, y: 1 }], 0, 0);
+  assert.ok(box.w > 0 && box.h > 0 && Number.isFinite(box.x) && Number.isFinite(box.y));
+});
+
+test("zoom keeps the point under the pointer and stops at its limits", () => {
+  const box = { x: 0, y: 0, w: 800, h: 400 };
+  assert.deepEqual(zoomAt(box, 200, 100, 2), { x: 100, y: 50, w: 400, h: 200 });
+  const near = zoomAt(box, 200, 100, 1000);
+  assert.equal(near.w, 160);
+  assert.equal(near.h, 80);
+  assert.equal(zoomAt(box, 200, 100, 0.0001).w, 16000);
+});
+
+test("a pick and hidden groups that the new report lacks are dropped", () => {
+  const map = report(["app/ui", "lib/x"]);
+  const hidden = new Set(["app", "gone"]);
+  const got = prune("old/area", hidden, map);
+  assert.equal(got.selected, null);
+  assert.deepEqual([...got.hidden], ["app"]);
+  const kept = new Set(["app"]);
+  const same = prune("lib/x", kept, map);
+  assert.equal(same.selected, "lib/x");
+  assert.equal(same.hidden, kept, "unchanged, so nothing is drawn again");
+});
+
+const overlaps = (boxes) => boxes.flatMap((a, i) => boxes.slice(i + 1).filter((b) =>
+  Math.abs(a.x - b.x) < a.hw + b.hw - 0.5 && Math.abs(a.y - b.y) < a.hh + b.hh - 0.5)).length;
+
+test("boxes of a node and its label are pushed apart", () => {
+  const boxes = Array.from({ length: 50 }, (_, i) => ({ x: i % 3, y: i % 2, hw: 30 + (i % 4) * 10, hh: 14 }));
+  assert.ok(overlaps(boxes) > 0);
+  for (let i = 0; i < 400; i++) separate(boxes);
+  assert.equal(overlaps(boxes), 0);
+});
+
+test("what the report leaves out is said above the graph", () => {
+  const map = report(["a/b"], [], [], {
+    grouping: { depth: 4 },
+    omissions: [
+      { section: "areas", reason: "item_limit", omitted_count: 48 },
+      { section: "hubs", reason: "item_limit", omitted_count: 9 },
+      { section: "candidate_links", reason: "item_limit", omitted_count: null },
+    ],
+    completeness: { proven_total: 3, proven_complete: false },
+  });
+  assert.deepEqual(notices(map, 33), [
+    "areas: item_limit, 48",
+    "candidate_links: item_limit, Omitted count unavailable",
+    "A lower depth folds folders into their parents.",
+    "proven_complete: false",
+    "33 relations to folders not in this report are not drawn.",
+  ]);
+  // At depth 1 there is no lower depth to suggest.
+  assert.deepEqual(notices({ ...map, grouping: { depth: 1 } }, 0).includes("A lower depth folds folders into their parents."), false);
+  assert.deepEqual(notices(report(["a/b"], [], [], { grouping: { depth: 4 }, omissions: [] }), 0), []);
+});
+
+test("a dot does not sit on a line it is no end of", () => {
+  const [a, b, on, past] = [[0, 0], [200, 0], [100, 0], [300, 0]].map(([x, y]) => ({ x, y, r: 8 }));
+  for (let i = 0; i < 40; i++) clearLines([a, b, on, past], [[a, b]]);
+  assert.ok(Math.abs(on.y) >= 17, JSON.stringify(on));
+  // The ends stay, and beyond an end there is no line to keep clear of.
+  assert.deepEqual([a, b, past].map((d) => [d.x, d.y]), [[0, 0], [200, 0], [300, 0]]);
 });

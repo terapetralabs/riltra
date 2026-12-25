@@ -5189,3 +5189,64 @@ async fn a_new_tab_of_the_same_project_keeps_the_depth() {
     assert_eq!((v.depth, grouped_at(&v.map)), (2, 2));
     app.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_area_the_new_map_lacks_is_no_longer_picked() {
+    let fx = Fixture::new("depth-picked");
+    // A folder that depth 1 folds into its parent.
+    std::fs::create_dir_all(fx.path("one/deep/inner")).unwrap();
+    std::fs::write(fx.path("one/deep/inner/x.rs"), "fn x() {}\n").unwrap();
+    for args in [
+        &["add", "-A"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-qm",
+            "deep",
+        ],
+    ] {
+        ok(Command::new(real_git())
+            .arg("-C")
+            .arg(fx.path("one"))
+            .args(args));
+    }
+    fx.riltra("home", &["index", "--repo", "one"]);
+    let (mut app, v) = App::on_one(&fx).await;
+    let pick = |v: &View, name: &str| {
+        let (list, data) = done(&v.map);
+        let areas = data["areas"].as_array().unwrap();
+        let index = areas.iter().position(|a| a["area"] == name).expect(name);
+        Cmd::SelectArea { list, index }
+    };
+
+    // A folder the new depth still lists stays picked.
+    app.send(pick(&v, "src"));
+    app.until("src picked", |v| v.selected_area.is_some()).await;
+    app.send(Cmd::SetDepth { depth: 3 });
+    let v = app.mapped_at(3).await;
+    assert_eq!(v.selected_area.as_deref(), Some("src"));
+
+    app.send(pick(&v, "deep/inner"));
+    app.until("inner picked", |v| {
+        v.selected_area.as_deref() == Some("deep/inner")
+    })
+    .await;
+    app.send(Cmd::Back);
+    app.until("back on src", |v| {
+        v.selected_area.as_deref() == Some("src") && matches!(v.map, Panel::Done { .. })
+    })
+    .await;
+    app.send(Cmd::SetDepth { depth: 1 });
+    app.mapped_at(1).await;
+    app.send(Cmd::Forward);
+    let v = app
+        .until("forward, the map answered", |v| {
+            !v.can_go_forward && matches!(v.map, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.selected_area, None);
+    app.stop().await;
+}

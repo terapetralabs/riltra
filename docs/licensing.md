@@ -891,6 +891,16 @@ package metadata.
 | svelte-check (npm, build) | 4.7.9 | MIT | https://github.com/sveltejs/language-tools |
 | typescript (npm, build) | 6.0.3 | Apache-2.0 | https://github.com/microsoft/TypeScript |
 
+Added 2026-12-26 for the Graph view of Overview (the force layout runs in the page):
+
+| Package | Version | License | Origin |
+|---|---|---|---|
+| d3-force (npm) | 3.0.1 | ISC | https://github.com/d3/d3-force |
+| d3-dispatch (npm, through d3-force) | 3.0.2 | ISC | https://github.com/d3/d3-dispatch |
+| d3-quadtree (npm, through d3-force) | 3.0.2 | ISC | https://github.com/d3/d3-quadtree |
+| d3-timer (npm, through d3-force) | 3.0.2 | ISC | https://github.com/d3/d3-timer |
+| @types/d3-force (npm, type check only, not shipped) | 3.0.10 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
+
 ### MPL-2.0 exception (approved by the owner, 2026-12-10)
 
 The desktop build may use these exact versions under MPL-2.0, on the condition that a

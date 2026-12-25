@@ -2978,6 +2978,19 @@ impl<E: Fn(View)> Session<E> {
         data: Option<Value>,
         repair: Option<Repair>,
     ) {
+        // A new depth or a reload may leave the picked folder out of the report.
+        let listed = matches!(
+            index,
+            IndexState::Fresh | IndexState::Stale { .. } | IndexState::Unknown { .. }
+        );
+        let areas = data.as_ref().and_then(|d| d["areas"].as_array());
+        if let (Target::Map, true, Some(chosen), Some(areas)) =
+            (target, listed, &self.view.selected_area, areas)
+        {
+            if !areas.iter().any(|a| a["area"] == chosen.as_str()) {
+                self.view.selected_area = None;
+            }
+        }
         // The sequence number of the snapshot that first shows this answer.
         let list = self.view.seq + 1;
         let at = SystemTime::now()

@@ -1,11 +1,12 @@
 # Riltra Desktop (Windows x64)
 
 A window over the bundled `riltra mcp`: data folder → repository → index status →
-Overview list, and Code: search a definition by name or words → choose among candidates when
-the backend says ambiguous → source and evidence → relationships and impact; and Project
-records: search notes by text or evidence path → read one, its evidence, relations and code
-binding; and Notes: browse the vault's Markdown notes by zone and project → read one as plain
-text, with its details, links, backlinks and history → write it.
+Overview as a list or a graph of the code areas, and Code: search a definition by name or
+words → choose among candidates when the backend says ambiguous → source and evidence →
+relationships and impact; and Project records: search notes by text or evidence path → read
+one, its evidence, relations and code binding; and Notes: browse the vault's Markdown notes by
+zone and project → read one as plain text, with its details, links, backlinks and history →
+write it.
 Desktop previews are versioned separately from Riltra Core and bundle a pinned core release.
 See [desktop licensing and notices](../docs/licensing.md#desktop-viewer) for the package
 requirements.

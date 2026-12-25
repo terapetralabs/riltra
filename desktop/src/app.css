@@ -202,3 +202,44 @@ button.primary:not(:disabled) { border-color: var(--accent); background: #12443e
 #question { width: min(30em, 92vw); margin-top: 18vh; padding: 16px; }
 #question h3 { font-size: 14px; margin: 0 0 8px; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+/* Overview as a graph: a heading with its two views, the filters, then the canvas takes the rest. */
+.titlebar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.tabs.views { margin: 4px 0 0; }
+.cols .graph-page { display: flex; flex-direction: column; }
+.graph-page > p { margin: 0 0 4px; font-size: 12px; }
+.graph-notes { display: flex; flex-wrap: wrap; column-gap: 16px; font-size: 12px; }
+.graph-notes p { margin: 0 0 2px; }
+.graph-filters { border-block: 1px solid var(--line); padding: 4px 0; margin-bottom: 4px; }
+.graph-filters summary { cursor: pointer; }
+.graph-filters summary span { font-size: 12px; }
+.graph-filters .fields { gap: 4px 12px; margin: 4px 0 2px; }
+.graph-groups { margin: 0; padding: 0; border: 0; min-width: 0; }
+/* Two rows; the rest scrolls. */
+.graph-groups > div { display: flex; flex-wrap: wrap; gap: 2px 12px; max-height: 42px; overflow: auto; }
+.graph-groups label { display: flex; align-items: center; gap: 4px; line-height: 20px; }
+.graph-groups input { margin-block: 0; }
+.graph-canvas { position: relative; flex: 1 0 420px; }
+.graph-canvas > svg { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; user-select: none; }
+.graph-zoom { position: absolute; top: 4px; right: 0; z-index: 1; display: flex; gap: 4px; }
+/* Eight hues for the eight largest folder groups, stepped for a dark surface; the rest are grey.
+   The group's name is always written too: colour is not the only sign. */
+.g0 { --dot: #338ced; }
+.g1 { --dot: #e76624; }
+.g2 { --dot: #00a888; }
+.g3 { --dot: #d28e05; }
+.g4 { --dot: #e24d8b; }
+.g5 { --dot: #0aac23; }
+.g6 { --dot: #9887ef; }
+.g7 { --dot: #eb6263; }
+.gx { --dot: #8a8a8a; }
+.swatch, .node .dot { fill: var(--dot); }
+.node { cursor: pointer; }
+/* The browser's own ring stays off a dot picked with the mouse; keyboard focus keeps the ring. */
+.node:focus:not(:focus-visible) { outline: none; }
+.node .ring { fill: none; stroke: var(--text); stroke-width: 1.5; }
+.node text { fill: var(--text); font-size: 12px; text-anchor: middle; paint-order: stroke; stroke: var(--canvas); stroke-width: 3px; stroke-linejoin: round; }
+.graph-canvas line { stroke: var(--muted); stroke-opacity: 0.75; pointer-events: none; }
+/* Candidates are guesses, and there can be many: thin, dashed and faint, under every label. */
+.graph-canvas line.candidate { stroke-opacity: 0.3; stroke-dasharray: 4 4; }
+.graph-canvas marker path { fill: var(--muted); }
+.graph-canvas .dim { opacity: 0.18; }

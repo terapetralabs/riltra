@@ -8,6 +8,7 @@
   import Code from "./Code.svelte";
   import { dirty, held, keeps, newDraft, settle, startEdit, toDisk, type Draft } from "./edit";
   import Editor from "./Editor.svelte";
+  import { freshUi, prune } from "./graph";
   import Icon from "./Icon.svelte";
   import Knowledge from "./Knowledge.svelte";
   import { closesSettings, crumbs, folderCardShown, headingWait, opens, overlays, panelAfterMove, panelShown, projectChange, screenNames, setPanel, type Crumb } from "./nav";
@@ -50,8 +51,13 @@
   const windowDo = (action: "minimize" | "toggleMaximize" | "close") =>
     getCurrentWindow()[action]().catch((e) => (problem = String(e)));
 
+  // The Graph view's choices: kept across screens, dropped with the project.
+  let graph = $state(freshUi());
   const show = (next: View | null) => {
     if (next && (!view || next.seq > view.seq)) {
+      if (view && (next.repo !== view.repo || next.folder_path !== view.folder_path)) graph = freshUi();
+      const map = listedMap(next.map);
+      if (map) Object.assign(graph, prune(graph.selected, graph.hidden, map));
       if (view && next.repo !== view.repo) notice = projectChange(view.repo, next.repo) ?? "";
       if (view && next.location_generation !== view.location_generation) side.open = panelAfterMove(side.open, width);
       if (settings && view && closesSettings(view, next)) settingsDialog?.close();
@@ -264,6 +270,8 @@
     // Its tick follows the one above, which has moved focus for this snapshot.
     tick().then(() => {
       if (!awaited) return;
+      // The session drops a picked folder the new map lacks: the list is shown then.
+      if (awaited.target === "#area-title" && !now.selected_area) awaited.target = "#areas-title";
       const heading = document.querySelector<HTMLElement>(awaited.target);
       const next = headingWait(awaited.at, now, document.activeElement?.id === "workspace", !!heading);
       if (next === "focus") heading?.focus();
@@ -626,7 +634,7 @@
         {#key view.repo}<Knowledge {view} {call} {copy} {filters} {filter} {toDefinition} say={(message) => (problem = message)} />{/key}
       {:else if view.map.state === "done"}
         {#if listedMap(view.map)}
-          {#key view.repo}<Overview map={view.map.data} list={view.map.list} chosen={view.selected_area} {call} />{/key}
+          {#key view.repo}<Overview map={view.map.data} list={view.map.list} chosen={view.selected_area} depth={view.depth} bind:ui={graph} {call} />{/key}
         {:else}
           <p id="map-state">Map unavailable. {indexWords(view.map.index)}</p>
         {/if}

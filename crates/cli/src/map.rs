@@ -2233,6 +2233,26 @@ mod tests {
     }
 
     #[test]
+    fn map_offers_provider_setup_only_without_proven_relations() {
+        for with_call in [false, true] {
+            let f = fixture(if with_call {
+                "map-setup-proven"
+            } else {
+                "map-setup-none"
+            });
+            file(&f, "a/target.py", "python");
+            file(&f, "z/one.py", "python");
+            insert(&f, &[candidate(&f, "z/one.py", "x")]);
+            if with_call {
+                insert(&f, &[proven(&f, "z/one.py", "a/target.py", 0)]);
+            }
+            certify(&f);
+            let v = report(&f, 2);
+            assert_eq!(has_action(&v, "setup_semantic_provider"), !with_call, "{v}");
+        }
+    }
+
+    #[test]
     fn map_groups_files_and_languages() {
         let f = fixture("map-groups");
         file(&f, "crates/a/src/x.rs", "rust");
@@ -2502,11 +2522,31 @@ mod tests {
     }
 
     #[test]
-    fn map_preloaded_definitions_keep_the_document_filter() {
-        let f = scip_bridge_fixture("map-doc-filter");
-        let path = "crates/b/lib.py";
+    fn map_preloaded_definitions_agree_for_document_scoped_callees() {
+        let f = scip_bridge_fixture("map-doc-local");
         let import = store::semantic_imports_for(&f.conn, f.sid).unwrap()[0].0;
-        let uri = "scip-test test test-pkg 1.0.0 lib.py/target().";
+        // Display names must match the syntax definition that owns the fact.
+        let files = [
+            ("crates/b/lib.py", "target"),
+            ("crates/a/main.py", "caller"),
+        ];
+        f.conn.execute("DELETE FROM semantic_facts", []).unwrap();
+        for (path, display) in files {
+            let (_, digest) = store::file_identity(&f.conn, f.sid, path).unwrap().unwrap();
+            let fact = edge_fixtures::mk_fact(
+                f.sid,
+                import,
+                path,
+                &digest,
+                Some("local 1"),
+                display,
+                1,
+                (1, 5, 1, 11),
+                (4, 10),
+                false,
+            );
+            store::insert_semantic_facts(&f.conn, &[fact]).unwrap();
+        }
         let mut attribution = super::Attribution {
             conn: &f.conn,
             sid: f.sid,
@@ -2514,24 +2554,20 @@ mod tests {
             owners: Default::default(),
             read: crate::edges::MapRead::load(&f.conn, f.sid).unwrap(),
         };
-        for doc in [
-            None,
-            Some(path.to_string()),
-            Some("elsewhere.py".to_string()),
-        ] {
+        for doc in [files[0].0, files[1].0, "elsewhere.py"] {
+            let doc = doc.to_string();
             let endpoint = EdgeEndpoint::Scip {
                 import_id: import,
-                symbol_uri: uri.to_string(),
-                doc: doc.clone(),
+                symbol_uri: "local 1".to_string(),
+                doc: Some(doc.clone()),
             };
             let queried = crate::edges::owner_bridges_strict(&f.conn, f.sid, &endpoint).unwrap();
-            // Only the form without a document bridges; the control keeps the
-            // comparison below from passing on two empty answers.
-            assert_eq!(queried.is_empty(), doc.is_some(), "{doc:?}");
+            // The two real documents bridge, so the comparison is not of fallbacks.
+            assert_eq!(queried.is_empty(), doc == "elsewhere.py", "{doc}");
             assert_eq!(
                 attribution.attribute(&endpoint).unwrap(),
-                super::target_from_bridges(queried.iter(), doc.as_ref()),
-                "{doc:?}"
+                super::target_from_bridges(queried.iter(), Some(&doc)),
+                "{doc}"
             );
         }
     }

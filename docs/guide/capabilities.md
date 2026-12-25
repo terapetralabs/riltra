@@ -750,7 +750,8 @@ riltra docs ingest --repo <name> --input - < items.json
 ## Area map (read-only)
 
 `riltra map --repo <name> [--depth 1..4] [--format json|markdown]` and the MCP
-tool `riltra_project_map` (input `repo`, optional `depth`, default 2) print one
+tool `riltra_project_map` (input `repo`, optional `depth`, default 2, and
+`flows`, default true) print one
 area map of an indexed snapshot: directory areas with their entry points and
 hubs, proven links between areas, separate name-match candidates, and up to three
 bounded static flows from `main`. The JSON document is the same from the CLI and
@@ -804,9 +805,9 @@ MCP. Markdown is CLI only.
   never writes it.
 - **Completeness and bounds.** A report counts every stored edge of the snapshot,
   grouped in the database, with no row cap; `completeness` gives those totals.
-  `import_verification`
-  counts every semantic import before any list cap, so a `Stale` import past the
-  20-import list still appears there and triggers its next action. The named bounds
+  `import_verification` counts every semantic import before any list cap, so a
+  `Stale` import past the 20-import list still appears there and triggers its next
+  action. The named bounds
   are: 50 areas (the ones with most files), 3 entry points and 3 hubs per area, 100
   links, 100 candidate links, 3 flows of depth 3, and per flow 1,000 paths, 2,000 ms,
   10 area paths and 20 definitions; 20 imports listed; and 262,144 bytes of JSON.

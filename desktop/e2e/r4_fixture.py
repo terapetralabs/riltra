@@ -48,7 +48,7 @@ print(run([str(core),'semantic','import','--repo','semantic','--scip',str(scip)]
 # The report the app asks for: over MCP and without flows, which the CLI cannot leave out.
 def app_map():
     start = {'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':'r4','version':'0'}}
-    call = {'name':'riltra_project_map','arguments':{'repo':'semantic','flows':False}}
+    call = {'name':'riltra_project_map','arguments':{'repo':'semantic','flows':False,'depth':4}}
     p = subprocess.Popen([str(core),'mcp'], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding='utf-8')
     for m in ({'id':1,'method':'initialize','params':start},
               {'method':'notifications/initialized'},

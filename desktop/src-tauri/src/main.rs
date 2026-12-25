@@ -182,6 +182,11 @@ fn select_area(app: State<'_, App>, list: u64, index: usize) -> Result<(), Strin
 }
 
 #[tauri::command]
+fn set_depth(app: State<'_, App>, depth: u8) -> Result<(), String> {
+    send(&app, Cmd::SetDepth { depth })
+}
+
+#[tauri::command]
 fn navigate(app: State<'_, App>, screen: Screen) -> Result<(), String> {
     send(&app, Cmd::Navigate(screen))
 }
@@ -441,6 +446,7 @@ fn main() {
             forward,
             navigate,
             select_area,
+            set_depth,
             linked_definition,
             set_code_tab,
             ensure_code_tab,

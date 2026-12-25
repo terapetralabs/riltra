@@ -463,6 +463,9 @@ const OF_VAULT: [Target; 9] = [
 
 const ZONES: [&str; 3] = ["Scratch", "Workspace", "Wiki"];
 
+/// The map depth a project opens at, the core's deepest rollup offered here.
+const MAP_DEPTH: u8 = 4;
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum FolderState {
@@ -528,6 +531,8 @@ pub struct View {
     pub repo: Option<String>,
     pub status: Panel,
     pub map: Panel,
+    /// The folder depth the map is rolled up to, 1 to 4.
+    pub depth: u8,
     pub query: Option<Query>,
     pub search: Panel,
     pub detail: Panel,
@@ -592,6 +597,10 @@ pub enum Cmd {
     },
     /// The map of the project on screen, for the tree's code areas.
     ShowMap,
+    /// How deep the map's folders go; another depth asks for the map again.
+    SetDepth {
+        depth: u8,
+    },
     Reload,
     Search {
         text: String,
@@ -840,6 +849,7 @@ impl<E: Fn(View)> Session<E> {
             repo: None,
             status: Panel::Idle,
             map: Panel::Idle,
+            depth: MAP_DEPTH,
             query: None,
             search: Panel::Idle,
             detail: Panel::Idle,
@@ -1932,6 +1942,8 @@ impl<E: Fn(View)> Session<E> {
         });
         history.retain(|l| l.screen == Screen::Vault);
         self.forget();
+        // Not in `forget`: a new tab of the same project keeps its depth.
+        self.view.depth = MAP_DEPTH;
         self.leave_tabs();
         self.definition_position = kept.checked_sub(1);
         self.view.can_go_back = kept > 1;
@@ -1980,6 +1992,7 @@ impl<E: Fn(View)> Session<E> {
         self.view.repos.clear();
         self.view.repo = None;
         self.forget();
+        self.view.depth = MAP_DEPTH;
         self.tabs = vec![Tab::new(self.view.screen)];
         self.active = 0;
         self.view.vault_status = Panel::Idle;
@@ -2160,6 +2173,16 @@ impl<E: Fn(View)> Session<E> {
             Cmd::OpenProject { repo, screen } => self.open_project(repo, screen).await,
             Cmd::ShowMap => {
                 if self.view.repo.is_some() && self.view.map == Panel::Idle {
+                    self.enqueue(Target::Map);
+                    self.publish();
+                }
+            }
+            Cmd::SetDepth { depth } => {
+                let asks = (1..=MAP_DEPTH).contains(&depth) && depth != self.view.depth;
+                if asks && self.view.repo.is_some() {
+                    self.view.depth = depth;
+                    // A map of the old depth, on screen or on its way, is not shown.
+                    self.drop_panels(&[Target::Map]).await;
                     self.enqueue(Target::Map);
                     self.publish();
                 }
@@ -2658,7 +2681,7 @@ impl<E: Fn(View)> Session<E> {
             // The Overview shows no flows, and building them more than doubles the wait.
             Target::Map => (
                 "riltra_project_map",
-                json!({ "repo": repo, "flows": false }),
+                json!({ "repo": repo, "flows": false, "depth": self.view.depth }),
             ),
             Target::Search => match &self.view.query {
                 Some(Query {

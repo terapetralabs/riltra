@@ -446,7 +446,7 @@ try {
     Choose-Folder $app $empty
     Check 'empty registry : "No registered repositories"' (Wait-Folder 'folder-state' 'No registered repositories') (Folder-Text 'folder-state')
     Check 'empty registry : differs from the missing folder' ((Folder-Text 'folder-state') -notmatch 'unavailable')
-    Check 'empty registry : active folder, source and core version shown' ((Folder-Text 'folder-path') -eq $empty -and (Folder-Text 'folder-origin') -eq 'Saved choice' -and (Folder-Text 'folder') -match 'riltra 0\.6\.0') ((Folder-Text 'folder') -replace '\s+', ' ')
+    Check 'empty registry : active folder, source and core version shown' ((Folder-Text 'folder-path') -eq $empty -and (Folder-Text 'folder-origin') -eq 'Saved choice' -and (Folder-Text 'folder') -match 'riltra 0\.7\.0') ((Folder-Text 'folder') -replace '\s+', ' ')
     Close-Settings
     Check 'empty registry without a vault : the folder card with Choose folder is on the page' ([bool](Wait-Until { if (Page-Eval "!!document.querySelector('.content #folder.card #choose')?.checkVisibility()") { $true } })) (Text 'folder-state')
 

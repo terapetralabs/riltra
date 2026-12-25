@@ -254,7 +254,7 @@ other coverage limits and unsupported cases.
 
 ## Stability (pre-1.0)
 
-Within `0.6.x`, CLI exit codes (`0` success, `2` usage error, `3` repository or
+Within `0.7.x`, CLI exit codes (`0` success, `2` usage error, `3` repository or
 data error), JSON key order, and MCP tool names are stable. New JSON keys are
 opt-in or appended; changes to existing keys are released in a minor version
 and described in the release notes. The on-disk index schema is versioned: an
@@ -263,7 +263,8 @@ older schema is reported as stale or `schema_outdated` and rebuilt with
 core tools by default and `riltra mcp --all-tools` lists the rest; since `0.5.0`
 the two agent vault write tools are listed only with `--vault-write`, and since
 `0.6.0` the four desktop app tools only with `--vault-ui`. No existing tool
-was renamed or removed. These are compatibility commitments for the `0.6.x` line
+was renamed or removed. `0.7.0` removed `bounds.edges_read` from the area map
+report. These are compatibility commitments for the `0.7.x` line
 only. They are not API guarantees for a 1.0 release, and this
 release makes no claim about measured results on real projects.
 

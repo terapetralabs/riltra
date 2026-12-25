@@ -1109,7 +1109,7 @@ and client configuration. For the core and provider security details, read the
 
 ## Compatibility
 
-The `0.6.x` CLI exit codes, JSON key order, and MCP tool names are
+The `0.7.x` CLI exit codes, JSON key order, and MCP tool names are
 covered by the compatibility notes in the [README](../../README.md#stability-pre-10).
 The on-disk index schema is versioned; an unsupported schema is refused rather
 than silently read as current.

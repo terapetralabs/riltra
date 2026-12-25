@@ -1041,6 +1041,10 @@ pub fn semantic_owner_uris(
     digest: &str,
 ) -> Result<Vec<OwnerUri>, String> {
     // Restrict owner lookup to this file instead of scanning the snapshot.
+    // A producer may set no display name (scip-python); the symbol's final
+    // descriptor then names the function or method.
+    // shortcut: only `name().` descriptors; add disambiguated ones when a
+    // nameless producer emits them.
     let mut stmt = conn
         .prepare(
             "SELECT DISTINCT f.symbol_uri,
@@ -1052,7 +1056,7 @@ pub fn semantic_owner_uris(
                (SELECT value FROM meta WHERE key = ?9 || i.artifact_id)
              FROM semantic_facts AS f INDEXED BY idx_semfacts_span
              JOIN semantic_imports AS i ON i.id = f.import_id
-             WHERE f.snapshot_id=?1 AND f.import_id=?2 AND f.rel_path=?3 AND f.display_name=?4 AND (f.roles & 1)!=0 AND f.symbol_uri IS NOT NULL AND f.file_digest=?5 AND (f.file_id IS NULL OR f.file_id=?6) AND f.byte_start>=?7 AND f.byte_end<=?8
+             WHERE f.snapshot_id=?1 AND f.import_id=?2 AND f.rel_path=?3 AND (f.display_name=?4 OR (COALESCE(f.display_name,'')='' AND substr(f.symbol_uri, -(length(?4)+4)) IN ('/'||?4||'().', '#'||?4||'().'))) AND (f.roles & 1)!=0 AND f.symbol_uri IS NOT NULL AND f.file_digest=?5 AND (f.file_id IS NULL OR f.file_id=?6) AND f.byte_start>=?7 AND f.byte_end<=?8
              ORDER BY f.symbol_uri LIMIT 2",
         )
         .map_err(|e| e.to_string())?;

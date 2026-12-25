@@ -4,6 +4,15 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+
+- The area map now links calls into other files when the semantic provider
+  gives its definitions no display name (seen with scip-python). Before, those
+  callees were counted as unattributed and no link was drawn.
+  `callers`, `impact`, `trace` and query expansion share the same lookup and
+  can now join those functions too. Import the SCIP file again to refresh the
+  relations stored by an earlier import.
+
 ## [0.6.0] - 2026-12-24
 
 The date is the publication target.

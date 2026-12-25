@@ -4,6 +4,18 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- The MCP tool `riltra_project_map` accepts `flows: false` for a caller that does
+  not show the static flows. The map is then quicker, and the report records the
+  flows as `not_requested`.
+
+### Changed
+
+- The area map now counts every stored edge instead of the first 50,000 rows, so
+  links and hubs of a large repository are complete. `bounds.edges_read` is gone
+  from the report, and the `edges` / `item_limit` omission no longer occurs.
+
 ### Fixed
 
 - The area map now links calls into other files when the semantic provider

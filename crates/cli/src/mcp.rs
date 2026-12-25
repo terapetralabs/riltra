@@ -73,6 +73,9 @@ struct MapInput {
     repo: String,
     /// Directory depth of each area, 1 to 4 (default 2), the CLI's `--depth`.
     depth: Option<usize>,
+    /// `false` leaves the static flows out and records them as omitted
+    /// (`flows`, `not_requested`). Default true, as the CLI `map`.
+    flows: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -713,7 +716,7 @@ impl RiltraMcp {
 
     #[tool(
         name = "riltra_project_map",
-        description = "Area map of one indexed snapshot (same document as CLI `map`): directory areas, entry points, hubs, proven links between areas, separate name-match candidates, and up to three bounded static flows. When to call: to choose where to look before tracing a feature across components. Not for: a short summary; use riltra_project_overview. Areas are navigation hints; flows are not proof of execution.",
+        description = "Area map of one indexed snapshot (same document as CLI `map`): directory areas, entry points, hubs, proven links between areas, separate name-match candidates, and up to three bounded static flows. When to call: to choose where to look before tracing a feature across components. Not for: a short summary; use riltra_project_overview. Areas are navigation hints; flows are not proof of execution. Pass flows: false when the flows are not needed.",
         annotations(
             title = "Project area map",
             read_only_hint = true,
@@ -1659,7 +1662,8 @@ fn project_map_doc(input: &MapInput) -> CallToolResult {
         Ok(value) => value,
         Err(error) => return error,
     };
-    let area_map = match map::collect(&home, &input.repo, &root, depth) {
+    let flows = input.flows.unwrap_or(true);
+    let area_map = match map::collect_with(&home, &input.repo, &root, depth, flows, || {}) {
         Ok(value) => value,
         Err(error) => return tool_error("store_error", &error),
     };

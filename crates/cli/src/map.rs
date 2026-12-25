@@ -38,17 +38,6 @@ const GROUPING_NOTE: &str =
 const NOTE: &str =
     "static paths are not proof of execution; candidate links are name matches, not relations";
 
-/// Edge-row read cap for one report (D0). `DEFAULT` is what every caller
-/// except the unit tests uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Limits {
-    pub edges_read: i64,
-}
-
-impl Limits {
-    pub const DEFAULT: Limits = Limits { edges_read: 50_000 };
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct AreaMap {
     pub repo: String,
@@ -106,7 +95,6 @@ pub struct Bounds {
     pub flow_area_paths: usize,
     pub flow_definitions: usize,
     pub imports: usize,
-    pub edges_read: i64,
     pub max_bytes: usize,
 }
 
@@ -311,7 +299,7 @@ pub fn area_of(path: &str, depth: usize) -> String {
     }
 }
 
-/// The proven rule (D3), the same predicate `store::map_edges` orders first.
+/// The proven rule (D3), the same predicate as `store::PROVEN_EDGE_SQL`.
 pub fn is_proven(edge: &EdgeRow) -> bool {
     matches!(edge.edge_kind.as_str(), "CALLS" | "REFERENCES")
         && edge.precision == "Exact"
@@ -321,17 +309,17 @@ pub fn is_proven(edge: &EdgeRow) -> bool {
 
 /// Area map for `repo` at `depth`, read from `home` with the default caps.
 pub fn collect(home: &Path, repo: &str, root: &Path, depth: usize) -> Result<AreaMap, String> {
-    collect_with(home, repo, root, depth, Limits::DEFAULT, || {})
+    collect_with(home, repo, root, depth, true, || {})
 }
 
-/// `collect` with an edge-read cap and a seam (`after_pin`) that runs right
-/// after the database revision is pinned and before any other read (D0).
+/// `collect` with a choice to leave the flows out and a seam (`after_pin`) that
+/// runs right after the database revision is pinned and before any other read (D0).
 pub fn collect_with(
     home: &Path,
     repo: &str,
     root: &Path,
     depth: usize,
-    limits: Limits,
+    flows: bool,
     after_pin: impl FnOnce(),
 ) -> Result<AreaMap, String> {
     if !(1..=4).contains(&depth) {
@@ -342,18 +330,16 @@ pub fn collect_with(
     }
     let db = store::db_path(home, repo);
     match store::open_read(&db) {
-        store::IndexRead::Missing => Ok(no_index(repo, depth, limits)),
+        store::IndexRead::Missing => Ok(no_index(repo, depth)),
         store::IndexRead::Outdated(v) => Ok(unsupported(
             repo,
             depth,
-            limits,
             v,
             overview::outdated_schema_action(repo, v),
         )),
         store::IndexRead::Ahead(v) => Ok(unsupported(
             repo,
             depth,
-            limits,
             v,
             overview::ahead_schema_action(v),
         )),
@@ -367,9 +353,9 @@ pub fn collect_with(
             let canon: PathBuf = index::canonical_repo_root(root)?;
             let state = index::semantic_status_tx(&tx, repo, &canon)?;
             let report = match state.snapshot.clone() {
-                None => without_snapshot(repo, depth, limits, &base, &state),
+                None => without_snapshot(repo, depth, &base, &state),
                 Some(snapshot) => {
-                    with_snapshot(&tx, repo, root, depth, limits, &base, state, snapshot)?
+                    with_snapshot(&tx, repo, root, depth, flows, &base, state, snapshot)?
                 }
             };
             tx.commit()
@@ -389,7 +375,6 @@ type SpanKey = (String, usize, usize);
 /// Result of one graph read, taken only when the graph proof is current.
 #[derive(Default)]
 struct Graph {
-    edges_read: usize,
     edges_total: usize,
     proven_total: usize,
     proven_read: usize,
@@ -424,6 +409,7 @@ struct Attribution<'a> {
     sid: i64,
     cache: BTreeMap<(i64, String, Option<String>), Option<Target>>,
     owners: BTreeMap<OwnerKey, Option<EdgeEndpoint>>,
+    read: edges::MapRead,
 }
 
 impl Attribution<'_> {
@@ -476,10 +462,17 @@ impl Attribution<'_> {
         }
         let conn = self.conn;
         let sid = self.sid;
-        let bridges =
-            edges::owner_bridges_map(conn, sid, endpoint, &mut |import, owner, path, digest| {
-                self.owner(import, owner, path, digest)
-            })?;
+        // `owner` borrows all of `self`, so the read state steps out of it.
+        let mut read = std::mem::take(&mut self.read);
+        let bridges = edges::owner_bridges_map(
+            conn,
+            sid,
+            endpoint,
+            &mut read,
+            &mut |import, owner, path, digest| self.owner(import, owner, path, digest),
+        );
+        self.read = read;
+        let bridges = bridges?;
         let target = target_from_bridges(bridges.iter(), key.2.as_ref());
         self.cache.insert(key, target.clone());
         Ok(target)
@@ -534,10 +527,11 @@ fn bump(
     areas: &mut BTreeMap<String, AreaEntry>,
     area: &str,
     field: fn(&mut AreaEntry) -> &mut Option<usize>,
+    by: usize,
 ) {
     if let Some(entry) = areas.get_mut(area) {
         if let Some(count) = field(entry).as_mut() {
-            *count += 1;
+            *count += by;
         }
     }
 }
@@ -606,7 +600,7 @@ fn edges_used() -> EdgesUsed {
     }
 }
 
-fn bounds(limits: Limits) -> Bounds {
+fn bounds() -> Bounds {
     Bounds {
         areas: MAX_AREAS,
         entry_points_per_area: ENTRY_POINTS_PER_AREA,
@@ -620,7 +614,6 @@ fn bounds(limits: Limits) -> Bounds {
         flow_area_paths: FLOW_AREA_PATHS,
         flow_definitions: FLOW_DEFINITIONS,
         imports: MAX_IMPORTS,
-        edges_read: limits.edges_read,
         max_bytes: MAX_REPORT_BYTES,
     }
 }
@@ -629,7 +622,6 @@ fn bounds(limits: Limits) -> Bounds {
 fn shell(
     repo: &str,
     depth: usize,
-    limits: Limits,
     snapshot: SnapshotReport,
     next_actions: Vec<NextAction>,
 ) -> AreaMap {
@@ -639,7 +631,7 @@ fn shell(
         graph_proof: None,
         grouping: grouping(depth),
         edges_used: edges_used(),
-        bounds: bounds(limits),
+        bounds: bounds(),
         import_verification: ImportVerification {
             total: 0,
             by_verification: Vec::new(),
@@ -665,11 +657,10 @@ fn build_index_action(repo: &str) -> NextAction {
     }
 }
 
-fn no_index(repo: &str, depth: usize, limits: Limits) -> AreaMap {
+fn no_index(repo: &str, depth: usize) -> AreaMap {
     shell(
         repo,
         depth,
-        limits,
         SnapshotReport {
             status: SnapshotState::NoIndex,
             reasons: vec!["no-index".to_string()],
@@ -681,17 +672,10 @@ fn no_index(repo: &str, depth: usize, limits: Limits) -> AreaMap {
     )
 }
 
-fn unsupported(
-    repo: &str,
-    depth: usize,
-    limits: Limits,
-    version: u32,
-    action: NextAction,
-) -> AreaMap {
+fn unsupported(repo: &str, depth: usize, version: u32, action: NextAction) -> AreaMap {
     shell(
         repo,
         depth,
-        limits,
         SnapshotReport {
             status: SnapshotState::UnsupportedSchema,
             reasons: vec![format!("unsupported-schema:{version}")],
@@ -706,14 +690,12 @@ fn unsupported(
 fn without_snapshot(
     repo: &str,
     depth: usize,
-    limits: Limits,
     base: &store::PromoteBase,
     state: &index::SemanticState,
 ) -> AreaMap {
     let mut report = shell(
         repo,
         depth,
-        limits,
         SnapshotReport {
             status: SnapshotState::Unknown,
             reasons: vec!["no-snapshot".to_string()],
@@ -907,66 +889,57 @@ fn read_graph(
     conn: &rusqlite::Connection,
     sid: i64,
     depth: usize,
-    limits: Limits,
     base: &mut Base,
 ) -> Result<Graph, String> {
     let totals = store::snapshot_edge_counts(conn, sid)?;
     let mut graph = Graph {
         edges_total: totals.total,
-        proven_total: store::proven_edge_count(conn, sid)?,
         ..Graph::default()
     };
-    let rows = store::map_edges(conn, sid, limits.edges_read)?;
-    graph.edges_read = rows.len();
     let mut attribution = Attribution {
         conn,
         sid,
         cache: BTreeMap::new(),
         owners: BTreeMap::new(),
+        read: edges::MapRead::load(conn, sid)?,
     };
-    for row in &rows {
-        let from = area_of(&row.caller_path, depth);
-        if is_proven(row) {
-            graph.proven_read += 1;
-            let target = match &row.callee {
-                Some(endpoint) => attribution.attribute(endpoint)?,
-                None => None,
-            };
-            let Some(target) = target else {
-                graph.unattributed += 1;
-                continue;
-            };
-            let to = area_of(&target.path, depth);
-            if to == from {
-                bump(&mut base.areas, &from, |a| &mut a.proven_internal);
-            } else {
-                bump(&mut base.areas, &from, |a| &mut a.proven_out);
-                bump(&mut base.areas, &to, |a| &mut a.proven_in);
-                *graph
-                    .links
-                    .entry((from, to, row.edge_kind.clone()))
-                    .or_insert(0) += 1;
-            }
-            if let Some((start, end)) = target.span {
-                *graph
-                    .inbound
-                    .entry((target.path.clone(), start, end))
-                    .or_insert(0) += 1;
-            }
-        } else if row.edge_kind == "POTENTIAL_CALL"
-            && row.callee.is_none()
-            && !row.callee_name.is_empty()
-        {
-            match base.name_areas.get(&row.callee_name) {
-                None => bump(&mut base.areas, &from, |a| &mut a.unresolved_calls),
-                Some(found) if found.len() > 1 => graph.ambiguous += 1,
-                Some(found) => {
-                    if let Some(to) = found.iter().next() {
-                        if *to == from {
-                            bump(&mut base.areas, &from, |a| &mut a.candidate_internal);
-                        } else {
-                            *graph.candidates.entry((from, to.clone())).or_insert(0) += 1;
-                        }
+    // shortcut: every proven group is read and attributed, with no cap; cap by
+    // group count if a repository makes the report too slow.
+    for group in store::map_proven_groups(conn, sid)? {
+        let count = group.count;
+        graph.proven_total += count;
+        let Some(endpoint) = &group.callee else {
+            continue;
+        };
+        graph.proven_read += count;
+        let from = area_of(&group.caller_path, depth);
+        let Some(target) = attribution.attribute(endpoint)? else {
+            graph.unattributed += count;
+            continue;
+        };
+        let to = area_of(&target.path, depth);
+        if to == from {
+            bump(&mut base.areas, &from, |a| &mut a.proven_internal, count);
+        } else {
+            bump(&mut base.areas, &from, |a| &mut a.proven_out, count);
+            bump(&mut base.areas, &to, |a| &mut a.proven_in, count);
+            *graph.links.entry((from, to, group.edge_kind)).or_insert(0) += count;
+        }
+        if let Some((start, end)) = target.span {
+            *graph.inbound.entry((target.path, start, end)).or_insert(0) += count;
+        }
+    }
+    for (caller_path, name, count) in store::map_candidate_groups(conn, sid)? {
+        let from = area_of(&caller_path, depth);
+        match base.name_areas.get(&name) {
+            None => bump(&mut base.areas, &from, |a| &mut a.unresolved_calls, count),
+            Some(found) if found.len() > 1 => graph.ambiguous += count,
+            Some(found) => {
+                if let Some(to) = found.iter().next() {
+                    if *to == from {
+                        bump(&mut base.areas, &from, |a| &mut a.candidate_internal, count);
+                    } else {
+                        *graph.candidates.entry((from, to.clone())).or_insert(0) += count;
                     }
                 }
             }
@@ -974,7 +947,12 @@ fn read_graph(
     }
     for import in store::imports_for(conn, sid)? {
         if let Some(path) = base.paths_by_id.get(&import.file_id) {
-            bump(&mut base.areas, &area_of(path, depth), |a| &mut a.imports);
+            bump(
+                &mut base.areas,
+                &area_of(path, depth),
+                |a| &mut a.imports,
+                1,
+            );
         }
     }
     Ok(graph)
@@ -1099,7 +1077,7 @@ fn with_snapshot(
     repo: &str,
     root: &Path,
     depth: usize,
-    limits: Limits,
+    want_flows: bool,
     revision: &store::PromoteBase,
     state: index::SemanticState,
     snapshot: store::Snapshot,
@@ -1121,7 +1099,7 @@ fn with_snapshot(
             entry.unresolved_calls = Some(0);
             entry.imports = Some(0);
         }
-        Some(read_graph(tx, sid, depth, limits, &mut base)?)
+        Some(read_graph(tx, sid, depth, &mut base)?)
     } else {
         omissions.add("graph", "graph_proof_incompatible", None);
         None
@@ -1133,17 +1111,13 @@ fn with_snapshot(
         .unwrap_or_default();
     let (links, candidate_links, completeness) = match &graph {
         Some(g) => {
-            omissions.add_count(
-                "edges",
-                "item_limit",
-                g.edges_total.saturating_sub(g.edges_read),
-            );
             let links = finish_links(g.links.clone(), &mut omissions);
             let candidates = finish_candidates(g.candidates.clone(), &mut omissions);
             let completeness = Completeness {
-                edges_read: Some(g.edges_read),
+                // The counts come from every stored row, so nothing is left unread.
+                edges_read: Some(g.edges_total),
                 edges_total: Some(g.edges_total),
-                edges_complete: Some(g.edges_read == g.edges_total),
+                edges_complete: Some(true),
                 proven_read: Some(g.proven_read),
                 proven_total: Some(g.proven_total),
                 proven_complete: Some(g.proven_read == g.proven_total),
@@ -1157,6 +1131,12 @@ fn with_snapshot(
     // Flows run on the same transaction and only over a current graph (D0, D0a).
     // Their entries are every `main` in the snapshot, before the area cap.
     let (flows, flow_omissions) = match &graph {
+        Some(_) if !want_flows => {
+            let mains = base.entry_points.values().flatten();
+            let mains = mains.filter(|entry| entry.basis == MAIN_BASIS).count();
+            omissions.add_count("flows", "not_requested", mains);
+            (Vec::new(), Vec::new())
+        }
         Some(_) => {
             let entries: Vec<EntryPoint> = base.entry_points.values().flatten().cloned().collect();
             flows_for(
@@ -1243,17 +1223,6 @@ fn with_snapshot(
                 ),
             });
         }
-        if g.proven_read < g.proven_total {
-            next_actions.push(NextAction {
-                condition: None,
-                command: None,
-                kind: ActionKind::ReviewFreshness,
-                reason: format!(
-                    "the snapshot holds more proven relations than one report reads ({} of {}); links and hubs are partial",
-                    g.proven_read, g.proven_total
-                ),
-            });
-        }
         if flows.iter().any(|flow| flow.body.status == "ok") {
             next_actions.push(NextAction {
                 condition: None,
@@ -1276,7 +1245,7 @@ fn with_snapshot(
         graph_proof: Some(if current { "current" } else { "incompatible" }),
         grouping: grouping(depth),
         edges_used: edges_used(),
-        bounds: bounds(limits),
+        bounds: bounds(),
         import_verification: import_verification(&state.rows),
         imports,
         areas,
@@ -1999,8 +1968,8 @@ mod tests {
     use super::{
         area_of, classify_trace_error, collect, collect_with, fit, flows_for, is_proven, render,
         render_markdown, summarize_flow, trace_command, AreaEntry, AreaMap, CandidateLink,
-        EntryPoint, Flow, FlowAreaPath, FlowBody, FlowDefinition, FlowEntry, Hub, Limits, Link,
-        Omission, Omissions, FLOW_PATHS,
+        EntryPoint, Flow, FlowAreaPath, FlowBody, FlowDefinition, FlowEntry, Hub, Link, Omission,
+        Omissions, FLOW_PATHS,
     };
     use crate::edges::tests as edge_fixtures;
     use crate::index;
@@ -2113,11 +2082,6 @@ mod tests {
         store::mark_graph_proof(&f.conn, f.sid).unwrap();
     }
 
-    fn report_with(f: &Fixture, depth: usize, limits: Limits) -> Value {
-        let map = collect_with(&f.home, "r", &f.home, depth, limits, || {}).unwrap();
-        serde_json::from_str(&render(&map).unwrap()).unwrap()
-    }
-
     fn report(f: &Fixture, depth: usize) -> Value {
         serde_json::from_str(&render(&collect(&f.home, "r", &f.home, depth).unwrap()).unwrap())
             .unwrap()
@@ -2161,26 +2125,6 @@ mod tests {
             .unwrap_or_else(|| panic!("no area {name}"))
     }
 
-    /// Cross-area proven fixture with a name candidate in a third area; the
-    /// `CALLS` row is omitted in the control, which must not be proven.
-    fn read_cap_fixture(tag: &str, with_call: bool) -> Fixture {
-        let f = fixture(tag);
-        file(&f, "a/first.py", "python");
-        file(&f, "a/target.py", "python");
-        file(&f, "z/last.py", "python");
-        let mut rows = vec![
-            candidate(&f, "a/first.py", "x"),
-            candidate(&f, "a/first.py", "y"),
-            candidate(&f, "a/first.py", "w"),
-        ];
-        if with_call {
-            rows.push(proven(&f, "z/last.py", "a/target.py", 0));
-        }
-        insert(&f, &rows);
-        certify(&f);
-        f
-    }
-
     /// Graph with a cross-area proven call, a name match and a `main` entry
     /// point: every graph-derived section has something to withhold.
     fn graph_fixture(tag: &str) -> Fixture {
@@ -2211,50 +2155,101 @@ mod tests {
     }
 
     #[test]
-    fn map_reads_proven_edge_after_read_cap() {
-        let f = read_cap_fixture("map-read-cap", true);
-        let v = report_with(&f, 2, Limits { edges_read: 2 });
+    fn map_counts_every_proven_edge_of_a_large_snapshot() {
+        const COLS: &str = "snapshot_id, file_id, caller_kind, caller_import_id, caller_uri, caller_doc, caller_path, caller_bs, caller_be, caller_file, caller_sbs, caller_sbe, callee_kind, callee_import_id, callee_uri, callee_doc, callee_path, callee_bs, callee_be, callee_name, edge_kind, precision, provider, evidence, unresolved";
+        let f = fixture("map-every-edge");
+        file(&f, "a/target.py", "python");
+        file(&f, "z/one.py", "python");
+        insert(&f, &[proven(&f, "z/one.py", "a/target.py", 0)]);
+        f.conn
+            .execute(
+                &format!("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000) INSERT INTO code_edges ({COLS}) SELECT {COLS} FROM code_edges, n"),
+                [],
+            )
+            .unwrap();
+        certify(&f);
+        let v = report(&f, 2);
         assert_eq!(
             v["links"],
-            json!([{"from":"z","to":"a","kind":"CALLS","count":1}])
+            json!([{"from":"z","to":"a","kind":"CALLS","count":50001}])
         );
-        assert_eq!(v["completeness"]["proven_read"], 1);
-        assert_eq!(v["completeness"]["proven_total"], 1);
+        assert_eq!(v["completeness"]["proven_read"], 50001);
         assert_eq!(v["completeness"]["proven_complete"], true);
-        assert_eq!(v["completeness"]["edges_complete"], false);
-        assert_eq!(omission(&v, "edges", "item_limit"), Some(json!(2)));
-        assert!(!has_action(&v, "setup_semantic_provider"));
-
-        // Control: without the proven row the same read cap gives the setup action.
-        let control = read_cap_fixture("map-read-cap-control", false);
-        let w = report_with(&control, 2, Limits { edges_read: 2 });
-        assert_eq!(w["completeness"]["proven_total"], 0);
-        assert!(has_action(&w, "setup_semantic_provider"));
+        assert_eq!(v["completeness"]["edges_complete"], true);
     }
 
     #[test]
-    fn map_partial_proven_read_is_labelled() {
-        let f = fixture("map-partial");
-        file(&f, "a/target.py", "python");
-        file(&f, "z/one.py", "python");
-        file(&f, "z/two.py", "python");
-        file(&f, "z/three.py", "python");
-        insert(
-            &f,
-            &[
-                proven(&f, "z/one.py", "a/target.py", 0),
-                proven(&f, "z/two.py", "a/target.py", 10),
-                proven(&f, "z/three.py", "a/target.py", 20),
-            ],
-        );
+    fn map_counts_repeated_edges_in_every_counter() {
+        let f = fixture("map-repeats");
+        let a = file(&f, "a/target.py", "python");
+        def(&f, a, "helper", "function", 0);
+        let w = file(&f, "w/other.py", "python");
+        def(&f, w, "twice", "function", 0);
+        let x = file(&f, "x/other.py", "python");
+        def(&f, x, "twice", "function", 0);
+        let z = file(&f, "z/one.py", "python");
+        def(&f, z, "local", "function", 0);
+        let rows = [
+            proven(&f, "z/one.py", "a/target.py", 0),
+            proven(&f, "z/one.py", "z/one.py", 0),
+            edge(
+                &f,
+                "z/one.py",
+                store_fixtures::scip_endpoint("nowhere"),
+                "CALLS",
+                "Exact",
+            ),
+            candidate(&f, "z/one.py", "helper"),
+            candidate(&f, "z/one.py", "local"),
+            candidate(&f, "z/one.py", "missing"),
+            candidate(&f, "z/one.py", "twice"),
+        ];
+        insert(&f, &rows);
+        insert(&f, &rows);
         certify(&f);
-        let v = report_with(&f, 2, Limits { edges_read: 2 });
-        assert_eq!(v["completeness"]["proven_read"], 2);
-        assert_eq!(v["completeness"]["proven_total"], 3);
-        assert_eq!(v["completeness"]["proven_complete"], false);
-        assert!(reasons_of(&v, "review_freshness").iter().any(|reason| reason
-            == "the snapshot holds more proven relations than one report reads (2 of 3); links and hubs are partial"));
-        assert!(!has_action(&v, "setup_semantic_provider"));
+        let v = report(&f, 2);
+        assert_eq!(
+            v["links"],
+            json!([{"from":"z","to":"a","kind":"CALLS","count":2}])
+        );
+        assert_eq!(v["candidate_links"][0]["name_matches"], 2, "{v}");
+        assert_eq!(area(&v, "a")["proven_in"], 2);
+        assert_eq!(area(&v, "a")["hubs"][0]["inbound_proven"], 2);
+        for key in [
+            "proven_out",
+            "proven_internal",
+            "candidate_internal",
+            "unresolved_calls",
+        ] {
+            assert_eq!(area(&v, "z")[key], 2, "{key}");
+        }
+        let done = &v["completeness"];
+        assert_eq!(done["unattributed_endpoints"], 2);
+        assert_eq!(done["ambiguous_candidate_names"], 2);
+        assert_eq!(done["proven_read"], 6);
+        assert_eq!(done["proven_total"], 6);
+        assert_eq!(done["edges_read"], 14);
+        assert_eq!(done["edges_total"], 14);
+    }
+
+    #[test]
+    fn map_offers_provider_setup_only_without_proven_relations() {
+        for with_call in [false, true] {
+            let f = fixture(if with_call {
+                "map-setup-proven"
+            } else {
+                "map-setup-none"
+            });
+            file(&f, "a/target.py", "python");
+            file(&f, "z/one.py", "python");
+            insert(&f, &[candidate(&f, "z/one.py", "x")]);
+            if with_call {
+                insert(&f, &[proven(&f, "z/one.py", "a/target.py", 0)]);
+            }
+            certify(&f);
+            let v = report(&f, 2);
+            assert_eq!(has_action(&v, "setup_semantic_provider"), !with_call, "{v}");
+        }
     }
 
     #[test]
@@ -2402,6 +2397,7 @@ mod tests {
             sid: f.sid,
             cache: Default::default(),
             owners: Default::default(),
+            read: crate::edges::MapRead::load(&f.conn, f.sid).unwrap(),
         };
         let expected =
             crate::edges::owner_scip_checked(&f.conn, f.sid, import, &owner, path, &digest)
@@ -2475,6 +2471,7 @@ mod tests {
             sid: f.sid,
             cache: Default::default(),
             owners: Default::default(),
+            read: crate::edges::MapRead::load(&f.conn, f.sid).unwrap(),
         };
         assert!(next_report.owner(import, &owner, path, &digest).is_err());
     }
@@ -2505,6 +2502,7 @@ mod tests {
             sid: f.sid,
             cache: Default::default(),
             owners: Default::default(),
+            read: crate::edges::MapRead::load(&f.conn, f.sid).unwrap(),
         };
         for uri in [first, second] {
             let endpoint = EdgeEndpoint::Scip {
@@ -2521,6 +2519,57 @@ mod tests {
         assert_eq!(attribution.cache.len(), 2);
         assert_eq!(attribution.owners.len(), 1);
         assert_eq!(attribution.owners.values().next().unwrap(), &None);
+    }
+
+    #[test]
+    fn map_preloaded_definitions_agree_for_document_scoped_callees() {
+        let f = scip_bridge_fixture("map-doc-local");
+        let import = store::semantic_imports_for(&f.conn, f.sid).unwrap()[0].0;
+        // Display names must match the syntax definition that owns the fact.
+        let files = [
+            ("crates/b/lib.py", "target"),
+            ("crates/a/main.py", "caller"),
+        ];
+        f.conn.execute("DELETE FROM semantic_facts", []).unwrap();
+        for (path, display) in files {
+            let (_, digest) = store::file_identity(&f.conn, f.sid, path).unwrap().unwrap();
+            let fact = edge_fixtures::mk_fact(
+                f.sid,
+                import,
+                path,
+                &digest,
+                Some("local 1"),
+                display,
+                1,
+                (1, 5, 1, 11),
+                (4, 10),
+                false,
+            );
+            store::insert_semantic_facts(&f.conn, &[fact]).unwrap();
+        }
+        let mut attribution = super::Attribution {
+            conn: &f.conn,
+            sid: f.sid,
+            cache: Default::default(),
+            owners: Default::default(),
+            read: crate::edges::MapRead::load(&f.conn, f.sid).unwrap(),
+        };
+        for doc in [files[0].0, files[1].0, "elsewhere.py"] {
+            let doc = doc.to_string();
+            let endpoint = EdgeEndpoint::Scip {
+                import_id: import,
+                symbol_uri: "local 1".to_string(),
+                doc: Some(doc.clone()),
+            };
+            let queried = crate::edges::owner_bridges_strict(&f.conn, f.sid, &endpoint).unwrap();
+            // The two real documents bridge, so the comparison is not of fallbacks.
+            assert_eq!(queried.is_empty(), doc == "elsewhere.py", "{doc}");
+            assert_eq!(
+                attribution.attribute(&endpoint).unwrap(),
+                super::target_from_bridges(queried.iter(), Some(&doc)),
+                "{doc}"
+            );
+        }
     }
 
     #[test]
@@ -2572,6 +2621,7 @@ mod tests {
             sid: f.sid,
             cache: Default::default(),
             owners: Default::default(),
+            read: crate::edges::MapRead::load(&f.conn, f.sid).unwrap(),
         };
         assert!(matches!(
             verify(&mut first),
@@ -2596,6 +2646,7 @@ mod tests {
             sid: f.sid,
             cache: Default::default(),
             owners: Default::default(),
+            read: crate::edges::MapRead::load(&f.conn, f.sid).unwrap(),
         };
         assert_eq!(verify(&mut second), None);
     }
@@ -2658,6 +2709,70 @@ mod tests {
             assert_eq!(v["links"], json!([]), "{symbol}");
             assert_eq!(v["completeness"]["unattributed_endpoints"], 1, "{symbol}");
         }
+    }
+
+    #[test]
+    fn map_attribution_reads_each_file_symbols_once() {
+        let lib_src: &[u8] = b"def target():\n    return 1\n\ndef other():\n    return 2\n";
+        let digest = store::content_digest(lib_src);
+        let f = fixture("map-symbols-once");
+        edge_fixtures::ingest_py(&f.conn, f.sid, "crates/b/lib.py", lib_src);
+        let import = edge_fixtures::mk_import_full(
+            &f.conn,
+            f.sid,
+            "scip-import",
+            "definitions,references",
+            "UTF8",
+            "9f2c3a4b5d6e7f80",
+        );
+        let uri = |name: &str| format!("scip-test test test-pkg 1.0.0 lib.py/{name}().");
+        let definition = |name: &str, lines, bytes| {
+            edge_fixtures::mk_fact(
+                f.sid,
+                import,
+                "crates/b/lib.py",
+                &digest,
+                Some(&uri(name)),
+                name,
+                0x1,
+                lines,
+                bytes,
+                false,
+            )
+        };
+        store::insert_semantic_facts(
+            &f.conn,
+            &[
+                definition("target", (0, 4, 0, 10), (4, 10)),
+                definition("other", (3, 4, 3, 9), (32, 37)),
+            ],
+        )
+        .unwrap();
+        let mut attribution = super::Attribution {
+            conn: &f.conn,
+            sid: f.sid,
+            cache: Default::default(),
+            owners: Default::default(),
+            read: crate::edges::MapRead::load(&f.conn, f.sid).unwrap(),
+        };
+        let mut attribute = |name: &str| {
+            attribution
+                .attribute(&crate::store::EdgeEndpoint::Scip {
+                    import_id: import,
+                    symbol_uri: uri(name),
+                    doc: None,
+                })
+                .unwrap()
+                .map(|target| target.path)
+        };
+        assert_eq!(attribute("target").as_deref(), Some("crates/b/lib.py"));
+        // The second definition of the file is answered from the rows already read,
+        // and no per-callee definition query runs: that query needs this index.
+        f.conn.execute("DELETE FROM symbols", []).unwrap();
+        f.conn
+            .execute_batch("DROP INDEX idx_semfacts_lookup")
+            .unwrap();
+        assert_eq!(attribute("other").as_deref(), Some("crates/b/lib.py"));
     }
 
     #[test]
@@ -2834,7 +2949,7 @@ mod tests {
                 "map-scip-pin-import"
             });
             let before = render(&collect(&f.home, "r", &f.home, 2).unwrap()).unwrap();
-            let pinned = collect_with(&f.home, "r", &f.home, 2, Limits::DEFAULT, || {
+            let pinned = collect_with(&f.home, "r", &f.home, 2, true, || {
                 let mut writer = store::open_live(&db_of(&f)).unwrap();
                 let tx = writer.transaction().unwrap();
                 if rebuild {
@@ -2867,7 +2982,7 @@ mod tests {
         certify(&f);
         let before = render(&collect(&f.home, "r", &f.home, 2).unwrap()).unwrap();
         let second_edge = proven(&f, "z/two.py", "a/target.py", 10);
-        let pinned = collect_with(&f.home, "r", &f.home, 2, Limits::DEFAULT, || {
+        let pinned = collect_with(&f.home, "r", &f.home, 2, true, || {
             let mut writer = store::open_live(&db_of(&f)).unwrap();
             let tx = writer.transaction().unwrap();
             store::insert_edge(&tx, &second_edge).unwrap();
@@ -2892,7 +3007,7 @@ mod tests {
         insert(&f, &[proven(&f, "z/one.py", "a/target.py", 0)]);
         certify(&f);
         let before = render(&collect(&f.home, "r", &f.home, 2).unwrap()).unwrap();
-        let pinned = collect_with(&f.home, "r", &f.home, 2, Limits::DEFAULT, || {
+        let pinned = collect_with(&f.home, "r", &f.home, 2, true, || {
             let mut writer = store::open_live(&db_of(&f)).unwrap();
             let tx = writer.transaction().unwrap();
             tx.execute("DELETE FROM code_edges WHERE snapshot_id = ?1", [f.sid])
@@ -3905,7 +4020,7 @@ mod tests {
             "Grouping: directory, depth 2. Areas are navigation hints, not architecture boundaries.",
             "Edges used: proven CALLS, REFERENCES; candidate POTENTIAL_CALL; counted only IMPORTS",
             "Edges read: 4 of 9 (complete: no); proven 2 of 2 (complete: yes); unattributed endpoints 0; ambiguous candidate names 0",
-            "Bounds: areas 50, entry_points_per_area 3, hubs_per_area 3, links 100, candidate_links 100, flows 3, flow_depth 3, flow_paths 1000, flow_time_ms 2000, flow_area_paths 10, flow_definitions 20, imports 20, edges_read 50000, max_bytes 262144",
+            "Bounds: areas 50, entry_points_per_area 3, hubs_per_area 3, links 100, candidate_links 100, flows 3, flow_depth 3, flow_paths 1000, flow_time_ms 2000, flow_area_paths 10, flow_definitions 20, imports 20, max_bytes 262144",
             "",
             "## Areas",
             "",

@@ -750,7 +750,8 @@ riltra docs ingest --repo <name> --input - < items.json
 ## Area map (read-only)
 
 `riltra map --repo <name> [--depth 1..4] [--format json|markdown]` and the MCP
-tool `riltra_project_map` (input `repo`, optional `depth`, default 2) print one
+tool `riltra_project_map` (input `repo`, optional `depth`, default 2, and
+`flows`, default true) print one
 area map of an indexed snapshot: directory areas with their entry points and
 hubs, proven links between areas, separate name-match candidates, and up to three
 bounded static flows from `main`. The JSON document is the same from the CLI and
@@ -785,7 +786,9 @@ MCP. Markdown is CLI only.
   freshness, freshness reasons and completeness, so a flow can be `ok` and `Stale`
   at once. A static path is not proof of execution. `trace_command` is a suggestion
   for you to run; riltra never runs it. A SCIP callee whose spans in one file are
-  ambiguous is not listed as a flow definition or a hub.
+  ambiguous is not listed as a flow definition or a hub. The MCP input
+  `flows: false` leaves the flows out: `flows` is empty and `omissions` records
+  `flows`, `not_requested`, with the number of `main` entries not traced.
 - **Time limit.** A flow whose trace reaches its 2,000 ms deadline reports
   `time-budget` with no partial content. Two runs on the same revision are
   byte-identical unless a deadline is reached in one run and not in the other; then
@@ -800,11 +803,11 @@ MCP. Markdown is CLI only.
   action is to validate the graph with `riltra semantic import` or
   `riltra index --full --repo <name>`. riltra does not repair the token, and the map
   never writes it.
-- **Completeness and bounds.** One report reads at most 50,000 edge rows.
-  `completeness` says whether all edges and all proven relations were read; when
-  they were not, links and hubs describe only what was read. `import_verification`
-  counts every semantic import before any list cap, so a `Stale` import past the
-  20-import list still appears there and triggers its next action. The named bounds
+- **Completeness and bounds.** A report counts every stored edge of the snapshot,
+  grouped in the database, with no row cap; `completeness` gives those totals.
+  `import_verification` counts every semantic import before any list cap, so a
+  `Stale` import past the 20-import list still appears there and triggers its next
+  action. The named bounds
   are: 50 areas (the ones with most files), 3 entry points and 3 hubs per area, 100
   links, 100 candidate links, 3 flows of depth 3, and per flow 1,000 paths, 2,000 ms,
   10 area paths and 20 definitions; 20 imports listed; and 262,144 bytes of JSON.

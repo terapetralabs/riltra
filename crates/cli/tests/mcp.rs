@@ -9334,6 +9334,49 @@ fn mcp_project_map_rejects_bad_input() {
 }
 
 #[test]
+fn mcp_project_map_flows_can_be_left_out() {
+    let h = home("map-noflows");
+    let r = home("map-noflows-repo");
+    write_search_fixture(&r);
+    std::fs::write(
+        r.join("entry.py"),
+        "def helper():\n    return 1\n\ndef main():\n    return helper()\n",
+    )
+    .unwrap();
+    indexed_repo(&h, &r, "r");
+    let mut s = ready(&h);
+    let full = call_tool(&mut s, 2, "riltra_project_map", &json!({"repo": "r"}));
+    assert!(!is_error(&full), "{full}");
+    let asked = call_tool(
+        &mut s,
+        3,
+        "riltra_project_map",
+        &json!({"repo": "r", "flows": true}),
+    );
+    assert_eq!(doc(&asked), doc(&full), "flows: true is the default");
+    let without = call_tool(
+        &mut s,
+        4,
+        "riltra_project_map",
+        &json!({"repo": "r", "flows": false}),
+    );
+    assert!(!is_error(&without), "{without}");
+    let (full, without) = (doc(&full), doc(&without));
+    assert_eq!(full["flows"].as_array().unwrap().len(), 1, "{full}");
+    assert_eq!(without["flows"], json!([]));
+    let skipped = json!({"section": "flows", "reason": "not_requested", "omitted_count": 1});
+    assert!(
+        without["omissions"].as_array().unwrap().contains(&skipped),
+        "an empty flow list must say why: {without}"
+    );
+    for key in ["areas", "links", "candidate_links", "completeness"] {
+        assert_eq!(without[key], full[key], "{key}");
+    }
+    let (code, _) = s.finish();
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn mcp_project_map_no_index_creates_nothing() {
     let h = home("map-noindex");
     let r = home("map-noindex-repo");

@@ -1045,6 +1045,8 @@ pub fn semantic_owner_uris(
     // descriptor then names the function or method.
     // shortcut: only `name().` descriptors; add disambiguated ones when a
     // nameless producer emits them.
+    // The line range only narrows the index range (symbol lines are 1-based,
+    // fact lines 0-based); the byte bounds stay the exact test.
     let mut stmt = conn
         .prepare(
             "SELECT DISTINCT f.symbol_uri,
@@ -1056,7 +1058,7 @@ pub fn semantic_owner_uris(
                (SELECT value FROM meta WHERE key = ?9 || i.artifact_id)
              FROM semantic_facts AS f INDEXED BY idx_semfacts_span
              JOIN semantic_imports AS i ON i.id = f.import_id
-             WHERE f.snapshot_id=?1 AND f.import_id=?2 AND f.rel_path=?3 AND (f.display_name=?4 OR (COALESCE(f.display_name,'')='' AND substr(f.symbol_uri, -(length(?4)+4)) IN ('/'||?4||'().', '#'||?4||'().'))) AND (f.roles & 1)!=0 AND f.symbol_uri IS NOT NULL AND f.file_digest=?5 AND (f.file_id IS NULL OR f.file_id=?6) AND f.byte_start>=?7 AND f.byte_end<=?8
+             WHERE f.snapshot_id=?1 AND f.import_id=?2 AND f.rel_path=?3 AND (f.display_name=?4 OR (COALESCE(f.display_name,'')='' AND substr(f.symbol_uri, -(length(?4)+4)) IN ('/'||?4||'().', '#'||?4||'().'))) AND (f.roles & 1)!=0 AND f.symbol_uri IS NOT NULL AND f.file_digest=?5 AND (f.file_id IS NULL OR f.file_id=?6) AND f.byte_start>=?7 AND f.byte_end<=?8 AND f.start_line>=?10 AND f.start_line<=?11
              ORDER BY f.symbol_uri LIMIT 2",
         )
         .map_err(|e| e.to_string())?;
@@ -1071,7 +1073,9 @@ pub fn semantic_owner_uris(
                 owner.file_id,
                 owner.byte_start as i64,
                 owner.byte_end as i64,
-                crate::identity::KEY_PREFIX
+                crate::identity::KEY_PREFIX,
+                i64::from(owner.start_line) - 1,
+                i64::from(owner.end_line)
             ],
             |r| {
                 Ok(OwnerUri {
@@ -1105,6 +1109,34 @@ pub fn semantic_definitions_for(
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
+}
+
+/// Every definition fact of one snapshot by import and symbol, each list in the
+/// order `semantic_definitions_for` returns.
+pub type DefinitionFacts = std::collections::BTreeMap<(i64, String), Vec<SemanticFact>>;
+
+pub fn semantic_definitions(
+    conn: &Connection,
+    snapshot_id: i64,
+) -> Result<DefinitionFacts, String> {
+    let mut statement = conn
+        .prepare("SELECT import_id, file_id, rel_path, file_digest, symbol_uri, display_name, roles, start_line, start_col, end_line, end_col, byte_start, byte_end, precision, relationships, external FROM semantic_facts WHERE snapshot_id = ?1 AND symbol_uri IS NOT NULL AND (roles & 1) != 0 ORDER BY rel_path, byte_start, byte_end, id")
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([snapshot_id], |row| {
+            semantic_fact_from_row(snapshot_id, row)
+        })
+        .map_err(|e| e.to_string())?;
+    let mut definitions = DefinitionFacts::new();
+    for fact in rows {
+        let fact = fact.map_err(|e| e.to_string())?;
+        let uri = fact.symbol_uri.clone().unwrap_or_default();
+        definitions
+            .entry((fact.import_id, uri))
+            .or_default()
+            .push(fact);
+    }
+    Ok(definitions)
 }
 
 pub fn file_identity(
@@ -2581,31 +2613,64 @@ pub fn proven_edge_page(
     Ok((edges, unknown as usize))
 }
 
-/// The proven predicate shared by the area map (`map::is_proven`): `CALLS` or
+/// The proven predicate shared by the area map and `map::is_proven`: `CALLS` or
 /// `REFERENCES` at `Exact` precision, no unresolved marker, and a known callee.
 const PROVEN_EDGE_SQL: &str = "edge_kind IN ('CALLS', 'REFERENCES') AND precision = 'Exact' AND unresolved IS NULL AND callee_kind != 'unknown'";
 
-/// Edge rows for an area map read: `CALLS`, `REFERENCES` and `POTENTIAL_CALL`
-/// (never `IMPORTS`). Proven rows come first, then every other row, each group
-/// in `EDGE_ORDER`, so the `limit` drops candidate rows before any proven row.
-pub fn map_edges(conn: &Connection, snapshot_id: i64, limit: i64) -> Result<Vec<EdgeRow>, String> {
+/// Proven rows of one caller file with the same kind and callee.
+pub struct ProvenGroup {
+    pub caller_path: String,
+    pub edge_kind: String,
+    /// `None` when the stored callee cannot be decoded.
+    pub callee: Option<EdgeEndpoint>,
+    pub count: usize,
+}
+
+/// Every proven row of one snapshot, counted in SQL so the area map reads all
+/// of them without one row per call site.
+pub fn map_proven_groups(conn: &Connection, snapshot_id: i64) -> Result<Vec<ProvenGroup>, String> {
+    const KEY: &str = "caller_file, edge_kind, callee_kind, callee_import_id, callee_uri, callee_doc, callee_path, callee_bs, callee_be";
     let sql = format!(
-        "SELECT {EDGE_COLS} FROM code_edges WHERE snapshot_id = ?1 AND edge_kind IN ('CALLS', 'REFERENCES', 'POTENTIAL_CALL') ORDER BY CASE WHEN {PROVEN_EDGE_SQL} THEN 0 ELSE 1 END, {EDGE_ORDER} LIMIT ?2"
+        "SELECT {KEY}, COUNT(*) FROM code_edges WHERE snapshot_id = ?1 AND {PROVEN_EDGE_SQL} GROUP BY {KEY}"
     );
     let mut statement = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = statement
-        .query_map(params![snapshot_id, limit], read_edge)
+        .query_map([snapshot_id], |row| {
+            let kind: String = row.get(2)?;
+            Ok(ProvenGroup {
+                caller_path: row.get(0)?,
+                edge_kind: row.get(1)?,
+                callee: read_endpoint(
+                    &kind,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                ),
+                count: row.get::<_, i64>(9)? as usize,
+            })
+        })
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
 }
 
-/// Number of proven rows in one snapshot, never capped by a read limit.
-pub fn proven_edge_count(conn: &Connection, snapshot_id: i64) -> Result<usize, String> {
-    let sql =
-        format!("SELECT COUNT(*) FROM code_edges WHERE snapshot_id = ?1 AND {PROVEN_EDGE_SQL}");
-    conn.query_row(&sql, [snapshot_id], |row| row.get::<_, i64>(0))
-        .map(|n| n as usize)
+/// Name-only calls of one snapshot as (caller file, callee name, count).
+pub fn map_candidate_groups(
+    conn: &Connection,
+    snapshot_id: i64,
+) -> Result<Vec<(String, String, usize)>, String> {
+    let mut statement = conn
+        .prepare("SELECT caller_file, callee_name, COUNT(*) FROM code_edges WHERE snapshot_id = ?1 AND edge_kind = 'POTENTIAL_CALL' AND callee_kind = 'unknown' AND callee_name != '' GROUP BY caller_file, callee_name")
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([snapshot_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? as usize))
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
 }
 
@@ -2979,11 +3044,11 @@ pub(crate) mod tests {
         attach_src, carry_semantic_facts, content_digest, content_identity, db_path, detach_src,
         files_of, finish_snapshot, fts_available, grammar_versions, insert_call, insert_edge,
         insert_file, insert_import, insert_semantic_facts, insert_semantic_import, insert_snapshot,
-        insert_symbol, is_readable_db, latest_snapshot, live_base, map_edges, meta_get, meta_set,
-        migrate, open_live, open_memory, open_read, promote_staging, proven_edge_count,
-        proven_edge_page, search_symbols, semantic_facts_for, semantic_generation,
-        semantic_imports_for, staging_path, symbols_in_files, EdgeEndpoint, EdgeRow, FileRow,
-        IndexRead, SemanticFact, SemanticImport, Snapshot, SymbolRow, SCHEMA_VERSION,
+        insert_symbol, is_readable_db, latest_snapshot, live_base, meta_get, meta_set, migrate,
+        open_live, open_memory, open_read, promote_staging, proven_edge_page, search_symbols,
+        semantic_facts_for, semantic_generation, semantic_imports_for, staging_path,
+        symbols_in_files, EdgeEndpoint, EdgeRow, FileRow, IndexRead, SemanticFact, SemanticImport,
+        Snapshot, SymbolRow, SCHEMA_VERSION,
     };
     use crate::testutil::tmpdir;
     use std::path::Path;
@@ -3049,6 +3114,83 @@ pub(crate) mod tests {
             rusqlite::ffi::sqlite3_progress_handler(conn.handle(), 0, None, std::ptr::null_mut())
         };
         assert_eq!(result.unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn semantic_owner_lookup_reads_only_the_owner_lines_of_one_file() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Many definitions later in the same file, outside the owner's lines.
+        let conn = open_memory().unwrap();
+        let snapshot = insert_snapshot(&conn, &sample_snapshot()).unwrap();
+        let import = insert_semantic_import(&conn, &sample_semantic_import(snapshot)).unwrap();
+        assert_eq!((snapshot, import), (1, 1));
+        conn.execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<20000)
+             INSERT INTO semantic_facts
+               (snapshot_id, import_id, file_id, rel_path, file_digest, symbol_uri,
+                display_name, roles, start_line, start_col, end_line, end_col,
+                byte_start, byte_end, precision)
+             SELECT 1, 1, 1, 'target.py', 'digest', printf('symbol-%08d', x),
+                    'owner', 1, x+10, 1, x+10, 2, x*10+100, x*10+101, 'Heuristic' FROM n;",
+        )
+        .unwrap();
+        let steps = AtomicUsize::new(0);
+        unsafe extern "C" fn limit_steps(ctx: *mut std::ffi::c_void) -> std::ffi::c_int {
+            // The handler is removed before its borrowed counter is dropped.
+            let steps = unsafe { &*(ctx as *const AtomicUsize) };
+            i32::from(steps.fetch_add(1, Ordering::Relaxed) >= 200)
+        }
+        unsafe {
+            rusqlite::ffi::sqlite3_progress_handler(
+                conn.handle(),
+                100,
+                Some(limit_steps),
+                &steps as *const AtomicUsize as *mut std::ffi::c_void,
+            );
+        }
+        let result = super::semantic_owner_uris(
+            &conn,
+            1,
+            1,
+            &sample_symbol(1, "owner"),
+            "target.py",
+            "digest",
+        );
+        unsafe {
+            rusqlite::ffi::sqlite3_progress_handler(conn.handle(), 0, None, std::ptr::null_mut())
+        };
+        assert_eq!(result.unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn semantic_owner_lookup_finds_definitions_on_the_first_and_last_owner_line() {
+        // Fact lines are 0-based, symbol lines 1-based.
+        for (tag, symbol_lines, fact_line) in [
+            ("one line, first line of the file", (1, 1), 0),
+            ("first of several lines", (5, 9), 4),
+            ("last of several lines", (5, 9), 8),
+        ] {
+            let conn = open_memory().unwrap();
+            let snapshot = insert_snapshot(&conn, &sample_snapshot()).unwrap();
+            let import = insert_semantic_import(&conn, &sample_semantic_import(snapshot)).unwrap();
+            conn.execute(
+                "INSERT INTO semantic_facts
+                   (snapshot_id, import_id, file_id, rel_path, file_digest, symbol_uri,
+                    display_name, roles, start_line, start_col, end_line, end_col,
+                    byte_start, byte_end, precision)
+                 VALUES (?1, ?2, 1, 'a.py', 'digest', 'a.py/owner().', 'owner', 1, ?3, 1, ?3, 6,
+                         4, 9, 'Heuristic')",
+                rusqlite::params![snapshot, import, fact_line],
+            )
+            .unwrap();
+            let mut owner = sample_symbol(1, "owner");
+            (owner.start_line, owner.end_line) = symbol_lines;
+            let found =
+                super::semantic_owner_uris(&conn, snapshot, import, &owner, "a.py", "digest")
+                    .unwrap();
+            assert_eq!(found.len(), 1, "{tag}");
+        }
     }
 
     #[test]
@@ -6067,32 +6209,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn map_edges_excludes_imports_and_orders() {
+    fn map_groups_count_proven_and_name_only_rows() {
         let conn = open_memory().unwrap();
-        let mut candidate = stored_edge(
+        let call = stored_edge(
+            Some(scip_endpoint("seed")),
+            Some(scip_endpoint("called")),
+            "CALLS",
+            "Exact",
+            None,
+        );
+        let mut named = stored_edge(
             Some(scip_endpoint("seed")),
             None,
             "POTENTIAL_CALL",
             "Heuristic",
             None,
         );
-        // Sorts before the proven rows by EDGE_ORDER, so only the proven-first
-        // rule can put it last.
-        candidate.caller_path = "a.py".to_string();
-        let proven_call = stored_edge(
-            Some(scip_endpoint("seed")),
-            Some(scip_endpoint("proven-call")),
-            "CALLS",
-            "Exact",
-            None,
-        );
-        let proven_reference = stored_edge(
-            Some(scip_endpoint("seed")),
-            Some(syntax_endpoint("ref.py", 40)),
-            "REFERENCES",
-            "Exact",
-            None,
-        );
+        named.callee_name = "run".to_string();
         let import = stored_edge(
             Some(scip_endpoint("seed")),
             Some(scip_endpoint("imports")),
@@ -6100,24 +6233,19 @@ pub(crate) mod tests {
             "Exact",
             None,
         );
-        for row in [&candidate, &proven_call, &proven_reference, &import] {
+        for row in [&call, &call, &named, &named, &named, &import] {
             insert_edge(&conn, row).unwrap();
         }
-        let rows = map_edges(&conn, 1, 10).unwrap();
-        let kinds: Vec<&str> = rows.iter().map(|row| row.edge_kind.as_str()).collect();
-        assert_eq!(kinds.len(), 3, "IMPORTS is never read: {kinds:?}");
-        assert_eq!(kinds[2], "POTENTIAL_CALL", "proven rows first: {kinds:?}");
-        let mut proven_kinds = kinds[..2].to_vec();
-        proven_kinds.sort_unstable();
-        assert_eq!(proven_kinds, ["CALLS", "REFERENCES"]);
-        let capped = map_edges(&conn, 1, 2).unwrap();
-        let mut capped_kinds: Vec<&str> = capped.iter().map(|row| row.edge_kind.as_str()).collect();
-        capped_kinds.sort_unstable();
-        assert_eq!(capped_kinds, ["CALLS", "REFERENCES"]);
+        let proven = super::map_proven_groups(&conn, 1).unwrap();
+        assert_eq!(proven.len(), 1, "IMPORTS is never read");
+        assert_eq!(proven[0].count, 2);
+        assert_eq!(proven[0].callee, Some(scip_endpoint("called")));
+        let names = super::map_candidate_groups(&conn, 1).unwrap();
+        assert_eq!(names, [(named.caller_path.clone(), "run".to_string(), 3)]);
     }
 
     #[test]
-    fn proven_edge_count_counts_whole_snapshot() {
+    fn map_proven_groups_keep_only_proven_rows_of_one_snapshot() {
         let conn = open_memory().unwrap();
         let rows = [
             stored_edge(
@@ -6166,8 +6294,12 @@ pub(crate) mod tests {
         for row in &rows {
             insert_edge(&conn, row).unwrap();
         }
-        assert_eq!(proven_edge_count(&conn, 1).unwrap(), 3);
-        assert_eq!(proven_edge_count(&conn, 2).unwrap(), 0);
+        let proven = |snapshot| -> usize {
+            let groups = super::map_proven_groups(&conn, snapshot).unwrap();
+            groups.iter().map(|group| group.count).sum()
+        };
+        assert_eq!(proven(1), 3);
+        assert_eq!(proven(2), 0);
     }
 
     #[test]

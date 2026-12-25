@@ -321,10 +321,10 @@ pub fn is_proven(edge: &EdgeRow) -> bool {
 
 /// Area map for `repo` at `depth`, read from `home` with the default caps.
 pub fn collect(home: &Path, repo: &str, root: &Path, depth: usize) -> Result<AreaMap, String> {
-    collect_with(home, repo, root, depth, Limits::DEFAULT, || {})
+    collect_with(home, repo, root, depth, Limits::DEFAULT, true, || {})
 }
 
-/// `collect` with an edge-read cap and a seam (`after_pin`) that runs right
+/// `collect` with an edge-read cap, a choice to leave the flows out, and a seam (`after_pin`) that runs right
 /// after the database revision is pinned and before any other read (D0).
 pub fn collect_with(
     home: &Path,
@@ -332,6 +332,7 @@ pub fn collect_with(
     root: &Path,
     depth: usize,
     limits: Limits,
+    flows: bool,
     after_pin: impl FnOnce(),
 ) -> Result<AreaMap, String> {
     if !(1..=4).contains(&depth) {
@@ -368,9 +369,9 @@ pub fn collect_with(
             let state = index::semantic_status_tx(&tx, repo, &canon)?;
             let report = match state.snapshot.clone() {
                 None => without_snapshot(repo, depth, limits, &base, &state),
-                Some(snapshot) => {
-                    with_snapshot(&tx, repo, root, depth, limits, &base, state, snapshot)?
-                }
+                Some(snapshot) => with_snapshot(
+                    &tx, repo, root, depth, limits, flows, &base, state, snapshot,
+                )?,
             };
             tx.commit()
                 .map_err(|e| format!("cannot end index read: {e}"))?;
@@ -1108,6 +1109,7 @@ fn with_snapshot(
     root: &Path,
     depth: usize,
     limits: Limits,
+    want_flows: bool,
     revision: &store::PromoteBase,
     state: index::SemanticState,
     snapshot: store::Snapshot,
@@ -1165,6 +1167,12 @@ fn with_snapshot(
     // Flows run on the same transaction and only over a current graph (D0, D0a).
     // Their entries are every `main` in the snapshot, before the area cap.
     let (flows, flow_omissions) = match &graph {
+        Some(_) if !want_flows => {
+            let mains = base.entry_points.values().flatten();
+            let mains = mains.filter(|entry| entry.basis == MAIN_BASIS).count();
+            omissions.add_count("flows", "not_requested", mains);
+            (Vec::new(), Vec::new())
+        }
         Some(_) => {
             let entries: Vec<EntryPoint> = base.entry_points.values().flatten().cloned().collect();
             flows_for(
@@ -2122,7 +2130,7 @@ mod tests {
     }
 
     fn report_with(f: &Fixture, depth: usize, limits: Limits) -> Value {
-        let map = collect_with(&f.home, "r", &f.home, depth, limits, || {}).unwrap();
+        let map = collect_with(&f.home, "r", &f.home, depth, limits, true, || {}).unwrap();
         serde_json::from_str(&render(&map).unwrap()).unwrap()
     }
 
@@ -2907,7 +2915,7 @@ mod tests {
                 "map-scip-pin-import"
             });
             let before = render(&collect(&f.home, "r", &f.home, 2).unwrap()).unwrap();
-            let pinned = collect_with(&f.home, "r", &f.home, 2, Limits::DEFAULT, || {
+            let pinned = collect_with(&f.home, "r", &f.home, 2, Limits::DEFAULT, true, || {
                 let mut writer = store::open_live(&db_of(&f)).unwrap();
                 let tx = writer.transaction().unwrap();
                 if rebuild {
@@ -2940,7 +2948,7 @@ mod tests {
         certify(&f);
         let before = render(&collect(&f.home, "r", &f.home, 2).unwrap()).unwrap();
         let second_edge = proven(&f, "z/two.py", "a/target.py", 10);
-        let pinned = collect_with(&f.home, "r", &f.home, 2, Limits::DEFAULT, || {
+        let pinned = collect_with(&f.home, "r", &f.home, 2, Limits::DEFAULT, true, || {
             let mut writer = store::open_live(&db_of(&f)).unwrap();
             let tx = writer.transaction().unwrap();
             store::insert_edge(&tx, &second_edge).unwrap();
@@ -2965,7 +2973,7 @@ mod tests {
         insert(&f, &[proven(&f, "z/one.py", "a/target.py", 0)]);
         certify(&f);
         let before = render(&collect(&f.home, "r", &f.home, 2).unwrap()).unwrap();
-        let pinned = collect_with(&f.home, "r", &f.home, 2, Limits::DEFAULT, || {
+        let pinned = collect_with(&f.home, "r", &f.home, 2, Limits::DEFAULT, true, || {
             let mut writer = store::open_live(&db_of(&f)).unwrap();
             let tx = writer.transaction().unwrap();
             tx.execute("DELETE FROM code_edges WHERE snapshot_id = ?1", [f.sid])

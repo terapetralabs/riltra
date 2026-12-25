@@ -4,6 +4,12 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- The MCP tool `riltra_project_map` accepts `flows: false` for a caller that does
+  not show the static flows. The map is then quicker, and the report records the
+  flows as `not_requested`.
+
 ### Fixed
 
 - The area map now links calls into other files when the semantic provider

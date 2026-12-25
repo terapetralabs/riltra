@@ -1,8 +1,12 @@
 # Changelog
 
-All notable changes to Riltra are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, the [stability notes](README.md#stability-pre-10) say what stays fixed within `0.6.x`.
+All notable changes to Riltra are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, the [stability notes](README.md#stability-pre-10) say what stays fixed within `0.7.x`.
 
 ## [Unreleased]
+
+## [0.7.0] - 2026-12-25
+
+The date is the publication target.
 
 ### Added
 
@@ -630,7 +634,8 @@ First pre-release. The version number is already in the build. Native archives f
 - This release makes no general performance, accuracy, product-comparison or agent-benefit claim. Supported scope and known limitations are listed in the [README](README.md).
 - C++ results remain candidates, and macOS CI coverage is x64 only ([Known limitations](README.md#known-limitations)).
 
-[Unreleased]: https://github.com/terapetralabs/riltra/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/terapetralabs/riltra/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/terapetralabs/riltra/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/terapetralabs/riltra/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/terapetralabs/riltra/compare/v0.4.7...v0.5.0
 [0.4.7]: https://github.com/terapetralabs/riltra/compare/v0.4.6...v0.4.7

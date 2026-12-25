@@ -1207,10 +1207,14 @@ pub(crate) fn owner_bridges_strict(
 type OwnerLookup<'a> =
     dyn FnMut(i64, &store::SymbolRow, &str, &str) -> Result<Option<EdgeEndpoint>, String> + 'a;
 
+/// Symbol rows per file, kept for one map read of one snapshot.
+pub(crate) type FileSymbols = BTreeMap<String, Vec<store::SymbolRow>>;
+
 pub(crate) fn owner_bridges_map(
     conn: &rusqlite::Connection,
     snapshot_id: i64,
     endpoint: &EdgeEndpoint,
+    symbols: &mut FileSymbols,
     owner: &mut OwnerLookup<'_>,
 ) -> Result<Vec<OwnerBridge>, String> {
     owner_bridges_checked(
@@ -1220,7 +1224,7 @@ pub(crate) fn owner_bridges_map(
         None,
         || false,
         true,
-        Some(owner),
+        Some((symbols, owner)),
     )
 }
 
@@ -1233,8 +1237,12 @@ fn owner_bridges_checked(
     limit: Option<usize>,
     expired: impl Fn() -> bool,
     strict: bool,
-    mut cached_owner: Option<&mut OwnerLookup<'_>>,
+    cached: Option<(&mut FileSymbols, &mut OwnerLookup<'_>)>,
 ) -> Result<Vec<OwnerBridge>, String> {
+    let (mut files, mut cached_owner) = match cached {
+        Some((files, owner)) => (Some(files), Some(owner)),
+        None => (None, None),
+    };
     let EdgeEndpoint::Scip {
         import_id,
         symbol_uri,
@@ -1276,8 +1284,21 @@ fn owner_bridges_checked(
         if fact.file_digest != digest || !fact.file_id.is_none_or(|bound| bound == fid) {
             continue;
         }
-        let symbols = store::symbols_at(conn, snapshot_id, &fact.rel_path)?;
-        let Some(owner) = owner_of(&symbols, fid, fact.byte_start) else {
+        let read;
+        let symbols: &[store::SymbolRow] = match files.as_mut() {
+            Some(files) => {
+                if !files.contains_key(&fact.rel_path) {
+                    let rows = store::symbols_at(conn, snapshot_id, &fact.rel_path)?;
+                    files.insert(fact.rel_path.clone(), rows);
+                }
+                &files[&fact.rel_path]
+            }
+            None => {
+                read = store::symbols_at(conn, snapshot_id, &fact.rel_path)?;
+                &read
+            }
+        };
+        let Some(owner) = owner_of(symbols, fid, fact.byte_start) else {
             continue;
         };
         let mapped = if let Some(owner_lookup) = cached_owner.as_mut() {

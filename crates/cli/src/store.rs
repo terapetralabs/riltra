@@ -1045,6 +1045,8 @@ pub fn semantic_owner_uris(
     // descriptor then names the function or method.
     // shortcut: only `name().` descriptors; add disambiguated ones when a
     // nameless producer emits them.
+    // The line range only narrows the index range (symbol lines are 1-based,
+    // fact lines 0-based); the byte bounds stay the exact test.
     let mut stmt = conn
         .prepare(
             "SELECT DISTINCT f.symbol_uri,
@@ -1056,7 +1058,7 @@ pub fn semantic_owner_uris(
                (SELECT value FROM meta WHERE key = ?9 || i.artifact_id)
              FROM semantic_facts AS f INDEXED BY idx_semfacts_span
              JOIN semantic_imports AS i ON i.id = f.import_id
-             WHERE f.snapshot_id=?1 AND f.import_id=?2 AND f.rel_path=?3 AND (f.display_name=?4 OR (COALESCE(f.display_name,'')='' AND substr(f.symbol_uri, -(length(?4)+4)) IN ('/'||?4||'().', '#'||?4||'().'))) AND (f.roles & 1)!=0 AND f.symbol_uri IS NOT NULL AND f.file_digest=?5 AND (f.file_id IS NULL OR f.file_id=?6) AND f.byte_start>=?7 AND f.byte_end<=?8
+             WHERE f.snapshot_id=?1 AND f.import_id=?2 AND f.rel_path=?3 AND (f.display_name=?4 OR (COALESCE(f.display_name,'')='' AND substr(f.symbol_uri, -(length(?4)+4)) IN ('/'||?4||'().', '#'||?4||'().'))) AND (f.roles & 1)!=0 AND f.symbol_uri IS NOT NULL AND f.file_digest=?5 AND (f.file_id IS NULL OR f.file_id=?6) AND f.byte_start>=?7 AND f.byte_end<=?8 AND f.start_line>=?10 AND f.start_line<=?11
              ORDER BY f.symbol_uri LIMIT 2",
         )
         .map_err(|e| e.to_string())?;
@@ -1071,7 +1073,9 @@ pub fn semantic_owner_uris(
                 owner.file_id,
                 owner.byte_start as i64,
                 owner.byte_end as i64,
-                crate::identity::KEY_PREFIX
+                crate::identity::KEY_PREFIX,
+                i64::from(owner.start_line) - 1,
+                i64::from(owner.end_line)
             ],
             |r| {
                 Ok(OwnerUri {
@@ -3049,6 +3053,83 @@ pub(crate) mod tests {
             rusqlite::ffi::sqlite3_progress_handler(conn.handle(), 0, None, std::ptr::null_mut())
         };
         assert_eq!(result.unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn semantic_owner_lookup_reads_only_the_owner_lines_of_one_file() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Many definitions later in the same file, outside the owner's lines.
+        let conn = open_memory().unwrap();
+        let snapshot = insert_snapshot(&conn, &sample_snapshot()).unwrap();
+        let import = insert_semantic_import(&conn, &sample_semantic_import(snapshot)).unwrap();
+        assert_eq!((snapshot, import), (1, 1));
+        conn.execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<20000)
+             INSERT INTO semantic_facts
+               (snapshot_id, import_id, file_id, rel_path, file_digest, symbol_uri,
+                display_name, roles, start_line, start_col, end_line, end_col,
+                byte_start, byte_end, precision)
+             SELECT 1, 1, 1, 'target.py', 'digest', printf('symbol-%08d', x),
+                    'owner', 1, x+10, 1, x+10, 2, x*10+100, x*10+101, 'Heuristic' FROM n;",
+        )
+        .unwrap();
+        let steps = AtomicUsize::new(0);
+        unsafe extern "C" fn limit_steps(ctx: *mut std::ffi::c_void) -> std::ffi::c_int {
+            // The handler is removed before its borrowed counter is dropped.
+            let steps = unsafe { &*(ctx as *const AtomicUsize) };
+            i32::from(steps.fetch_add(1, Ordering::Relaxed) >= 200)
+        }
+        unsafe {
+            rusqlite::ffi::sqlite3_progress_handler(
+                conn.handle(),
+                100,
+                Some(limit_steps),
+                &steps as *const AtomicUsize as *mut std::ffi::c_void,
+            );
+        }
+        let result = super::semantic_owner_uris(
+            &conn,
+            1,
+            1,
+            &sample_symbol(1, "owner"),
+            "target.py",
+            "digest",
+        );
+        unsafe {
+            rusqlite::ffi::sqlite3_progress_handler(conn.handle(), 0, None, std::ptr::null_mut())
+        };
+        assert_eq!(result.unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn semantic_owner_lookup_finds_definitions_on_the_first_and_last_owner_line() {
+        // Fact lines are 0-based, symbol lines 1-based.
+        for (tag, symbol_lines, fact_line) in [
+            ("one line, first line of the file", (1, 1), 0),
+            ("first of several lines", (5, 9), 4),
+            ("last of several lines", (5, 9), 8),
+        ] {
+            let conn = open_memory().unwrap();
+            let snapshot = insert_snapshot(&conn, &sample_snapshot()).unwrap();
+            let import = insert_semantic_import(&conn, &sample_semantic_import(snapshot)).unwrap();
+            conn.execute(
+                "INSERT INTO semantic_facts
+                   (snapshot_id, import_id, file_id, rel_path, file_digest, symbol_uri,
+                    display_name, roles, start_line, start_col, end_line, end_col,
+                    byte_start, byte_end, precision)
+                 VALUES (?1, ?2, 1, 'a.py', 'digest', 'a.py/owner().', 'owner', 1, ?3, 1, ?3, 6,
+                         4, 9, 'Heuristic')",
+                rusqlite::params![snapshot, import, fact_line],
+            )
+            .unwrap();
+            let mut owner = sample_symbol(1, "owner");
+            (owner.start_line, owner.end_line) = symbol_lines;
+            let found =
+                super::semantic_owner_uris(&conn, snapshot, import, &owner, "a.py", "digest")
+                    .unwrap();
+            assert_eq!(found.len(), 1, "{tag}");
+        }
     }
 
     #[test]

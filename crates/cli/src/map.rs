@@ -424,6 +424,7 @@ struct Attribution<'a> {
     sid: i64,
     cache: BTreeMap<(i64, String, Option<String>), Option<Target>>,
     owners: BTreeMap<OwnerKey, Option<EdgeEndpoint>>,
+    symbols: edges::FileSymbols,
 }
 
 impl Attribution<'_> {
@@ -476,10 +477,16 @@ impl Attribution<'_> {
         }
         let conn = self.conn;
         let sid = self.sid;
-        let bridges =
-            edges::owner_bridges_map(conn, sid, endpoint, &mut |import, owner, path, digest| {
-                self.owner(import, owner, path, digest)
-            })?;
+        let mut symbols = std::mem::take(&mut self.symbols);
+        let bridges = edges::owner_bridges_map(
+            conn,
+            sid,
+            endpoint,
+            &mut symbols,
+            &mut |import, owner, path, digest| self.owner(import, owner, path, digest),
+        );
+        self.symbols = symbols;
+        let bridges = bridges?;
         let target = target_from_bridges(bridges.iter(), key.2.as_ref());
         self.cache.insert(key, target.clone());
         Ok(target)
@@ -923,6 +930,7 @@ fn read_graph(
         sid,
         cache: BTreeMap::new(),
         owners: BTreeMap::new(),
+        symbols: Default::default(),
     };
     for row in &rows {
         let from = area_of(&row.caller_path, depth);
@@ -2402,6 +2410,7 @@ mod tests {
             sid: f.sid,
             cache: Default::default(),
             owners: Default::default(),
+            symbols: Default::default(),
         };
         let expected =
             crate::edges::owner_scip_checked(&f.conn, f.sid, import, &owner, path, &digest)
@@ -2475,6 +2484,7 @@ mod tests {
             sid: f.sid,
             cache: Default::default(),
             owners: Default::default(),
+            symbols: Default::default(),
         };
         assert!(next_report.owner(import, &owner, path, &digest).is_err());
     }
@@ -2505,6 +2515,7 @@ mod tests {
             sid: f.sid,
             cache: Default::default(),
             owners: Default::default(),
+            symbols: Default::default(),
         };
         for uri in [first, second] {
             let endpoint = EdgeEndpoint::Scip {
@@ -2572,6 +2583,7 @@ mod tests {
             sid: f.sid,
             cache: Default::default(),
             owners: Default::default(),
+            symbols: Default::default(),
         };
         assert!(matches!(
             verify(&mut first),
@@ -2596,6 +2608,7 @@ mod tests {
             sid: f.sid,
             cache: Default::default(),
             owners: Default::default(),
+            symbols: Default::default(),
         };
         assert_eq!(verify(&mut second), None);
     }
@@ -2658,6 +2671,66 @@ mod tests {
             assert_eq!(v["links"], json!([]), "{symbol}");
             assert_eq!(v["completeness"]["unattributed_endpoints"], 1, "{symbol}");
         }
+    }
+
+    #[test]
+    fn map_attribution_reads_each_file_symbols_once() {
+        let lib_src: &[u8] = b"def target():\n    return 1\n\ndef other():\n    return 2\n";
+        let digest = store::content_digest(lib_src);
+        let f = fixture("map-symbols-once");
+        edge_fixtures::ingest_py(&f.conn, f.sid, "crates/b/lib.py", lib_src);
+        let import = edge_fixtures::mk_import_full(
+            &f.conn,
+            f.sid,
+            "scip-import",
+            "definitions,references",
+            "UTF8",
+            "9f2c3a4b5d6e7f80",
+        );
+        let uri = |name: &str| format!("scip-test test test-pkg 1.0.0 lib.py/{name}().");
+        let definition = |name: &str, lines, bytes| {
+            edge_fixtures::mk_fact(
+                f.sid,
+                import,
+                "crates/b/lib.py",
+                &digest,
+                Some(&uri(name)),
+                name,
+                0x1,
+                lines,
+                bytes,
+                false,
+            )
+        };
+        store::insert_semantic_facts(
+            &f.conn,
+            &[
+                definition("target", (0, 4, 0, 10), (4, 10)),
+                definition("other", (3, 4, 3, 9), (32, 37)),
+            ],
+        )
+        .unwrap();
+        let mut attribution = super::Attribution {
+            conn: &f.conn,
+            sid: f.sid,
+            cache: Default::default(),
+            owners: Default::default(),
+            symbols: Default::default(),
+        };
+        let mut attribute = |name: &str| {
+            attribution
+                .attribute(&crate::store::EdgeEndpoint::Scip {
+                    import_id: import,
+                    symbol_uri: uri(name),
+                    doc: None,
+                })
+                .unwrap()
+                .map(|target| target.path)
+        };
+        assert_eq!(attribute("target").as_deref(), Some("crates/b/lib.py"));
+        // The second definition of the file is answered from the rows already read.
+        f.conn.execute("DELETE FROM symbols", []).unwrap();
+        assert_eq!(attribute("other").as_deref(), Some("crates/b/lib.py"));
     }
 
     #[test]

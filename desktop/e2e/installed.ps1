@@ -11,7 +11,7 @@ param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][string]$Work,
     [Parameter(Mandatory)][string]$Shim,
-    [string]$CoreSha = '90306cb3e0c4200746eb8d1be31a48ee43a3124345989a030f339e3f011055f6',
+    [string]$CoreSha = '11e2ec55349953f3574e6e5505fc7390de961763ffffabb3594a18ca3c4d6d52',
     [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
@@ -336,7 +336,7 @@ try {
     $i = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
     $core = Join-Path $install 'riltra-core.exe'
     Check 'installed per user' ($i.ExitCode -eq 0 -and (Test-Path $core)) $install
-    Check 'installed core is the released v0.6.0 binary' ((Sha $core) -eq $CoreSha) (Sha $core)
+    Check 'installed core is the released v0.7.0 binary' ((Sha $core) -eq $CoreSha) (Sha $core)
     Get-ChildItem $install -File | ForEach-Object { Note "installed $($_.Name) sha256=$(Sha $_.FullName)" }
 
     # The bundler patches the executable, so the release gate reads this installed copy.
@@ -446,7 +446,7 @@ try {
     Choose-Folder $app $empty
     Check 'empty registry : "No registered repositories"' (Wait-Folder 'folder-state' 'No registered repositories') (Folder-Text 'folder-state')
     Check 'empty registry : differs from the missing folder' ((Folder-Text 'folder-state') -notmatch 'unavailable')
-    Check 'empty registry : active folder, source and core version shown' ((Folder-Text 'folder-path') -eq $empty -and (Folder-Text 'folder-origin') -eq 'Saved choice' -and (Folder-Text 'folder') -match 'riltra 0\.6\.0') ((Folder-Text 'folder') -replace '\s+', ' ')
+    Check 'empty registry : active folder, source and core version shown' ((Folder-Text 'folder-path') -eq $empty -and (Folder-Text 'folder-origin') -eq 'Saved choice' -and (Folder-Text 'folder') -match 'riltra 0\.7\.0') ((Folder-Text 'folder') -replace '\s+', ' ')
     Close-Settings
     Check 'empty registry without a vault : the folder card with Choose folder is on the page' ([bool](Wait-Until { if (Page-Eval "!!document.querySelector('.content #folder.card #choose')?.checkVisibility()") { $true } })) (Text 'folder-state')
 

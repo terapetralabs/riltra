@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-// Put the core to bundle in place, refusing anything but the released v0.6.0 Windows
+// Put the core to bundle in place, refusing anything but the released v0.7.0 Windows
 // binary:  node prepare-core.mjs <path to riltra.exe>
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SHA256 = "90306cb3e0c4200746eb8d1be31a48ee43a3124345989a030f339e3f011055f6";
+const SHA256 = "11e2ec55349953f3574e6e5505fc7390de961763ffffabb3594a18ca3c4d6d52";
 const source = process.argv[2];
 if (!source) throw new Error("usage: node prepare-core.mjs <path to riltra.exe>");
 const found = createHash("sha256").update(readFileSync(source)).digest("hex");
-if (found !== SHA256) throw new Error(`not the released v0.6.0 core: sha256 ${found}`);
+if (found !== SHA256) throw new Error(`not the released v0.7.0 core: sha256 ${found}`);
 const dir = join(dirname(fileURLToPath(import.meta.url)), "src-tauri", "binaries");
 mkdirSync(dir, { recursive: true });
 copyFileSync(source, join(dir, "riltra-core-x86_64-pc-windows-msvc.exe"));

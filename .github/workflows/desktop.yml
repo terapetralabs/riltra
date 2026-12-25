@@ -52,9 +52,9 @@ jobs:
         # riltra.exe itself, so a stale tag here fails the step.
         run: |
           set -euo pipefail
-          asset=riltra-0.6.0-windows-x64.zip
+          asset=riltra-0.7.0-windows-x64.zip
           dir="$(cygpath -u "$RUNNER_TEMP")/core"
-          gh release download v0.6.0 --repo terapetralabs/riltra -p "$asset" -p "$asset.sha256" -D "$dir"
+          gh release download v0.7.0 --repo terapetralabs/riltra -p "$asset" -p "$asset.sha256" -D "$dir"
           # 7z, not unzip: the archive names its entries with backslashes, for
           # which unzip warns and exits 1.
           (cd "$dir" && sha256sum -c "$asset.sha256" && 7z x -y -bso0 "$asset")

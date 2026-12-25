@@ -1627,6 +1627,110 @@ fn b10_oversized_mcp_frame_is_discarded_and_session_recovers() {
     std::fs::remove_dir_all(h).unwrap();
 }
 
+/// Sample resident memory in bytes; this is not a peak-memory measurement.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn b10_resident_bytes(pid: u32) -> u64 {
+    #[cfg(target_os = "windows")]
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("(Get-Process -Id {pid} -ErrorAction Stop).WorkingSet64"),
+        ])
+        .output()
+        .expect("sample Windows working set");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let output = Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+        .expect("sample resident memory");
+    assert!(
+        output.status.success(),
+        "memory sampler failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: u64 = String::from_utf8(output.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .expect("numeric memory sample");
+    assert!(value > 0, "memory sample must be nonzero");
+    #[cfg(target_os = "windows")]
+    return value;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return value.checked_mul(1024).unwrap();
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn b10_oversized_mcp_frame_has_bounded_sampled_memory() {
+    const MIB: u64 = 1024 * 1024;
+    const MAX_GROWTH: u64 = 64 * MIB;
+
+    // Verify that the same sampler detects a deliberately resident allocation
+    // larger than the threshold used for the server below.
+    let before = b10_resident_bytes(std::process::id());
+    let control = vec![0xa5u8; 128 * MIB as usize];
+    std::hint::black_box(&control);
+    let after = b10_resident_bytes(std::process::id());
+    eprintln!("B10 sampler control: {before} -> {after} bytes");
+    assert!(
+        after.saturating_sub(before) > MAX_GROWTH,
+        "memory sampler missed the positive control: {before} -> {after}"
+    );
+    drop(control);
+
+    let h = home("b10-frame-memory");
+    let mut s = ready(&h);
+    let baseline = b10_resident_bytes(s.child.id());
+    let mut stdin = s.stdin.take().unwrap();
+    let (progress_tx, progress_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = (|| -> std::io::Result<ChildStdin> {
+            let padding = [b' '; 8192];
+            for _ in 0..3 {
+                for _ in 0..4096 {
+                    stdin.write_all(&padding)?;
+                }
+                progress_tx.send(()).map_err(std::io::Error::other)?;
+                resume_rx.recv().map_err(std::io::Error::other)?;
+            }
+            stdin.write_all(b"\n")?;
+            stdin.flush()?;
+            Ok(stdin)
+        })();
+        let _ = done_tx.send(result);
+    });
+
+    let mut largest = baseline;
+    for _ in 0..3 {
+        progress_rx
+            .recv_timeout(TIMEOUT)
+            .expect("server did not consume oversized input in time");
+        largest = largest.max(b10_resident_bytes(s.child.id()));
+        resume_tx.send(()).unwrap();
+    }
+    eprintln!("B10 MCP sampled resident memory: {baseline} -> {largest} bytes");
+    s.stdin = Some(
+        done_rx
+            .recv_timeout(TIMEOUT)
+            .expect("server did not finish oversized input in time")
+            .expect("write oversized input"),
+    );
+    assert!(
+        largest.saturating_sub(baseline) < MAX_GROWTH,
+        "sampled MCP resident memory grew too much: {baseline} -> {largest}"
+    );
+    let recovered = call_tool(&mut s, 2, "riltra_health", &json!({}));
+    assert!(!is_error(&recovered), "{recovered}");
+    assert_eq!(s.finish().0, 0);
+    assert_home_untouched(&h);
+    std::fs::remove_dir_all(h).unwrap();
+}
+
 #[test]
 fn g4_structurally_invalid_jsonrpc_gets_invalid_request() {
     // Well-formed JSON that is not a JSON-RPC message (serde_json

@@ -1574,6 +1574,60 @@ fn g4_protocol_level_rejections_stay_protocol_level() {
 }
 
 #[test]
+fn b10_oversized_mcp_frame_is_discarded_and_session_recovers() {
+    let h = home("b10-frame");
+    let mut s = ready(&h);
+    let health = |id| {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "riltra_health", "arguments": {}}
+        })
+        .to_string()
+    };
+
+    // The same valid request must work before testing the oversized frame.
+    s.send(&health(2));
+    let control = s.recv();
+    assert_eq!(control["id"], 2, "{control}");
+    assert!(!is_error(&control), "{control}");
+
+    // JSON permits trailing whitespace. An unbounded transport would parse and
+    // respond to id 3; the bounded transport must discard the entire line.
+    let mut stdin = s.stdin.take().unwrap();
+    let request = health(3);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = (|| -> std::io::Result<ChildStdin> {
+            stdin.write_all(request.as_bytes())?;
+            let padding = [b' '; 8192];
+            for _ in 0..2049 {
+                stdin.write_all(&padding)?;
+            }
+            stdin.write_all(b"\n")?;
+            stdin.flush()?;
+            Ok(stdin)
+        })();
+        let _ = tx.send(result);
+    });
+    s.stdin = Some(
+        rx.recv_timeout(TIMEOUT)
+            .expect("server did not consume the oversized frame in time")
+            .expect("write oversized frame"),
+    );
+
+    s.send(&health(4));
+    let recovered = s.recv();
+    assert_eq!(
+        recovered["id"], 4,
+        "oversized request was processed: {recovered}"
+    );
+    assert!(!is_error(&recovered), "{recovered}");
+    assert_eq!(s.finish().0, 0);
+    assert_home_untouched(&h);
+    std::fs::remove_dir_all(h).unwrap();
+}
+
+#[test]
 fn g4_structurally_invalid_jsonrpc_gets_invalid_request() {
     // Well-formed JSON that is not a JSON-RPC message (serde_json
     // Category::Data) gets the transport's -32600 reply. Exercise it on a fresh

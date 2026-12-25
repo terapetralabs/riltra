@@ -2220,6 +2220,78 @@ fn packet_mcp_refuses_invalid_input() {
 }
 
 #[test]
+fn repository_path_boundaries_refuse_external_source() {
+    let h = home("b03");
+    let root = h.join("repo");
+    let outside = h.join("repo-external");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(root.join("src/a.py"), "def alpha():\n    return 1\n").unwrap();
+    let external = outside.join("a.py");
+    let canary = "riltra_b03_external_only";
+    std::fs::write(&external, format!("def {canary}():\n    return 2\n")).unwrap();
+    indexed_repo(&h, &root, "r");
+
+    let scan = cli_json(&h, &["scan", "--repo", "r", "--path", r".\src\a.py"]);
+    assert!(scan["files"].to_string().contains("alpha"), "{scan}");
+
+    let mut session = ready(&h);
+    let args = |path: &str| json!({"repo":"r", "anchors":[{"path":path, "line":1, "col":6}]});
+    let valid = call_tool(&mut session, 2, "riltra_code_packet", &args(r"src\a.py"));
+    assert!(!is_error(&valid), "{valid}");
+    let packet = doc(&valid);
+    assert_eq!(packet["anchors"][0]["status"], "resolved");
+    assert_eq!(packet["snippets"][0]["path"], "src/a.py");
+    assert!(packet["snippets"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("def alpha"));
+    let anchor = args(r"src\a.py")["anchors"].to_string();
+    let cli = cli_json(&h, &["packet", "--repo", "r", "--anchors", &anchor]);
+    assert_eq!(cli, packet);
+
+    let absolute = external.to_str().unwrap();
+    let unc = [r"\\", "riltra-fixture.invalid", r"\share\a.py"].concat();
+    for path in [
+        "../repo-external/a.py",
+        r".\src\..\..\repo-external\a.py",
+        absolute,
+        unc.as_str(),
+    ] {
+        let (code, out, err) = run_cli(&h, &["scan", "--repo", "r", "--path", path]);
+        assert_eq!(code, 3, "{path}: {err}");
+        assert!(err.contains("--path"), "{path}: {err}");
+        assert!(!out.contains(canary) && !err.contains(canary), "{path}");
+    }
+
+    for (i, path) in [
+        "../repo-external/a.py",
+        r".\src\..\..\repo-external\a.py",
+        absolute,
+        unc.as_str(),
+        r"c:a.py",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let anchor = args(path)["anchors"].to_string();
+        let (code, out, err) = run_cli(&h, &["packet", "--repo", "r", "--anchors", &anchor]);
+        assert_eq!(code, 3, "{path}: {out} {err}");
+        assert!(!out.contains(canary) && !err.contains(canary), "{path}");
+        let result = call_tool(
+            &mut session,
+            3 + i as i64,
+            "riltra_code_packet",
+            &args(path),
+        );
+        assert_invalid_packet_input(&result, path);
+        assert!(!result.to_string().contains(canary), "{path}");
+    }
+    assert_eq!(session.finish().0, 0);
+    std::fs::remove_dir_all(h).unwrap();
+}
+
+#[test]
 fn packet_mcp_rejects_unsafe_path_before_no_index_response() {
     let h = home("packet-mcp-unsafe-path");
     let root = home("packet-mcp-unsafe-path-repo");
@@ -8002,6 +8074,145 @@ fn mcp_code_changes_answers_a_cpp_change_like_the_cli() {
 }
 
 #[test]
+fn default_core_treats_project_programs_as_data() {
+    let h = home("b02");
+    let repo = h.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    for (path, source) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n[[bin]]\nname = \"fixture\"\npath = \"main.rs\"\n",
+        ),
+        (
+            "build.rs",
+            "fn main() { std::fs::write(\"../build-ran\", \"ran\").unwrap(); }\n",
+        ),
+        (
+            "main.rs",
+            r#"fn inventory_lookup() {
+    std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/../executable-ran"), "ran").unwrap();
+}
+fn main() { inventory_lookup(); }
+"#,
+        ),
+    ] {
+        std::fs::write(repo.join(path), source).unwrap();
+    }
+
+    let target = h.join("control");
+    let build = Command::new(env!("CARGO"))
+        .args(["build", "--offline", "--target-dir"])
+        .arg(&target)
+        .env_remove("CARGO_BUILD_TARGET")
+        .current_dir(&repo)
+        .output()
+        .expect("build the synthetic project");
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(std::fs::read(h.join("build-ran")).unwrap(), b"ran");
+    let bin_name = format!("fixture{}", std::env::consts::EXE_SUFFIX);
+    let executable = repo.join(&bin_name);
+    std::fs::copy(target.join("debug").join(bin_name), &executable).unwrap();
+    assert!(Command::new(&executable)
+        .current_dir(&repo)
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(std::fs::read(h.join("executable-ran")).unwrap(), b"ran");
+
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", h.join("empty-gitconfig"))
+            .output()
+            .expect("run Git fixture command");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::create_dir(repo.join("hooks")).unwrap();
+    let hook = repo.join("hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nprintf ran > ../hook-ran\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    git(&["config", "core.hooksPath", "hooks"]);
+    git(&["add", "Cargo.toml", "build.rs", "main.rs"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--no-gpg-sign",
+        "-qm",
+        "fixture",
+    ]);
+    assert_eq!(std::fs::read(h.join("hook-ran")).unwrap(), b"ran");
+    let head = git(&["rev-parse", "HEAD"]);
+
+    let markers = ["build-ran", "executable-ran", "hook-ran"];
+    let assert_inert = |operation: &str| {
+        for marker in markers {
+            assert!(
+                !h.join(marker).try_exists().unwrap(),
+                "{operation} produced {marker}"
+            );
+        }
+    };
+    for marker in markers {
+        std::fs::remove_file(h.join(marker)).unwrap();
+    }
+    assert_inert("fixture setup");
+
+    init_repo(&h, &repo, "r");
+    assert_inert("CLI init");
+    let scan = cli_json(&h, &["scan", "--repo", "r"]);
+    assert!(
+        scan["files"].to_string().contains("inventory_lookup"),
+        "{scan}"
+    );
+    assert_inert("CLI scan");
+    cli_json(&h, &["index", "--repo", "r"]);
+    assert_inert("CLI index");
+    let status = cli_json(&h, &["repo", "status", "--repo", "r"]);
+    assert_eq!(status["git"]["valid"], true, "{status}");
+    assert_eq!(status["git"]["head"], head.trim(), "{status}");
+    assert_inert("CLI repo status");
+
+    let query = cli_json(&h, &["query", "--repo", "r", "--text", "inventory lookup"]);
+    assert!(query.to_string().contains("inventory_lookup"), "{query}");
+    assert_inert("CLI query");
+    let mut s = ready(&h);
+    let result = call_tool(
+        &mut s,
+        2,
+        "riltra_code_query",
+        &json!({"repo":"r", "text":"inventory lookup"}),
+    );
+    assert!(!is_error(&result), "{result}");
+    assert_eq!(doc(&result), query);
+    assert_inert("MCP code query");
+    let result = call_tool(&mut s, 3, "riltra_project_overview", &json!({"repo":"r"}));
+    assert!(!is_error(&result), "{result}");
+    assert!(doc(&result).to_string().contains("Cargo.toml"), "{result}");
+    assert_eq!(s.finish().0, 0);
+    assert_inert("MCP project overview");
+    std::fs::remove_dir_all(h).unwrap();
+}
+
+#[test]
 fn mcp_code_changes_freshness_runs_no_repository_hook() {
     assert!(git_or_skip(), "this boundary test requires Git");
     let h = home("freshness");
@@ -9173,6 +9384,132 @@ fn two_repo_home(tag: &str) -> PathBuf {
     h
 }
 
+#[test]
+fn same_path_and_knowledge_id_stay_in_selected_repository() {
+    let h = home("b05-ambiguous");
+    let a = h.join("repo");
+    let b = h.join("repo-two");
+    for (dir, marker) in [(&a, "a_canary"), (&b, "b_canary")] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("same.py"), format!("def {marker}():\n    pass\n")).unwrap();
+    }
+    indexed_repo(&h, &a, "r");
+    indexed_repo(&h, &b, "r2");
+    for (repo, title) in [("r", "a_record"), ("r2", "b_record")] {
+        let payload = json!({"id":"shared","kind":"decision","title":title,"body":title,"status":"active","author":"a","evidence":[]}).to_string();
+        kcreate(&h, repo, &payload);
+    }
+    let mut session = ready(&h);
+    for (id, repo, expected, forbidden, record) in [
+        (2, "r", "a_canary", "b_canary", "a_record"),
+        (4, "r2", "b_canary", "a_canary", "b_record"),
+    ] {
+        let anchors = json!([{"path":"same.py","line":1,"col":6}]);
+        let cli = packet_cli_document(&h, repo, &anchors, &[]);
+        let result = call_tool(
+            &mut session,
+            id,
+            "riltra_code_packet",
+            &json!({"repo":repo,"anchors":anchors}),
+        );
+        assert!(!is_error(&result), "{result}");
+        assert_eq!(packet_text(&result), cli);
+        let packet = doc(&result);
+        assert_eq!(packet["anchors"][0]["status"], "resolved");
+        assert!(
+            packet["snippets"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{packet}"
+        );
+        assert!(!packet.to_string().contains(forbidden), "{packet}");
+        let shown = call_tool(
+            &mut session,
+            id + 1,
+            "riltra_knowledge_show",
+            &json!({"repo":repo,"id":"shared"}),
+        );
+        assert!(!is_error(&shown), "{shown}");
+        let shown = doc(&shown);
+        kparity(
+            &h,
+            &shown,
+            &["knowledge", "show", "--repo", repo, "--id", "shared"],
+        );
+        assert!(shown.to_string().contains(record), "{shown}");
+        assert!(
+            !shown
+                .to_string()
+                .contains(if repo == "r" { "b_record" } else { "a_record" }),
+            "{shown}"
+        );
+    }
+    assert_eq!(session.finish().0, 0);
+    std::fs::remove_dir_all(h).unwrap();
+}
+#[test]
+fn repository_selection_isolates_cli_and_mcp_queries() {
+    let h = home("b05");
+    let a = h.join("repo");
+    let b = h.join("repo-two");
+    let unknown = h.join("repo-unknown");
+    for (dir, symbol) in [
+        (&a, "only_a_canary"),
+        (&b, "only_b_canary"),
+        (&unknown, "only_unknown_canary"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("same.py"), format!("def {symbol}():\n    pass\n")).unwrap();
+    }
+    indexed_repo(&h, &a, "r");
+    indexed_repo(&h, &b, "r2");
+    let mut session = ready(&h);
+    for (id, repo, pattern, expected) in [
+        (2, "r", "only_b_canary", 0),
+        (3, "r2", "only_b_canary", 1),
+        (4, "r", "only_a_canary", 1),
+        (5, "r2", "only_a_canary", 0),
+        (6, "r", "only_unknown_canary", 0),
+    ] {
+        let cli = cli_json(&h, &["search", "--repo", repo, "--symbol", pattern]);
+        assert_eq!(cli["total"], expected, "{cli}");
+        let mcp = call_tool(
+            &mut session,
+            id,
+            "riltra_code_search",
+            &json!({"repo":repo,"query":pattern}),
+        );
+        assert!(!is_error(&mcp), "{mcp}");
+        assert_eq!(doc(&mcp), cli);
+    }
+    for (id, repo) in [(7, "r22"), (8, unknown.to_str().unwrap())] {
+        let (code, out, err) = run_cli(
+            &h,
+            &["search", "--repo", repo, "--symbol", "only_unknown_canary"],
+        );
+        assert_ne!(code, 0, "{out} {err}");
+        assert!(!out.contains("only_unknown_canary"), "{out}");
+        let result = call_tool(
+            &mut session,
+            id,
+            "riltra_code_search",
+            &json!({"repo":repo,"query":"only_unknown_canary"}),
+        );
+        assert!(is_error(&result), "{result}");
+        assert_eq!(doc(&result)["kind"], "not_registered");
+    }
+    let ambiguous = call_tool(
+        &mut session,
+        9,
+        "riltra_code_search",
+        &json!({"query":"only_b_canary"}),
+    );
+    assert!(is_error(&ambiguous), "{ambiguous}");
+    assert_eq!(doc(&ambiguous)["kind"], "invalid_input");
+    assert_eq!(session.finish().0, 0);
+    std::fs::remove_dir_all(h).unwrap();
+}
 #[test]
 fn omitted_repo_matches_named_repo() {
     let h = home("optrepo-one");

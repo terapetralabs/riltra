@@ -288,8 +288,26 @@ function labelRect(tag: Tag, side: Side): Rect {
   return { left, top, right: left + tag.w, bottom: top + 15 };
 }
 
+/** How much the label of the pointed dot grows. */
+export const GROW = 1.17;
+
+/** How the pointed label is drawn: `k` times as large, moved by `x`,`y`, 5px of it away from its
+ *  dot, and on the canvas. Below or above it grows from its middle; beside, from the end at the
+ *  dot, and only as far as there is room, or it would slide over the dot. */
+export function grown(tag: Tag, side: Side, canvas: { width: number; height: number }): { x: number; y: number; k: number } {
+  const rect = labelRect(tag, side);
+  const room = side === "right" ? canvas.width - rect.left : side === "left" ? rect.right : Infinity;
+  const k = Math.max(1, Math.min(GROW, room / tag.w));
+  const [hw, hh] = [(tag.w * k) / 2, ((rect.bottom - rect.top) * k) / 2];
+  const away = side === "down" ? 5 : side === "up" ? -5 : 0;
+  const x = side === "right" ? rect.left + hw : side === "left" ? rect.right - hw : tag.x;
+  const into = (at: number, half: number, size: number) => Math.max(half - at, Math.min(0, size - half - at));
+  return { x: into(x, hw, canvas.width), y: away + into((rect.top + rect.bottom) / 2 + away, hh, canvas.height), k };
+}
+
 /** The labels to show and on which side of their dot. Earlier ones win the space; one that
- *  finds no side free of labels, other dots and the canvas edge waits, unless it is forced. */
+ *  finds no side free of labels, other dots and the canvas edge waits, unless it is forced.
+ *  A forced one takes no room from the rest, so forcing never moves another label. */
 export function placeLabels(tags: Tag[], dots: Obstacle[] = [], canvas?: { width: number; height: number }): Map<string, Side> {
   const placed: Rect[] = [];
   const shown = new Map<string, Side>();
@@ -303,10 +321,9 @@ export function placeLabels(tags: Tag[], dots: Obstacle[] = [], canvas?: { width
       if (placed.some((p) => at.left < p.right + clear && p.left < at.right + clear && at.top < p.bottom + clear && p.top < at.bottom + clear)) return false;
       return !dots.some((d) => d.id !== tag.id && hides(at, { x: d.x, y: d.y, r: d.r + clear }));
     });
+    if (free) placed.push(labelRect(tag, free));
     const side = free ?? (tag.force ? sides[0] : undefined);
-    if (!side) continue;
-    placed.push(labelRect(tag, side));
-    shown.set(tag.id, side);
+    if (side) shown.set(tag.id, side);
   }
   return shown;
 }

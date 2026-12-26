@@ -111,6 +111,10 @@ opens the area. The details panel stays closed on this view until asked for. Lab
 would overlap are left out until a closer zoom, hover or focus. What the report omits is
 listed under `Report notices`, and a withheld graph proof is said as withheld, never as zero.
 
+Pointing at a dot (or picking it, or reaching it with the keyboard) fades what is not linked
+to it, grows the dot and its label, and leaves every other label where it was. With reduced
+motion the fade stays and the growing is immediate.
+
 The layout takes the shape of the window. Motion follows the system's animation setting: with
 reduced motion nothing moves by itself. Otherwise dots spread in when the view first opens, a
 line under the pointer is drawn from the caller, the camera glides to a picked dot or a search

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   cardSpot, clearLines, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, focusCamera, frameOf, freshUi,
-  footprint, groupOf, labelUp, layout, model, notices, placeLabels, prune, separate, shortLabels, spread, wide, zoomCamera,
+  footprint, groupOf, grown, labelUp, layout, model, notices, placeLabels, prune, separate, shortLabels, spread, wide, zoomCamera,
 } from "./src/graph.ts";
 
 const filters = (change = {}) => ({
@@ -444,4 +444,48 @@ test("the card keeps clear of the neighbours too", () => {
   assert.deepEqual(spot([{ x: 450, y: 420, r: 5 }, west, north, south]), { left: 419, top: 150 });
   // A label beside the dot reaches further that way.
   assert.deepEqual(spot([], { ...dot, reach: { left: 5, right: 80, up: 27, down: 27 } }), { left: 494, top: 270 });
+});
+
+test("forcing a label never moves another: hovering leaves the rest where they are", () => {
+  // Too wide for the canvas on any side: it shows only when forced, on its own side.
+  const wide_ = { id: "a", x: 150, y: 100, r: 5, w: 400, up: false, force: false };
+  const b = { id: "b", x: 250, y: 100, r: 5, w: 60, up: false, force: false };
+  const canvas = { width: 300, height: 200 };
+  assert.equal(placeLabels([wide_, b], [], canvas).get("b"), "down");
+  const forced = placeLabels([{ ...wide_, force: true }, b], [], canvas);
+  assert.deepEqual([...forced].sort(), [["a", "down"], ["b", "down"]]);
+});
+
+test("the pointed label grows 1.17x and moves 5px away from its dot", () => {
+  const tag = { id: "a", x: 150, y: 100, r: 5, w: 60, up: false, force: false };
+  const canvas = { width: 300, height: 200 };
+  const at = (side, change = {}) => grown({ ...tag, ...change }, side, canvas);
+  assert.deepEqual(at("down"), { x: 0, y: 5, k: 1.17 });
+  assert.deepEqual(at("up"), { x: 0, y: -5, k: 1.17 });
+  // Beside the dot, growing from the near end is enough.
+  assert.deepEqual(at("right"), { x: 0, y: 0, k: 1.17 });
+  assert.deepEqual(at("left"), { x: 0, y: 0, k: 1.17 });
+});
+
+test("the pointed label stays on the canvas", () => {
+  const canvas = { width: 300, height: 200 };
+  const tag = (x, y) => ({ id: "a", x, y, r: 5, w: 60, up: false, force: false });
+  // Where the grown rectangle ends up: the one `grown` asks the style sheet to draw.
+  const rect = (t, side) => {
+    const { x, y, k } = grown(t, side, canvas);
+    const left = side === "right" ? t.x + t.r + 4 : side === "left" ? t.x - t.r - 4 - t.w * k : t.x - (t.w * k) / 2;
+    const middle = side === "down" ? t.y + t.r + 10.5 : side === "up" ? t.y - t.r - 10.5 : t.y;
+    return { left: left + x, right: left + x + t.w * k, top: middle + y - 7.5 * k, bottom: middle + y + 7.5 * k };
+  };
+  // Each label fits as it is, or was forced out of a corner with no room.
+  for (const [t, side] of [
+    [tag(32, 100), "down"], [tag(268, 100), "up"], [tag(150, 178), "down"], [tag(150, 24), "up"], [tag(3, 3), "up"],
+    [tag(225, 100), "right"], [tag(75, 100), "left"],
+  ]) {
+    const got = rect(t, side);
+    assert.ok(got.left >= -0.01 && got.right <= 300.01 && got.top >= -0.01 && got.bottom <= 200.01, `${side} at ${t.x},${t.y}: ${JSON.stringify(got)}`);
+  }
+  // A side label near the edge grows less rather than slide over its dot.
+  assert.ok(grown(tag(225, 100), "right", canvas).k < 1.17);
+  assert.equal(grown(tag(225, 100), "right", canvas).x, 0);
 });

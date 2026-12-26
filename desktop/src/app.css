@@ -337,8 +337,19 @@ dialog[open] { animation: drop 300ms cubic-bezier(.16, 1, .3, 1); }
 /* The browser's own ring stays off a dot picked with the mouse; keyboard focus keeps the ring. */
 .node:focus:not(:focus-visible) { outline: none; }
 .node .ring { fill: none; stroke: var(--text); stroke-width: 1.5; }
-.node text { fill: var(--text); font-size: 12px; text-anchor: middle; paint-order: stroke; stroke: var(--canvas); stroke-width: 3px; stroke-linejoin: round; }
+.node text { fill: #c4c5ca; font-size: 12px; text-anchor: middle; paint-order: stroke; stroke: var(--canvas); stroke-width: 3px; stroke-linejoin: round; }
 .node text.off { display: none; }
+/* The pointed dot keeps its colour: it, its ring and its label grow, inside a soft circle. */
+.node .hit { fill: transparent; }
+.node .halo { fill: var(--dot); opacity: 0; transform: scale(0.6); pointer-events: none; }
+.node .dot, .node .ring, .node .halo, .node text { transform-box: fill-box; transform-origin: center; transition: transform 170ms ease-out, opacity 170ms ease-out, fill 170ms; }
+/* A label beside its dot grows away from it. */
+.node text[data-side="right"] { transform-origin: left center; }
+.node text[data-side="left"] { transform-origin: right center; }
+.node .ring { vector-effect: non-scaling-stroke; }
+.node.hot .dot, .node.hot .ring { transform: scale(1.3); }
+.node.hot .halo { opacity: 0.28; transform: scale(1); }
+.node.hot text { fill: #fff; transform: translate(var(--grow-x, 0px), var(--grow-y, 0px)) scale(var(--grow-k, 1.17)); }
 .graph-canvas line { stroke: var(--muted); stroke-opacity: 0.75; pointer-events: none; }
 .graph-canvas line.lit { stroke: var(--accent); stroke-opacity: 1; }
 /* Candidates are guesses, and there can be many: thin, dashed and faint, under every label. */
@@ -357,4 +368,14 @@ dialog[open] { animation: drop 300ms cubic-bezier(.16, 1, .3, 1); }
 #area-view { animation: rise 320ms cubic-bezier(.16, 1, .3, 1); }
 .graph-canvas marker path { fill: var(--muted); }
 .graph-canvas #graph-arrow-lit path { fill: var(--accent); }
-.graph-canvas .dim { opacity: 0.18; }
+/* Pointing at a dot fades the rest: in a little slower than out. */
+.graph-canvas .node, .graph-canvas line { transition: opacity 170ms ease-out, stroke-opacity 170ms ease-out, stroke 170ms ease-out; }
+.graph-canvas > svg.on .node, .graph-canvas > svg.on line { transition-duration: 230ms; }
+.graph-canvas .dim { opacity: 0.22; }
+/* What a search does not match: fainter, at once. */
+.graph-canvas .dim.miss { opacity: 0.18; transition: none !important; }
+/* A fade is not motion: it stays where animation is off. Growing and moving do not. */
+@media (prefers-reduced-motion: reduce) {
+  .graph-canvas .node, .graph-canvas line, .graph-canvas .node .halo { transition: opacity 170ms ease-out, stroke-opacity 170ms ease-out, stroke 170ms ease-out !important; }
+  .graph-canvas > svg.on .node, .graph-canvas > svg.on line { transition-duration: 230ms !important; }
+}

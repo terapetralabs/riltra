@@ -3,8 +3,8 @@
   import { forceLink, forceSimulation, forceX, forceY, type Simulation, type SimulationNodeDatum } from "d3-force";
   import { onMount, untrack } from "svelte";
   import {
-    cardSpot, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, focusCamera, footprint, frameOf, labelUp, layout, notices,
-    placeLabels, short, spread, wide, zoomCamera, type Camera, type GraphUi, type LayoutDot, type Model, type Side,
+    cardSpot, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, focusCamera, footprint, frameOf, GROW, grown, labelUp,
+    layout, notices, placeLabels, short, spread, wide, zoomCamera, type Camera, type GraphUi, type LayoutDot, type Model, type Side, type Tag,
   } from "./graph";
   import { opens, overlays, wantsTab } from "./nav";
   import { getSide } from "./Side.svelte";
@@ -60,6 +60,10 @@
   let last = 0;
   /** Milliseconds the dots have floated: it stands still while the window is away. */
   let clock = 0;
+  /** `clock` at the last drawing, and how long each dot has been held still: it floats on from
+   *  where it stopped, so it never jumps out from under the pointer. */
+  let painted = 0;
+  const lag = new Map<string, number>();
   /** When the dots started out from the middle, and the card's numbers from nought; 0 when done. */
   let born = 0;
   let rising = 0;
@@ -179,18 +183,23 @@
     line.setAttribute("y2", String(to.y - uy * (to.r + 2)));
   }
 
-  /** Labels keep their size at any zoom: the ones that would overlap wait for a closer look. */
+  /** What a dot's label is placed by. */
+  function tagOf(id: string, label: string, spots: Map<string, Spot>): Tag {
+    const p = spots.get(id)!;
+    const others = drawn.lines.flatMap((l) => (l.a === id ? [spots.get(l.b)] : l.b === id ? [spots.get(l.a)] : []));
+    return {
+      id, x: p.x, y: p.y, r: p.r, w: wide(label),
+      up: labelUp(p.y, others.flatMap((o) => (o ? [o.y] : []))),
+      force: id === hot || near.has(id),
+    };
+  }
+
+  /** Labels keep their size at any zoom: the ones that would overlap wait for a closer look.
+   *  What is pointed at never changes their order, so no label moves under the pointer. */
   function place(spots: Map<string, Spot>) {
-    const tags = drawn.nodes.filter((n) => spots.has(n.id) && !faded(n.id)).map((n) => {
-      const p = spots.get(n.id)!;
-      const others = drawn.lines.flatMap((l) => (l.a === n.id ? [spots.get(l.b)] : l.b === n.id ? [spots.get(l.a)] : []));
-      return {
-        id: n.id, x: p.x, y: p.y, r: p.r, w: wide(n.label), definitions: n.definitions,
-        up: labelUp(p.y, others.flatMap((o) => (o ? [o.y] : []))),
-        force: n.id === hot || near.has(n.id),
-      };
-    });
-    tags.sort((a, b) => Number(b.force) - Number(a.force) || b.definitions - a.definitions);
+    const tags = drawn.nodes.filter((n) => spots.has(n.id) && matched.has(n.id))
+      .sort((a, b) => b.definitions - a.definitions)
+      .map((n) => tagOf(n.id, n.label, spots));
     return placeLabels(tags, [...spots].map(([id, p]) => ({ id, ...p })), { width, height });
   }
 
@@ -214,18 +223,22 @@
     dirty = false;
 
     const order = new Map(drawn.nodes.map((n, i) => [n.id, i]));
+    const since = clock - painted;
+    painted = clock;
     const shownAt = new Map<string, Spot>();
     for (const node of canvas.querySelectorAll<SVGGElement>(".node")) {
       const id = node.dataset.area!;
       const p = spots.get(id);
       if (!p) continue;
       // A dot the reader is on holds still.
-      const rest = still || id === hot || id === ui.selected || id === press?.dot?.id;
-      const off = rest ? { dx: 0, dy: 0 } : drift(order.get(id)! * 1.7, clock);
+      if (id === hot || id === ui.selected || id === press?.dot?.id) lag.set(id, (lag.get(id) ?? 0) + since);
+      const off = still ? { dx: 0, dy: 0 } : drift(order.get(id)! * 1.7, clock - (lag.get(id) ?? 0));
       const at = { ...p, x: p.x + off.dx, y: p.y + off.dy };
       shownAt.set(id, at);
       node.setAttribute("transform", `translate(${at.x} ${at.y})`);
+      // While it comes in, a transition would lag behind the values written here.
       node.style.opacity = p.p < 1 ? String(p.p) : "";
+      node.style.transition = p.p < 1 ? "none" : "";
       if (!relabel) continue;
       const text = node.querySelector("text")!;
       const where = labels.get(id);
@@ -234,6 +247,12 @@
       text.setAttribute("x", String(where === "right" ? p.r + 4 : where === "left" ? -p.r - 4 : 0));
       text.setAttribute("y", String(where === "down" ? p.r + 14 : where === "up" ? -p.r - 6 : 4));
       text.style.textAnchor = where === "right" ? "start" : where === "left" ? "end" : "";
+      text.dataset.side = where;
+      if (id !== hot) continue;
+      const to = grown(tagOf(id, drawn.nodes[order.get(id)!].label, spots), where, { width, height });
+      text.style.setProperty("--grow-x", `${to.x}px`);
+      text.style.setProperty("--grow-y", `${to.y}px`);
+      text.style.setProperty("--grow-k", String(to.k));
     }
     for (const line of canvas.querySelectorAll("line")) {
       const from = shownAt.get(line.dataset.a ?? line.dataset.from!);
@@ -242,6 +261,7 @@
       ends(line, from, to);
       const p = Math.min(from.p, to.p);
       line.style.opacity = p < 1 ? String(p) : "";
+      line.style.transition = p < 1 ? "none" : "";
     }
     if (card && picked) placeCard(card, picked.area);
     if (rising) count(now);
@@ -261,15 +281,15 @@
       box.style.left = box.style.top = "";
       return;
     }
-    // The card clears the dot's label too.
-    const label = wide(drawn.nodes.find((n) => n.id === id)!.label);
+    // The card clears the dot's label too, at its grown size.
+    const label = wide(drawn.nodes.find((n) => n.id === id)!.label) * GROW;
     const at = labels.get(id);
-    const centred = Math.max(dot.r, label / 2 - 8);
+    const centred = Math.max(dot.r * 1.3, label / 2 - 8);
     const reach = {
       left: at === "left" ? dot.r + 4 + label : at === "right" ? dot.r : centred,
       right: at === "right" ? dot.r + 4 + label : at === "left" ? dot.r : centred,
-      up: dot.r + 22,
-      down: dot.r + 22,
+      up: dot.r + 26,
+      down: dot.r + 26,
     };
     const others = drawn.lines.flatMap((l) => (l.a === id ? [where(l.b)] : l.b === id ? [where(l.a)] : [])).filter((o) => o !== null);
     // The bottom row (folders, notes, zoom) stays clear.
@@ -528,6 +548,17 @@
   };
 
   let pointed = $state<string | null>(null);
+  /** A pointer that left waits this long before letting go: a step to the next dot, or over a
+   *  gap, does not flash everything bright. */
+  let leaving = 0;
+  function pointAt(id: string) {
+    clearTimeout(leaving);
+    pointed = id;
+  }
+  /** Only what is still pointed at lets go. */
+  function letGo(id: string) {
+    if (pointed === id) pointed = null;
+  }
   const shown = (id: string | null) => drawn.nodes.some((n) => n.id === id);
   // The dot under the pointer or keyboard, else the picked one. A dot a filter takes away
   // says nothing.
@@ -601,14 +632,17 @@
           if (e.key === "Enter") openArea(id);
           else ui.selected = id;
         },
-        pointerenter: () => (pointed = id),
-        pointerleave: () => (pointed = null),
+        pointerenter: () => pointAt(id),
+        pointerleave: () => {
+          clearTimeout(leaving);
+          leaving = window.setTimeout(() => letGo(id), 110);
+        },
         // A mouse click also focuses: only keyboard focus keeps the rest dimmed.
         focus: () => {
-          if (node.matches(":focus-visible")) pointed = id;
+          if (node.matches(":focus-visible")) pointAt(id);
         },
         // Also fires while the page takes a focused dot away, where state may not change.
-        blur: () => queueMicrotask(() => (pointed = null)),
+        blur: () => queueMicrotask(() => letGo(id)),
       });
       return () => {
         here();
@@ -649,6 +683,7 @@
       cancelAnimationFrame(frame);
       clearTimeout(idle);
       clearTimeout(gliding);
+      clearTimeout(leaving);
       // Left mid-glide: the view is where it was heading.
       if (aim) own.camera = aim;
     };
@@ -709,7 +744,7 @@
       </details>
     {/if}
   </div>
-  <svg id="graph" role="group" aria-label="Graph of code areas" {@attach sheet}>
+  <svg id="graph" role="group" aria-label="Graph of code areas" class:on={!!hot} {@attach sheet}>
     <defs>
       {#each ["graph-arrow", "graph-arrow-lit"] as id}
         <marker {id} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
@@ -724,8 +759,9 @@
         {@const arrow = lit ? "url(#graph-arrow-lit)" : "url(#graph-arrow)"}
         {@const thick = (l.candidate ? 0.75 : Math.min(4, 1 + Math.log2(l.weight) / 2)) + (lit ? 0.75 : 0)}
         {@const from = drawFrom(l, hot)}
+        {@const miss = !lit && !matched.has(l.a) && !matched.has(l.b)}
         <line data-a={l.a} data-b={l.b} data-candidate={l.candidate}
-          class:candidate={l.candidate} class:lit class:dim={hot ? !lit : !matched.has(l.a) && !matched.has(l.b)}
+          class:candidate={l.candidate} class:lit class:dim={miss || (!!hot && !lit)} class:miss
           stroke-width={thick} marker-start={l.toA ? arrow : undefined} marker-end={l.toB ? arrow : undefined} />
         {#if from}
           <!-- Drawn in from where the relation starts. A new one for each dot pointed at. -->
@@ -736,9 +772,13 @@
       {/each}
       {#each drawn.nodes as n (n.id)}
         {@const r = radii.get(n.id)!}
-        <g class="node g{color(n.group)}" class:picked={ui.selected === n.id} class:dim={faded(n.id)} data-area={n.id}
+        <g class="node g{color(n.group)}" class:picked={ui.selected === n.id} class:hot={hot === n.id} class:dim={faded(n.id)}
+          class:miss={!matched.has(n.id)} data-area={n.id}
           role="button" tabindex="0" aria-label={n.id} aria-pressed={ui.selected === n.id} {@attach area(n.id)}>
           <title>{n.id}</title>
+          <!-- A wider, unseen target: it also covers the gap down to the label. -->
+          <circle class="hit" r={r + 9} />
+          <circle class="halo" r={r + 7} />
           {#if !still && (ui.selected === n.id || rung.has(n.id))}<circle class="ripple" r={r + 4} />{/if}
           {#if ui.selected === n.id}<circle class="ring" r={r + 4} />{/if}
           <circle class="dot" {r} />

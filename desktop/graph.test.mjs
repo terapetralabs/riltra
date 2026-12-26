@@ -489,3 +489,12 @@ test("the pointed label stays on the canvas", () => {
   assert.ok(grown(tag(225, 100), "right", canvas).k < 1.17);
   assert.equal(grown(tag(225, 100), "right", canvas).x, 0);
 });
+
+test("forced labels with no free side keep off each other", () => {
+  // Two linked dots side by side, each walled in: only faint things are in their way.
+  const wall = (x) => [[0, 16], [0, -16], [30, 0], [-30, 0]].map(([dx, dy]) => ({ id: `w${x}${dx}${dy}`, x: x + dx, y: 100 + dy, r: 6 }));
+  const a = { id: "a", x: 100, y: 100, r: 5, w: 60, up: false, force: true };
+  const b = { ...a, id: "b", x: 140 };
+  const dots = [a, b, ...wall(100), ...wall(140)];
+  assert.deepEqual([...placeLabels([a, b], dots)].sort(), [["a", "down"], ["b", "up"]]);
+});

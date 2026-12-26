@@ -448,8 +448,16 @@
     aim = ui.camera = ui.before = null;
     changed();
   }
+  let unfade = 0;
+  /** A search dims and lights at once: no fade for the frame that shows the change. */
+  function atOnce() {
+    canvas.classList.add("at-once");
+    cancelAnimationFrame(unfade);
+    unfade = requestAnimationFrame(() => (unfade = requestAnimationFrame(() => canvas.classList.remove("at-once"))));
+  }
   /** The camera glides to what the search finds. */
   function search(text: string) {
+    atOnce();
     ui.selected = ui.before = null;
     const hits = drawn.nodes.filter((n) => n.id.toLowerCase().includes(text.toLowerCase())).flatMap((n) => places.get(n.id) ?? []);
     if (text && hits.length) aim = fitted(hits);
@@ -681,6 +689,7 @@
     ui.refocus = false;
     return () => {
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(unfade);
       clearTimeout(idle);
       clearTimeout(gliding);
       clearTimeout(leaving);

@@ -307,24 +307,36 @@ export function grown(tag: Tag, side: Side, canvas: { width: number; height: num
 
 /** The labels to show and on which side of their dot. Earlier ones win the space; one that
  *  finds no side free of labels, other dots and the canvas edge waits, unless it is forced.
- *  A forced one takes no room from the rest, so forcing never moves another label. */
+ *  A forced one takes no room from the rest, so forcing never moves another label: those with
+ *  no free side only keep off the other forced ones and their dots, if a side allows it. */
 export function placeLabels(tags: Tag[], dots: Obstacle[] = [], canvas?: { width: number; height: number }): Map<string, Side> {
   const placed: Rect[] = [];
+  const lit: Rect[] = [];
+  const crowded: Tag[] = [];
   const shown = new Map<string, Side>();
   // Two floating dots can close this much of the space between them.
   const clear = 2 * DRIFT;
+  const sidesOf = (tag: Tag): Side[] => [tag.up ? "up" : "down", tag.up ? "down" : "up", "right", "left"];
+  const fits = (tag: Tag, side: Side, taken: Rect[], others: Obstacle[]) => {
+    const at = labelRect(tag, side);
+    if (canvas && (at.left < 0 || at.top < 0 || at.right > canvas.width || at.bottom > canvas.height)) return false;
+    if (taken.some((p) => at.left < p.right + clear && p.left < at.right + clear && at.top < p.bottom + clear && p.top < at.bottom + clear)) return false;
+    return !others.some((d) => d.id !== tag.id && hides(at, { x: d.x, y: d.y, r: d.r + clear }));
+  };
+  const show = (tag: Tag, side: Side) => {
+    shown.set(tag.id, side);
+    if (tag.force) lit.push(labelRect(tag, side));
+  };
   for (const tag of tags) {
-    const sides: Side[] = [tag.up ? "up" : "down", tag.up ? "down" : "up", "right", "left"];
-    const free = sides.find((side) => {
-      const at = labelRect(tag, side);
-      if (canvas && (at.left < 0 || at.top < 0 || at.right > canvas.width || at.bottom > canvas.height)) return false;
-      if (placed.some((p) => at.left < p.right + clear && p.left < at.right + clear && at.top < p.bottom + clear && p.top < at.bottom + clear)) return false;
-      return !dots.some((d) => d.id !== tag.id && hides(at, { x: d.x, y: d.y, r: d.r + clear }));
-    });
-    if (free) placed.push(labelRect(tag, free));
-    const side = free ?? (tag.force ? sides[0] : undefined);
-    if (side) shown.set(tag.id, side);
+    const free = sidesOf(tag).find((side) => fits(tag, side, placed, dots));
+    if (free) {
+      placed.push(labelRect(tag, free));
+      show(tag, free);
+    } else if (tag.force) crowded.push(tag);
   }
+  const forced = new Set(tags.filter((t) => t.force).map((t) => t.id));
+  const litDots = dots.filter((d) => forced.has(d.id));
+  for (const tag of crowded) show(tag, sidesOf(tag).find((side) => fits(tag, side, lit, litDots)) ?? sidesOf(tag)[0]);
   return shown;
 }
 

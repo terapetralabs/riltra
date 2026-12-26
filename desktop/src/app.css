@@ -270,7 +270,8 @@ button.primary:not(:disabled) { border-color: var(--accent); background: #12443e
 .graph-canvas line.lit:not(.candidate) { stroke-opacity: 0.45; }
 .graph-canvas line.draw { stroke: var(--accent); stroke-opacity: 1; stroke-dasharray: 1 1; animation: draw 420ms cubic-bezier(.16, 1, .3, 1) backwards; }
 @keyframes draw { from { stroke-dashoffset: 1; } }
-.node .ripple { fill: none; stroke: var(--accent); stroke-width: 2; pointer-events: none; animation: ripple 600ms cubic-bezier(.16, 1, .3, 1) forwards; }
+/* Gone once it has rung: left at its widest it would widen the dot's focus ring. */
+.node .ripple { fill: none; stroke: var(--accent); stroke-width: 2; opacity: 0; pointer-events: none; animation: ripple 600ms cubic-bezier(.16, 1, .3, 1); }
 @keyframes ripple { from { opacity: 0.9; } to { r: 40px; opacity: 0; } }
 /* The card pops in, and glides when the camera takes its dot elsewhere; under a drag it keeps up. */
 #graph-card.float { transition: left 300ms cubic-bezier(.16, 1, .3, 1), top 300ms cubic-bezier(.16, 1, .3, 1); animation: pop 240ms cubic-bezier(.16, 1, .3, 1); }

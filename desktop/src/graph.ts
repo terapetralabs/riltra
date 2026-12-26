@@ -279,6 +279,9 @@ export const short = (label: string) => (label.length > 28 ? `${label.slice(0, 2
 /** The pixels a label takes: 12px system text, and its halo. */
 export const wide = (label: string) => short(label).length * 6.6 + 6;
 
+/** Half the width and height a dot with its label takes in the layout. */
+export const footprint = (label: string, r: number) => ({ hw: Math.max(r, wide(label) / 2) + 5, hh: r + 13 });
+
 function labelRect(tag: Tag, side: Side): Rect {
   const left = side === "right" ? tag.x + tag.r + 4 : side === "left" ? tag.x - tag.r - 4 - tag.w : tag.x - tag.w / 2;
   const top = side === "down" ? tag.y + tag.r + 3 : side === "up" ? tag.y - tag.r - 18 : tag.y - 7.5;
@@ -290,14 +293,15 @@ function labelRect(tag: Tag, side: Side): Rect {
 export function placeLabels(tags: Tag[], dots: Obstacle[] = [], canvas?: { width: number; height: number }): Map<string, Side> {
   const placed: Rect[] = [];
   const shown = new Map<string, Side>();
+  // Two floating dots can close this much of the space between them.
+  const clear = 2 * DRIFT;
   for (const tag of tags) {
     const sides: Side[] = [tag.up ? "up" : "down", tag.up ? "down" : "up", "right", "left"];
     const free = sides.find((side) => {
       const at = labelRect(tag, side);
       if (canvas && (at.left < 0 || at.top < 0 || at.right > canvas.width || at.bottom > canvas.height)) return false;
-      if (placed.some((p) => at.left < p.right + 2 && p.left < at.right + 2 && at.top < p.bottom && p.top < at.bottom)) return false;
-      // Kept a little clear: a floating dot comes closer than its place.
-      return !dots.some((d) => d.id !== tag.id && hides(at, { x: d.x, y: d.y, r: d.r + 3 }));
+      if (placed.some((p) => at.left < p.right + clear && p.left < at.right + clear && at.top < p.bottom + clear && p.top < at.bottom + clear)) return false;
+      return !dots.some((d) => d.id !== tag.id && hides(at, { x: d.x, y: d.y, r: d.r + clear }));
     });
     const side = free ?? (tag.force ? sides[0] : undefined);
     if (!side) continue;
@@ -312,9 +316,11 @@ export function labelUp(y: number, others: number[]): boolean {
   return others.reduce((sum, other) => sum + Math.sign(other - y), 0) > 0;
 }
 
+/** How far a resting dot floats each way, in pixels. */
+const DRIFT = 2.6;
 /** How far a resting dot floats from its place at `t` milliseconds. */
 export function drift(phase: number, t: number): { dx: number; dy: number } {
-  return { dx: Math.sin(t / 1300 + phase) * 2.6, dy: Math.cos(t / 1700 + phase * 1.3) * 2.6 };
+  return { dx: Math.sin(t / 1300 + phase) * DRIFT, dy: Math.cos(t / 1700 + phase * 1.3) * DRIFT };
 }
 
 /** The end a highlighted line is drawn from: where the relation starts. A guess is never drawn in. */

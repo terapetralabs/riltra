@@ -3,7 +3,7 @@
   import { forceLink, forceSimulation, forceX, forceY, type Simulation, type SimulationNodeDatum } from "d3-force";
   import { onMount, untrack } from "svelte";
   import {
-    cardSpot, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, focusCamera, frameOf, labelUp, layout, notices,
+    cardSpot, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, focusCamera, footprint, frameOf, labelUp, layout, notices,
     placeLabels, short, spread, wide, zoomCamera, type Camera, type GraphUi, type LayoutDot, type Model, type Side,
   } from "./graph";
   import { opens, overlays, wantsTab } from "./nav";
@@ -283,7 +283,7 @@
   const windowSize = () => `${innerWidth}x${innerHeight}`;
   const planned = () => drawn.nodes.map((n) => {
     const r = radii.get(n.id)!;
-    return { id: n.id, group: n.group, ...places.get(n.id), r, hw: Math.max(r, wide(n.label) / 2) + 3, hh: r + 11 } as LayoutDot;
+    return { id: n.id, group: n.group, ...places.get(n.id), r, ...footprint(n.label, r) } as LayoutDot;
   });
   const settle = (plan: LayoutDot[]) => {
     for (const d of plan) places.set(d.id, { x: d.x, y: d.y });
@@ -335,6 +335,26 @@
     });
   });
 
+  /** Brings the picked dot closer with its neighbours kept in sight. Measured from the view it
+   *  will give back, so that one pick does not zoom the next. */
+  function focus(id: string) {
+    const home = places.get(id);
+    if (!home || !view) return;
+    ui.before ??= { camera: ui.camera };
+    const linked = drawn.lines.flatMap((l) => (l.a === id ? [places.get(l.b)] : l.b === id ? [places.get(l.a)] : []));
+    aim = focusCamera(home, width, height, covered(), (ui.before.camera ?? fitted(placesOf())).k, linked.filter((p) => p !== undefined));
+    changed();
+  }
+  // The panel or a new canvas size takes room: the picked dot comes back into what is left.
+  $effect(() => {
+    width;
+    height;
+    covered();
+    untrack(() => {
+      if (ui.before && ui.selected !== null) focus(ui.selected);
+    });
+  });
+
   // A picked dot is brought closer; closing its card gives the view back.
   let gliding = 0;
   let followed = untrack(() => ui.selected);
@@ -353,14 +373,7 @@
       }
       if (!still) rising = performance.now();
       // Late enough that the second click of a double-click still finds the dot.
-      gliding = window.setTimeout(() => {
-        const home = places.get(id);
-        if (!home || !view) return;
-        ui.before ??= { camera: ui.camera };
-        const linked = drawn.lines.flatMap((l) => (l.a === id ? [places.get(l.b)] : l.b === id ? [places.get(l.a)] : []));
-        aim = focusCamera(home, width, height, covered(), (aim ?? view).k, linked.filter((p) => p !== undefined));
-        changed();
-      }, still ? 0 : 260);
+      gliding = window.setTimeout(() => focus(id), still ? 0 : 260);
     });
   });
 

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   cardSpot, clearLines, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, focusCamera, frameOf, freshUi,
-  groupOf, labelUp, layout, model, notices, placeLabels, prune, separate, shortLabels, spread, wide, zoomCamera,
+  footprint, groupOf, labelUp, layout, model, notices, placeLabels, prune, separate, shortLabels, spread, wide, zoomCamera,
 } from "./src/graph.ts";
 
 const filters = (change = {}) => ({
@@ -335,7 +335,7 @@ function drawnOn(count, width, height) {
   }));
   const dots = nodes.map((n) => {
     const r = dotRadius(n.definitions, count, width, height);
-    return { id: n.id, group: n.group, r, hw: Math.max(r, wide(n.label) / 2) + 3, hh: r + 11 };
+    return { id: n.id, group: n.group, r, ...footprint(n.label, r) };
   });
   layout(dots, [], tops, width, height, 1);
   const camera = fitCamera(dots, width, height - 30);
@@ -348,12 +348,15 @@ const labelRect = (tag, side) => {
   const top = side === "down" ? tag.y + tag.r + 3 : side === "up" ? tag.y - tag.r - 18 : tag.y - 7.5;
   return { left, top, right: left + tag.w, bottom: top + 15 };
 };
+// Two dots floating apart or together close this much of the gap between them.
+const FLOAT = 2 * 2.6;
+/** Labels that would touch a label or another dot at some moment of the floating. */
 function collisions({ onScreen, tags, shown }) {
   const rects = [...shown].map(([id, side]) => ({ id, ...labelRect(tags.find((t) => t.id === id), side) }));
   let count = 0;
   rects.forEach((a, i) => {
-    count += rects.slice(i + 1).filter((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom).length;
-    count += onScreen.filter((d) => d.id !== a.id && Math.hypot(d.x - Math.max(a.left, Math.min(d.x, a.right)), d.y - Math.max(a.top, Math.min(d.y, a.bottom))) < d.r).length;
+    count += rects.slice(i + 1).filter((b) => a.left < b.right + FLOAT && b.left < a.right + FLOAT && a.top < b.bottom + FLOAT && b.top < a.bottom + FLOAT).length;
+    count += onScreen.filter((d) => d.id !== a.id && Math.hypot(d.x - Math.max(a.left, Math.min(d.x, a.right)), d.y - Math.max(a.top, Math.min(d.y, a.bottom))) < d.r + FLOAT).length;
   });
   return count;
 }

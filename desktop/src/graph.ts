@@ -465,3 +465,10 @@ export function entry(i: number, elapsed: number): number {
   const part = Math.max(0, Math.min(1, (elapsed - Math.min(600, i * 16)) / 450));
   return 1 - (1 - part) ** 3;
 }
+
+/** The radius of a dot's unseen target: 9px wider than the dot, but short of any other dot's
+ *  disc, floating included, so it never takes a neighbour's click. Never smaller than the dot. */
+export function hitRadius(dot: Spot, dots: Spot[]): number {
+  return dots.reduce((most, d) => (d === dot ? most
+    : Math.max(dot.r, Math.min(most, Math.hypot(d.x - dot.x, d.y - dot.y) - d.r - 2 * DRIFT))), dot.r + 9);
+}

@@ -3,7 +3,7 @@
   import { forceLink, forceSimulation, forceX, forceY, type Simulation, type SimulationNodeDatum } from "d3-force";
   import { onMount, untrack } from "svelte";
   import {
-    cardSpot, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, focusCamera, footprint, frameOf, GROW, grown, labelUp,
+    cardSpot, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, focusCamera, footprint, frameOf, GROW, grown, hitRadius, labelUp,
     layout, notices, placeLabels, short, spread, wide, zoomCamera, type Camera, type GraphUi, type LayoutDot, type Model, type Side, type Tag,
   } from "./graph";
   import { opens, overlays, wantsTab } from "./nav";
@@ -240,6 +240,7 @@
       node.style.opacity = p.p < 1 ? String(p.p) : "";
       node.style.transition = p.p < 1 ? "none" : "";
       if (!relabel) continue;
+      node.querySelector(".hit")!.setAttribute("r", String(hitRadius(p, [...spots.values()])));
       const text = node.querySelector("text")!;
       const where = labels.get(id);
       text.classList.toggle("off", !where);
@@ -785,7 +786,8 @@
           class:miss={!matched.has(n.id)} data-area={n.id}
           role="button" tabindex="0" aria-label={n.id} aria-pressed={ui.selected === n.id} {@attach area(n.id)}>
           <title>{n.id}</title>
-          <!-- A wider, unseen target: it also covers the gap down to the label. -->
+          <!-- A wider, unseen target: it also covers the gap down to the label. `paint` narrows it
+            beside a neighbour. -->
           <circle class="hit" r={r + 9} />
           <circle class="halo" r={r + 7} />
           {#if !still && (ui.selected === n.id || rung.has(n.id))}<circle class="ripple" r={r + 4} />{/if}

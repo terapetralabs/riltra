@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   cardSpot, clearLines, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, focusCamera, frameOf, freshUi,
-  footprint, groupOf, grown, labelUp, layout, model, notices, placeLabels, prune, separate, shortLabels, spread, wide, zoomCamera,
+  footprint, groupOf, grown, hitRadius, labelUp, layout, model, notices, placeLabels, prune, separate, shortLabels, spread, wide, zoomCamera,
 } from "./src/graph.ts";
 
 const filters = (change = {}) => ({
@@ -497,4 +497,13 @@ test("forced labels with no free side keep off each other", () => {
   const b = { ...a, id: "b", x: 140 };
   const dots = [a, b, ...wall(100), ...wall(140)];
   assert.deepEqual([...placeLabels([a, b], dots)].sort(), [["a", "down"], ["b", "up"]]);
+});
+
+test("the wider target never takes a neighbouring dot", () => {
+  const dot = { x: 100, y: 100, r: 8 };
+  assert.equal(hitRadius(dot, [dot, { x: 200, y: 100, r: 8 }]), 17);
+  // A neighbour close by: the target stops short of its disc, drift included.
+  assert.equal(hitRadius(dot, [{ x: 130, y: 100, r: 14 }]), 30 - 14 - 5.2);
+  // Never smaller than the dot itself, as before.
+  assert.equal(hitRadius(dot, [{ x: 104, y: 100, r: 8 }]), 8);
 });

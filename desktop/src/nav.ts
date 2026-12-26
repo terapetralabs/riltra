@@ -122,3 +122,8 @@ export function headingWait(at: number, now: { location_generation: number; map:
   if (heading) return "focus";
   return now.map.state === "queued" || now.map.state === "loading" ? "wait" : "drop";
 }
+
+/** The graph keeps its own choice, closed until asked for; other screens go by the window's. */
+export function detailsShown(graphView: boolean, graphPanel: boolean, windowShown: boolean): boolean {
+  return graphView ? graphPanel : windowShown;
+}

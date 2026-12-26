@@ -4,9 +4,16 @@
 
 export interface Filters { hidden: Set<string>; calls: boolean; references: boolean; candidates: boolean; search: string }
 /** What the window keeps of the Graph view while one project is open. */
-export interface GraphUi extends Filters { view: "list" | "graph"; selected: string | null; open: boolean; refocus: boolean }
+export interface GraphUi extends Filters {
+  view: "list" | "graph"; selected: string | null; refocus: boolean;
+  /** Where the reader left the view; `null` follows the layout. `frame` says which report it was set on. */
+  camera: Camera | null; frame: string; places: Map<string, { x: number; y: number }>;
+  /** Whether the details panel, the filter popover and the folder list are open. */
+  panel: boolean; filter: boolean; legend: boolean;
+}
 export const freshUi = (): GraphUi => ({
-  view: "list", selected: null, open: true, refocus: false,
+  view: "list", selected: null, refocus: false, camera: null, frame: "", places: new Map(),
+  panel: false, filter: false, legend: false,
   hidden: new Set(), calls: true, references: true, candidates: false, search: "",
 });
 export interface GraphNode { id: string; label: string; group: string; definitions: number; match: boolean }
@@ -112,34 +119,22 @@ export const EMPTY_TEXT: Record<Exclude<Empty, null>, string> = {
   "lines-hidden": "Proven relations are hidden by the filters.",
 };
 
-export interface ViewBox { x: number; y: number; w: number; h: number }
 /** A node with its label, as a rectangle around `x`,`y`. */
 export interface Box { x: number; y: number; hw: number; hh: number }
 
-const PAD = 24;
-/** Fit never enlarges beyond this, so a lone node does not fill the canvas. */
-const MAX_FIT = 1.25;
-
-/** The view box, shaped like the canvas, that holds every point. */
-export function fit(points: { x: number; y: number }[], width: number, height: number): ViewBox {
-  const cw = width || 800;
-  const ch = height || 600;
-  if (!points.length) return { x: -cw / 2, y: -ch / 2, w: cw, h: ch };
-  const xs = points.map((p) => p.x);
-  const ys = points.map((p) => p.y);
-  const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-  // Graph units per canvas pixel.
-  const unit = Math.max((right - left + 2 * PAD) / cw, (bottom - top + 2 * PAD) / ch, 1 / MAX_FIT);
-  const w = cw * unit;
-  const h = ch * unit;
-  return { x: (left + right - w) / 2, y: (top + bottom - h) / 2, w, h };
+/** What a stored camera was set on: the depth and every area of the report, hidden ones too. */
+export function frameOf(map: any, depth: number): string {
+  return [depth, ...(map.areas ?? []).map((x: any) => x.area)].join("\n");
 }
 
-/** `factor` over 1 zooms in; the graph point `x`,`y` stays where it was on screen. */
-export function zoomAt(box: ViewBox, x: number, y: number, factor: number): ViewBox {
-  const w = Math.min(16000, Math.max(160, box.w / factor));
-  const by = w / box.w;
-  return { x: x - (x - box.x) * by, y: y - (y - box.y) * by, w, h: box.h * by };
+/** Where a `w` by `h` card goes: right of its dot, else left of it, never over it; `cover`
+ *  is how much of the canvas the panel hides on the right. */
+export function cardSpot(dot: { x: number; y: number; r: number }, width: number, height: number, w: number, h: number, cover: number) {
+  const right = dot.x + dot.r + 14;
+  return {
+    left: right + w <= width - cover - 8 ? right : Math.max(8, Math.min(dot.x - dot.r - 14, width - cover - 8) - w),
+    top: Math.max(8, Math.min(dot.y - 30, height - h - 8)),
+  };
 }
 
 /** Drops a pick and hidden groups the report on screen no longer has. */

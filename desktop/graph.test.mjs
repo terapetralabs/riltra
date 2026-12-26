@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  clearLines, drawFrom, drift, easeCamera, EMPTY_TEXT, fit, fitCamera, groupOf, labelUp, model, notices,
-  placeLabels, prune, separate, shortLabels, zoomAt, zoomCamera,
+  cardSpot, clearLines, drawFrom, drift, easeCamera, EMPTY_TEXT, fitCamera, frameOf, freshUi, groupOf, labelUp, model,
+  notices, placeLabels, prune, separate, shortLabels, zoomCamera,
 } from "./src/graph.ts";
 
 const filters = (change = {}) => ({
@@ -126,34 +126,6 @@ test("search marks without removing", () => {
   assert.deepEqual(got.nodes.map((n) => n.match), [true, false]);
 });
 
-const inside = (box, p) => p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h;
-
-test("fit holds every point and keeps the shape of the canvas", () => {
-  const points = [{ x: -900, y: -20 }, { x: 700, y: 40 }, { x: 0, y: 300 }];
-  const box = fit(points, 600, 400);
-  for (const p of points) assert.ok(inside(box, p), JSON.stringify({ box, p }));
-  assert.ok(Math.abs(box.w / box.h - 1.5) < 1e-9);
-});
-
-test("fit of no point or one point does not zoom in without limit", () => {
-  assert.deepEqual(fit([], 600, 400), { x: -300, y: -200, w: 600, h: 400 });
-  assert.deepEqual(fit([{ x: 50, y: 20 }], 600, 400), { x: -190, y: -140, w: 480, h: 320 });
-});
-
-test("fit of a canvas that has no size yet still gives a box", () => {
-  const box = fit([{ x: 1, y: 1 }], 0, 0);
-  assert.ok(box.w > 0 && box.h > 0 && Number.isFinite(box.x) && Number.isFinite(box.y));
-});
-
-test("zoom keeps the point under the pointer and stops at its limits", () => {
-  const box = { x: 0, y: 0, w: 800, h: 400 };
-  assert.deepEqual(zoomAt(box, 200, 100, 2), { x: 100, y: 50, w: 400, h: 200 });
-  const near = zoomAt(box, 200, 100, 1000);
-  assert.equal(near.w, 160);
-  assert.equal(near.h, 80);
-  assert.equal(zoomAt(box, 200, 100, 0.0001).w, 16000);
-});
-
 test("a pick and hidden groups that the new report lacks are dropped", () => {
   const map = report(["app/ui", "lib/x"]);
   const hidden = new Set(["app", "gone"]);
@@ -267,4 +239,32 @@ test("drawFrom starts at the caller and never draws a guess", () => {
   assert.equal(drawFrom({ ...line, toA: true }, "b"), "b");
   assert.equal(drawFrom({ ...line, candidate: true }, "a"), null);
   assert.equal(drawFrom(line, "z"), null);
+});
+
+test("a new window state starts with the graph unframed and nothing open", () => {
+  const ui = freshUi();
+  assert.equal(ui.camera, null);
+  assert.equal(ui.places.size, 0);
+  assert.deepEqual([ui.panel, ui.filter, ui.legend], [false, false, false]);
+});
+
+test("the camera belongs to one depth and one set of areas", () => {
+  const map = report(["a", "b"]);
+  assert.equal(frameOf(map, 4), frameOf(report(["a", "b"], [link("a", "b")]), 4));
+  assert.notEqual(frameOf(map, 4), frameOf(map, 3));
+  assert.notEqual(frameOf(map, 4), frameOf(report(["a", "c"]), 4));
+});
+
+test("the card stands beside its dot and never over it", () => {
+  const dot = { x: 100, y: 100, r: 5 };
+  assert.deepEqual(cardSpot(dot, 800, 600, 236, 180, 0), { left: 119, top: 70 });
+  // No room on the right: it flips to the left of the dot.
+  assert.deepEqual(cardSpot({ ...dot, x: 700 }, 800, 600, 236, 180, 0), { left: 445, top: 70 });
+  // A panel over the canvas takes that much of the right side.
+  assert.deepEqual(cardSpot({ ...dot, x: 300 }, 800, 600, 236, 180, 280), { left: 45, top: 70 });
+  // A dot under the panel still gets its card beside the panel, not under it.
+  assert.equal(cardSpot({ ...dot, x: 700 }, 800, 600, 236, 180, 280).left, 276);
+  // It stays inside the canvas above and below.
+  assert.equal(cardSpot({ ...dot, y: 5 }, 800, 600, 236, 180, 0).top, 8);
+  assert.equal(cardSpot({ ...dot, y: 590 }, 800, 600, 236, 180, 0).top, 412);
 });

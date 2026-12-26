@@ -11,7 +11,7 @@
   import { freshUi, prune } from "./graph";
   import Icon from "./Icon.svelte";
   import Knowledge from "./Knowledge.svelte";
-  import { closesSettings, crumbs, folderCardShown, headingWait, opens, overlays, panelAfterMove, panelShown, projectChange, screenNames, setPanel, type Crumb } from "./nav";
+  import { closesSettings, crumbs, detailsShown, folderCardShown, headingWait, opens, overlays, panelAfterMove, panelShown, projectChange, screenNames, setPanel, type Crumb } from "./nav";
   import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
   import Palette from "./Palette.svelte";
@@ -36,10 +36,14 @@
     tab: "connections" as SideTab,
     panels: 0,
     get shown() {
-      return panelShown(this.open, width);
+      return detailsShown(graphView, graph.panel, panelShown(this.open, width));
+    },
+    set: (on: boolean) => {
+      if (graphView) graph.panel = on;
+      else side.open = setPanel(side.open, width, on);
     },
     close: () => {
-      side.open = setPanel(side.open, width, false);
+      side.set(false);
       // The button pressed goes away with its panel.
       focusLater("#toggle-details");
     },
@@ -59,7 +63,10 @@
       const map = listedMap(next.map);
       if (map) Object.assign(graph, prune(graph.selected, graph.hidden, map));
       if (view && next.repo !== view.repo) notice = projectChange(view.repo, next.repo) ?? "";
-      if (view && next.location_generation !== view.location_generation) side.open = panelAfterMove(side.open, width);
+      if (view && next.location_generation !== view.location_generation) {
+        side.open = panelAfterMove(side.open, width);
+        if (overlays(width)) graph.panel = false;
+      }
       if (settings && view && closesSettings(view, next)) settingsDialog?.close();
       view = next;
     }
@@ -227,6 +234,9 @@
   listen<string>("problem", (e) => (problem = e.payload));
 
   const screen = $derived(view?.screen ?? "overview");
+  // The map as a graph is what the page shows.
+  const graphView = $derived(!!view && !draft && view.folder.state === "ready" && !!view.repo && screen === "overview" &&
+    !!listedMap(view.map) && graph.view === "graph" && !view.selected_area);
   // The Knowledge view's filters; the other views keep theirs.
   let filters = $state<NoteFilters>({ kind: null, archived: false, superseded: false, retracted: false });
   let lastHistoryMove = 0;
@@ -533,7 +543,7 @@
     {/each}
     </div>
     <button id="tab-new" class="icon" title="New tab (Ctrl+T)" aria-label="New tab" onclick={newTab}>+</button>
-    <button id="toggle-details" class="icon grow-left" title="Show or hide details" aria-label="Show or hide details" aria-pressed={detailsOpen} disabled={!side.panels} onclick={() => (side.open = setPanel(side.open, width, !detailsOpen))}><Icon name="panel-right" /></button>
+    <button id="toggle-details" class="icon grow-left" title="Show or hide details" aria-label="Show or hide details" aria-pressed={detailsOpen} disabled={!side.panels} onclick={() => side.set(!detailsOpen)}><Icon name="panel-right" /></button>
   </div>
 {/if}
 

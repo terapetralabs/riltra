@@ -101,6 +101,16 @@ It refuses to start while the app is installed. An app data folder that is alrea
 and renamed back at the end. If the run is killed, rename it back by hand; the next run
 refuses until you do.
 
+## Overview graph
+
+`Graph` draws the areas of the report as dots and its relations as lines: proven relations
+solid, name-match candidates dashed and only when asked for under `Filter`. It fills the page;
+where a dot sits is layout, not information. A click or Space on a dot opens a card with the
+counts the core reported for that area, `Open area` and `Details`; Enter or a double click
+opens the area. The details panel stays closed on this view until asked for. Labels that
+would overlap are left out until a closer zoom, hover or focus. What the report omits is
+listed under `Report notices`, and a withheld graph proof is said as withheld, never as zero.
+
 ## Network
 
 The page needs no network. `additionalBrowserArgs` in `tauri.conf.json` stops the webview

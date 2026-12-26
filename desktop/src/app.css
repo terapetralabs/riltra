@@ -141,6 +141,10 @@ header .crumbs button:focus-visible { outline-offset: -2px; }
 .tabs-open { display: flex; align-items: flex-end; gap: 2px; min-width: 0; }
 /* The narrow layout's panel covers this area, not the window. */
 .tabarea { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* The graph takes the window's height at every width. */
+#app:has(.graph-page) { height: 100vh; }
+#app:has(.graph-page) .content { min-height: 0; }
+#app:has(.graph-page) main { flex: 1; min-height: 0; padding: 0; display: flex; flex-direction: column; overflow: auto; }
 @media (min-width: 760px) {
   #app:has(.cols) { height: 100vh; }
   #app:has(.cols) main { flex: 1; min-height: 0; padding: 0; display: flex; flex-direction: column; overflow: auto; }
@@ -206,21 +210,40 @@ button.primary:not(:disabled) { border-color: var(--accent); background: #12443e
 .titlebar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
 .tabs.views { margin: 4px 0 0; }
 .cols .graph-page { display: flex; flex-direction: column; }
-.graph-page > p { margin: 0 0 4px; font-size: 12px; }
-.graph-notes { display: flex; flex-wrap: wrap; column-gap: 16px; font-size: 12px; }
-.graph-notes p { margin: 0 0 2px; }
-.graph-filters { border-block: 1px solid var(--line); padding: 4px 0; margin-bottom: 4px; }
-.graph-filters summary { cursor: pointer; }
-.graph-filters summary span { font-size: 12px; }
-.graph-filters .fields { gap: 4px 12px; margin: 4px 0 2px; }
-.graph-groups { margin: 0; padding: 0; border: 0; min-width: 0; }
-/* Two rows; the rest scrolls. */
-.graph-groups > div { display: flex; flex-wrap: wrap; gap: 2px 12px; max-height: 42px; overflow: auto; }
-.graph-groups label { display: flex; align-items: center; gap: 4px; line-height: 20px; }
-.graph-groups input { margin-block: 0; }
-.graph-canvas { position: relative; flex: 1 0 420px; }
+.graph-page .titlebar { flex: none; flex-wrap: nowrap; }
+.graph-page .titlebar .tabs { margin: 0; }
+/* Clipped, so a card left outside a canvas that just narrowed cannot bring up a scrollbar;
+   the margin keeps the focus rings of the controls at the edges. */
+.graph-canvas { position: relative; flex: 1 1 0; min-height: 240px; margin-top: 4px; container-type: size; font-size: 13px; overflow: clip; overflow-clip-margin: 4px; }
 .graph-canvas > svg { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; user-select: none; }
-.graph-zoom { position: absolute; top: 4px; right: 0; z-index: 1; display: flex; gap: 4px; }
+.graph-canvas button, .graph-canvas select, .graph-canvas input { height: 26px; box-sizing: border-box; padding-block: 0; }
+/* Controls lie over the graph. */
+.graph-canvas .float { position: absolute; z-index: 1; margin: 0; background: var(--chrome); border: 1px solid var(--line); border-radius: 6px; }
+#graph-search.float { top: 6px; left: 0; width: min(220px, 100% - 90px); background: var(--chrome); }
+#graph-filter.float { top: 6px; right: 0; }
+#graph-filter-pop.float { z-index: 3; top: 36px; right: 0; box-sizing: border-box; width: min(260px, 100%); max-height: calc(100% - 44px); overflow: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+#graph-filter-pop label { display: flex; gap: 8px; align-items: center; }
+#graph-filter-pop p { margin: 0; font-size: 12px; }
+#graph-legend.float { z-index: 2; left: 0; bottom: 6px; box-sizing: border-box; max-width: min(270px, 100%); max-height: calc(100% - 44px); overflow: auto; padding: 3px 8px; }
+#graph-legend summary { cursor: pointer; line-height: 20px; }
+#graph-legend fieldset { margin: 4px 0 0; padding: 0; border: 0; min-width: 0; }
+#graph-legend label { display: flex; gap: 6px; align-items: center; line-height: 22px; }
+#graph-legend input { height: auto; }
+.graph-zoom.float { right: 0; bottom: 6px; display: flex; gap: 4px; padding: 3px; }
+.graph-notes { position: absolute; left: 100px; right: 130px; bottom: 6px; display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; gap: 4px; pointer-events: none; }
+.graph-notes > .float { position: relative; pointer-events: auto; max-width: 100%; max-height: 40cqh; overflow: auto; padding: 3px 10px; font-size: 12px; }
+.graph-notes > .graph-notices[open] { z-index: 3; }
+.graph-notices summary { cursor: pointer; line-height: 20px; }
+.graph-notices p { margin: 2px 0; }
+/* No room between the folder list and the zoom: the notes go under the search, clear of the docked card. */
+@container (max-width: 560px) { .graph-notes { top: 38px; bottom: auto; left: 0; right: 0; } }
+#graph-card.float { z-index: 2; box-sizing: border-box; width: 236px; max-height: calc(100% - 16px); overflow: auto; padding: 8px 10px; box-shadow: 0 8px 24px #0006; }
+#graph-card.docked { left: 0; right: 0; bottom: 40px; width: auto; max-height: calc(100% - 110px); }
+#graph-card h3 { margin: 0 0 6px; font-size: 13px; }
+#graph-card dl { margin: 0 0 8px; gap: 2px 12px; grid-template-columns: max-content minmax(0, 1fr); }
+#graph-card dd { text-align: right; }
+#graph-card p { margin: 0 0 8px; }
+#graph-card .actions { margin: 0; }
 /* Eight hues for the eight largest folder groups, stepped for a dark surface; the rest are grey.
    The group's name is always written too: colour is not the only sign. */
 .g0 { --dot: #338ced; }
@@ -238,8 +261,11 @@ button.primary:not(:disabled) { border-color: var(--accent); background: #12443e
 .node:focus:not(:focus-visible) { outline: none; }
 .node .ring { fill: none; stroke: var(--text); stroke-width: 1.5; }
 .node text { fill: var(--text); font-size: 12px; text-anchor: middle; paint-order: stroke; stroke: var(--canvas); stroke-width: 3px; stroke-linejoin: round; }
+.node text.off { display: none; }
 .graph-canvas line { stroke: var(--muted); stroke-opacity: 0.75; pointer-events: none; }
+.graph-canvas line.lit { stroke: var(--accent); stroke-opacity: 1; }
 /* Candidates are guesses, and there can be many: thin, dashed and faint, under every label. */
 .graph-canvas line.candidate { stroke-opacity: 0.3; stroke-dasharray: 4 4; }
 .graph-canvas marker path { fill: var(--muted); }
+.graph-canvas #graph-arrow-lit path { fill: var(--accent); }
 .graph-canvas .dim { opacity: 0.18; }

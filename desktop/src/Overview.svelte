@@ -98,7 +98,6 @@
   {:else if drawn}
     <section aria-labelledby="areas-title" class="graph-page col middle">
       <div class="titlebar"><h2 id="areas-title" tabindex="-1">Overview</h2>{@render views()}</div>
-      <p class="muted">{map.grouping.note}</p>
       <Graph {map} {list} {drawn} {depth} bind:ui {call} />
     </section>
   {:else}
@@ -131,7 +130,7 @@
     {#snippet head()}
       {@render partial()}
       {#if picked}
-        <h3 class="mono" id="picked-title">{picked.area}</h3>
+        <h3 class="mono">{picked.area}</h3>
         <p class="muted">{picked.languages.join(", ")}</p>
         {#if !incompatible}
           <dl>

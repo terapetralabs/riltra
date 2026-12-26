@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The area map as graph nodes and lines. Which areas relate is the core's answer;
-// this only folds the report's rows and applies the window's filters.
+// this only folds the report's rows, applies the window's filters and works out where to draw.
+import { forceLink, forceManyBody, forceSimulation, forceX, forceY } from "d3-force";
 
 export interface Filters { hidden: Set<string>; calls: boolean; references: boolean; candidates: boolean; search: string }
 /** What the window keeps of the Graph view while one project is open. */
@@ -8,11 +9,15 @@ export interface GraphUi extends Filters {
   view: "list" | "graph"; selected: string | null; refocus: boolean;
   /** Where the reader left the view; `null` follows the layout. `frame` says which report it was set on. */
   camera: Camera | null; frame: string; places: Map<string, { x: number; y: number }>;
+  /** The window size the places were made for. */
+  sized: string;
+  /** Where to return when the card closes; `camera: null` there means follow the layout. */
+  before: { camera: Camera | null } | null;
   /** Whether the details panel, the filter popover and the folder list are open. */
   panel: boolean; filter: boolean; legend: boolean;
 }
 export const freshUi = (): GraphUi => ({
-  view: "list", selected: null, refocus: false, camera: null, frame: "", places: new Map(),
+  view: "list", selected: null, refocus: false, camera: null, frame: "", places: new Map(), sized: "", before: null,
   panel: false, filter: false, legend: false,
   hidden: new Set(), calls: true, references: true, candidates: false, search: "",
 });
@@ -127,14 +132,35 @@ export function frameOf(map: any, depth: number): string {
   return [depth, ...(map.areas ?? []).map((x: any) => x.area).sort()].join("\n");
 }
 
-/** Where a `w` by `h` card goes: right of its dot, else left of it, never over it; `cover`
- *  is how much of the canvas the panel hides on the right. */
-export function cardSpot(dot: { x: number; y: number; r: number }, width: number, height: number, w: number, h: number, cover: number) {
-  const right = dot.x + dot.r + 14;
-  return {
-    left: Math.max(8, right + w <= width - cover - 8 ? right : Math.min(dot.x - dot.r - 14, width - cover - 8) - w),
-    top: Math.max(8, Math.min(dot.y - 30, height - h - 8)),
+/** How far from a dot's centre a card has to stay, with its label. */
+export interface Reach { left: number; right: number; up: number; down: number }
+const hides = (rect: Rect, d: { x: number; y: number; r: number }) =>
+  Math.hypot(d.x - Math.max(rect.left, Math.min(d.x, rect.right)), d.y - Math.max(rect.top, Math.min(d.y, rect.bottom))) < d.r;
+
+/** Where a `w` by `h` card goes: right of its dot, left, above or below, the first that hides
+ *  neither the dot nor a neighbour, else the one that hides the fewest; `cover` is how much of
+ *  the canvas the panel hides on the right. */
+export function cardSpot(dot: { x: number; y: number; r: number; reach?: Reach }, width: number, height: number, w: number, h: number,
+  cover: number, others: Spot[] = []) {
+  const reach = dot.reach ?? { left: dot.r, right: dot.r, up: dot.r + 22, down: dot.r + 22 };
+  const spot = (left: number, top: number) => ({
+    left: Math.max(8, Math.min(left, width - cover - 8 - w)),
+    top: Math.max(8, Math.min(top, height - h - 8)),
+  });
+  const right = dot.x + reach.right + 14;
+  const left = dot.x - reach.left - 14 - w;
+  const above = dot.y - reach.up - h;
+  const below = dot.y + reach.down;
+  // The usual place on each side first, then the same sides with the card slid along.
+  const tops = [dot.y - 30, dot.y - h + 30, dot.y - h / 2];
+  const lefts = [dot.x - w / 2, dot.x - 20, dot.x - w + 20];
+  const spots = [0, 1, 2].flatMap((i) => [spot(right, tops[i]), spot(left, tops[i]), spot(lefts[i], above), spot(lefts[i], below)]);
+  const cost = ({ left, top }: { left: number; top: number }) => {
+    const card = { left, top, right: left + w, bottom: top + h };
+    return (hides(card, dot) ? 1000 : 0) + others.filter((other) => hides(card, other)).length;
   };
+  const costs = spots.map(cost);
+  return spots[costs.indexOf(Math.min(...costs))];
 }
 
 /** Drops a pick and hidden groups the report on screen no longer has. */
@@ -245,16 +271,38 @@ export function easeCamera(from: Camera, to: Camera, dt: number): Camera {
 /** A label on screen: the dot at `x`,`y` with radius `r`, the text `w` wide, `up` above the dot. */
 export interface Tag { id: string; x: number; y: number; r: number; w: number; up: boolean; force: boolean }
 
-/** The labels to show. Earlier ones win the space; a forced one shows even over another. */
-export function placeLabels(tags: Tag[]): Set<string> {
-  const placed: { x: number; top: number; w: number }[] = [];
-  const shown = new Set<string>();
+export type Side = "down" | "up" | "right" | "left";
+export interface Obstacle { id: string; x: number; y: number; r: number }
+interface Rect { left: number; top: number; right: number; bottom: number }
+
+export const short = (label: string) => (label.length > 28 ? `${label.slice(0, 27)}…` : label);
+/** The pixels a label takes: 12px system text, and its halo. */
+export const wide = (label: string) => short(label).length * 6.6 + 6;
+
+function labelRect(tag: Tag, side: Side): Rect {
+  const left = side === "right" ? tag.x + tag.r + 4 : side === "left" ? tag.x - tag.r - 4 - tag.w : tag.x - tag.w / 2;
+  const top = side === "down" ? tag.y + tag.r + 3 : side === "up" ? tag.y - tag.r - 18 : tag.y - 7.5;
+  return { left, top, right: left + tag.w, bottom: top + 15 };
+}
+
+/** The labels to show and on which side of their dot. Earlier ones win the space; one that
+ *  finds no side free of labels, other dots and the canvas edge waits, unless it is forced. */
+export function placeLabels(tags: Tag[], dots: Obstacle[] = [], canvas?: { width: number; height: number }): Map<string, Side> {
+  const placed: Rect[] = [];
+  const shown = new Map<string, Side>();
   for (const tag of tags) {
-    const top = tag.up ? tag.y - tag.r - 18 : tag.y + tag.r + 3;
-    const hit = placed.some((p) => Math.abs(tag.x - p.x) < (tag.w + p.w) / 2 && Math.abs(top - p.top) < 15);
-    if (hit && !tag.force) continue;
-    placed.push({ x: tag.x, top, w: tag.w });
-    shown.add(tag.id);
+    const sides: Side[] = [tag.up ? "up" : "down", tag.up ? "down" : "up", "right", "left"];
+    const free = sides.find((side) => {
+      const at = labelRect(tag, side);
+      if (canvas && (at.left < 0 || at.top < 0 || at.right > canvas.width || at.bottom > canvas.height)) return false;
+      if (placed.some((p) => at.left < p.right + 2 && p.left < at.right + 2 && at.top < p.bottom && p.top < at.bottom)) return false;
+      // Kept a little clear: a floating dot comes closer than its place.
+      return !dots.some((d) => d.id !== tag.id && hides(at, { x: d.x, y: d.y, r: d.r + 3 }));
+    });
+    const side = free ?? (tag.force ? sides[0] : undefined);
+    if (!side) continue;
+    placed.push(labelRect(tag, side));
+    shown.set(tag.id, side);
   }
   return shown;
 }
@@ -274,4 +322,111 @@ export function drawFrom(line: Line, hot: string | null): string | null {
   if (line.candidate || (hot !== line.a && hot !== line.b)) return null;
   if (line.toA && line.toB) return hot;
   return line.toB ? line.a : line.b;
+}
+
+/** A dot's radius on screen: by its definitions, smaller where many share a small canvas. */
+export function dotRadius(definitions: number, count: number, width: number, height: number): number {
+  const scale = Math.min(1, Math.max(0.6, Math.sqrt((width * height) / (count * 9000))));
+  return Math.min(14, 5 + Math.sqrt(definitions) / 3) * scale;
+}
+
+export interface LayoutDot extends Box { id: string; group: string; r: number; fx?: number | null; fy?: number | null }
+
+/** Stretches the dots over a canvas, in its pixels, so that labels keep the room measured for them. */
+export function spread(dots: LayoutDot[], width: number, height: number): void {
+  // What the fitted camera leaves around the dots.
+  const across = Math.max(1, width - 160);
+  const down = Math.max(1, height - 150);
+  for (const [axis, size] of [["x", across], ["y", down]] as const) {
+    const values = dots.map((d) => d[axis]);
+    const low = Math.min(...values);
+    const span = Math.max(...values) - low;
+    for (const d of dots) d[axis] = span ? ((d[axis] - low) / span - 0.5) * size : 0;
+  }
+  const inside = (boxes: Box[]) => {
+    for (const b of boxes) {
+      b.x = Math.max(-across / 2, Math.min(across / 2, b.x));
+      b.y = Math.max(-down / 2, Math.min(down / 2, b.y));
+    }
+  };
+  for (let i = 0; i < 60; i++) {
+    separate(dots);
+    inside(dots);
+  }
+  // Where not every label can fit, the dots still keep clear of each other.
+  const discs = dots.map((d) => ({ x: d.x, y: d.y, hw: d.r + 4, hh: d.r + 4 }));
+  for (let i = 0; i < 20; i++) {
+    separate(discs);
+    inside(discs);
+  }
+  dots.forEach((d, i) => ([d.x, d.y] = [discs[i].x, discs[i].y]));
+}
+
+/** Places the dots: folder groups gather on a ring, proven lines pull, then the whole takes the
+ *  canvas's shape. Those named in `keep` stay exactly where they are; the rest take the places
+ *  they would have in the whole, clear of them. */
+export function layout(dots: LayoutDot[], springs: [string, string][], groups: string[], width: number, height: number, heat: number,
+  keep: Set<string> = new Set()): void {
+  const held = dots.filter((d) => keep.has(d.id)).map((d) => ({ d, x: d.x, y: d.y }));
+  if (held.length === dots.length) return;
+  const shape = Math.max(0.6, Math.min(2, width / (height || 1)));
+  const ring = groups.length > 1 ? 12 * Math.sqrt(dots.length) : 0;
+  const anchor = new Map(groups.map((g, i) => {
+    const angle = (2 * Math.PI * i) / groups.length;
+    return [g, { x: ring * Math.cos(angle), y: ring * Math.sin(angle) }];
+  }));
+  const byId = new Map(dots.map((d) => [d.id, d]));
+  const segments = springs.map(([a, b]): [LayoutDot, LayoutDot] => [byId.get(a)!, byId.get(b)!]);
+  forceSimulation<LayoutDot>(dots)
+    .stop()
+    .force("charge", forceManyBody<LayoutDot>().strength(-40).distanceMax(260))
+    .force("link", forceLink<LayoutDot, { source: string | LayoutDot; target: string | LayoutDot }>(
+      springs.map(([source, target]) => ({ source, target }))).id((d) => d.id).distance(100).strength(0.25))
+    // A label is far wider than it is high: pulling harder sideways gives a layout shaped like the canvas.
+    .force("x", forceX<LayoutDot>((d) => anchor.get(d.group)!.x).strength(0.3 / shape))
+    .force("y", forceY<LayoutDot>((d) => anchor.get(d.group)!.y).strength(0.022 * shape))
+    .force("box", () => {
+      clearLines(dots, segments);
+      separate(dots);
+      separate(dots);
+    })
+    .alpha(heat)
+    .tick(300);
+  spread(dots, width, height);
+  if (!held.length) return;
+  const restore = () => {
+    for (const { d, x, y } of held) [d.x, d.y] = [x, y];
+  };
+  restore();
+  for (let i = 0; i < 40; i++) {
+    separate(dots);
+    restore();
+  }
+}
+
+/** The camera for a picked dot: closer, and left of centre so its card has room. `room` is what
+ *  the panel covers on the right. It comes no closer, and slides, so that the neighbours that
+ *  were in sight stay in sight. */
+export function focusCamera(dot: { x: number; y: number }, width: number, height: number, room: number, k: number,
+  near: { x: number; y: number }[] = []): Camera {
+  const across = width - room;
+  const xs = [dot.x, ...near.map((p) => p.x)];
+  const ys = [dot.y, ...near.map((p) => p.y)];
+  const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  // 40 px of margin all round.
+  const fits = Math.min((across - 80) / (right - left || 1e-9), (height - 80) / (bottom - top || 1e-9));
+  const to = clampK(Math.max(k, Math.min(1.35, fits)));
+  // `want` if that keeps both ends inside, else the nearest that does; `want` too if nothing can.
+  const slide = (want: number, low: number, high: number, size: number) => {
+    const min = 40 - low * to;
+    const max = size - 40 - high * to;
+    return min <= max + 1e-9 ? Math.max(min, Math.min(max, want)) : want;
+  };
+  return { k: to, x: slide(across * 0.42 - dot.x * to, left, right, across), y: slide(height / 2 - dot.y * to, top, bottom, height) };
+}
+
+/** How far the `i`-th dot has come from the middle, 0 to 1, `elapsed` ms after the view opened. */
+export function entry(i: number, elapsed: number): number {
+  const part = Math.max(0, Math.min(1, (elapsed - Math.min(600, i * 16)) / 450));
+  return 1 - (1 - part) ** 3;
 }

@@ -111,6 +111,11 @@ opens the area. The details panel stays closed on this view until asked for. Lab
 would overlap are left out until a closer zoom, hover or focus. What the report omits is
 listed under `Report notices`, and a withheld graph proof is said as withheld, never as zero.
 
+The layout takes the shape of the window. Motion follows the system's animation setting: with
+reduced motion nothing moves by itself. Otherwise dots spread in when the view first opens, a
+line under the pointer is drawn from the caller, the camera glides to a picked dot or a search
+hit, neighbours follow a dragged dot, and resting dots float while the window has focus.
+
 ## Network
 
 The page needs no network. `additionalBrowserArgs` in `tauri.conf.json` stops the webview

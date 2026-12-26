@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
-  import { forceLink, forceManyBody, forceSimulation, forceX, forceY, type Simulation, type SimulationNodeDatum } from "d3-force";
+  import { forceLink, forceSimulation, forceX, forceY, type Simulation, type SimulationNodeDatum } from "d3-force";
   import { onMount, untrack } from "svelte";
   import {
-    cardSpot, clearLines, EMPTY_TEXT, fitCamera, frameOf, labelUp, notices, placeLabels, separate, zoomCamera,
-    type Camera, type GraphUi, type Model,
+    cardSpot, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, focusCamera, frameOf, labelUp, layout, notices,
+    placeLabels, short, spread, wide, zoomCamera, type Camera, type GraphUi, type LayoutDot, type Model, type Side,
   } from "./graph";
   import { opens, overlays, wantsTab } from "./nav";
   import { getSide } from "./Side.svelte";
@@ -21,123 +21,347 @@
     call: (command: string, args?: Record<string, unknown>) => void;
   } = $props();
 
-  type Dot = SimulationNodeDatum & { id: string; group: string; x: number; y: number; r: number; hw: number; hh: number };
-  /** Asked of the system once a view: no motion means the layout is computed, then shown. */
+  type Dot = SimulationNodeDatum & { id: string; x: number; y: number };
+  type Spot = { x: number; y: number; r: number; p: number };
+  /** Asked of the system once a view: no motion means everything is where it ends up at once. */
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const radius = (definitions: number) => Math.min(14, 5 + Math.sqrt(definitions) / 3);
-  const short = (label: string) => (label.length > 28 ? `${label.slice(0, 27)}…` : label);
-  /** The pixels a label takes: 12px system text, and its halo. */
-  const wide = (label: string) => short(label).length * 6.6 + 6;
   const color = (group: string) => {
     const i = drawn.groups.indexOf(group);
     return i < 8 ? i : "x";
   };
 
-  // Plain objects for d3, kept by area so that filtering does not scramble the layout.
-  const kept = new Map<string, Dot>();
-  // Where the dots were left, for the next time this view is made. Taken once: on a switch of
-  // project the old view must not write into the new project's window state.
+  // This project's window state. Taken once: on a switch of project the old view must not write
+  // into the new project's.
+  const own = untrack(() => ui);
+  /** Where each dot belongs, kept for the next time this view is made. Never a place mid-motion. */
   const places = untrack(() => ui.places);
+  // Where each dot is drawn now, by area so that filtering does not scramble the picture.
+  const kept = new Map<string, Dot>();
   let dots: Dot[] = [];
-  let simulation: Simulation<Dot, undefined> | undefined;
-  /** World positions; `r` is the radius on screen. */
-  let at = $state.raw<Record<string, { x: number; y: number; r: number }>>({});
   let width = $state(0);
   let height = $state(0);
-  // Until the reader moves the view it follows the layout.
-  // Fitted above the bottom row (folders, notes, zoom).
-  const cam = $derived(ui.camera ?? fitCamera(Object.values(at), width, height - 30));
-  /** The dots in canvas pixels; none before the canvas has a size. */
-  const onScreen = $derived<typeof at>(width && height
-    ? Object.fromEntries(Object.entries(at).map(([id, p]) => [id, { x: p.x * cam.k + cam.x, y: p.y * cam.k + cam.y, r: p.r }]))
-    : {});
+  const ready = $derived(width > 0 && height > 0);
+  const radii = $derived(new Map(drawn.nodes.map((n) => [n.id, dotRadius(n.definitions, drawn.nodes.length, width, height)])));
+
+  let canvas: SVGSVGElement;
+  let card = $state<HTMLDivElement>();
+  const side = getSide();
+  let windowWidth = $state(innerWidth);
+  /** What the panel covers of the canvas where it lies over the page. */
+  const covered = () => (side.shown && overlays(windowWidth) ? 280 : 0);
+
+  // Motion: one loop writes the drawing. None of this is state.
+  let view: Camera | null = null;
+  /** Where the camera is heading; written to the window state once it has arrived. */
+  let aim: Camera | null = null;
+  let frame = 0;
+  let last = 0;
+  /** Milliseconds the dots have floated: it stands still while the window is away. */
+  let clock = 0;
+  /** When the dots started out from the middle, and the card's numbers from nought; 0 when done. */
+  let born = 0;
+  let rising = 0;
+  let dirty = true;
+  /** Something is on its way somewhere; floating alone is not. */
+  let moving = false;
+  let labels = new Map<string, Side>();
+  /** Lets neighbours follow a dragged dot and spring back. */
+  let pull: Simulation<Dot, undefined> | null = null;
+
+  const placesOf = () => drawn.nodes.flatMap((n) => places.get(n.id) ?? []);
+  /** What the notes take at the top of a narrow canvas (the style sheet moves them there). */
+  const notes = () => (width <= 560 && height >= 400 ? 30 : 0);
+  /** Fitted below those notes and above the bottom row (folders, notes, zoom). */
+  function fitted(points: { x: number; y: number }[]): Camera {
+    const to = fitCamera(points, width, height - 30 - notes());
+    return { ...to, y: to.y + notes() };
+  }
+  /** Where the camera belongs; a view the reader has not moved follows the layout. */
+  const target = (): Camera => aim ?? own.camera ?? fitted(placesOf());
+  const floating = () => !document.hidden && document.hasFocus();
+  const away = () => dots.some((d) => d !== press?.dot && (d.x !== places.get(d.id)?.x || d.y !== places.get(d.id)?.y));
+
+  function arrive() {
+    if (!aim || press) return;
+    own.camera = aim;
+    aim = null;
+  }
+  /** Puts every motion at its end. */
+  function finish() {
+    born = 0;
+    if (rising) count(Infinity);
+    pull = null;
+    for (const d of dots) {
+      if (d !== press?.dot) Object.assign(d, places.get(d.id));
+    }
+    if (!ready) return;
+    view = target();
+    arrive();
+    dirty = true;
+    paint();
+  }
+  /** Drawn on the next frame: an effect can run before the elements it is about are there. */
+  function wake() {
+    frame ||= requestAnimationFrame(still ? () => ((frame = 0), finish()) : step);
+  }
+  function changed() {
+    dirty = true;
+    wake();
+  }
+
+  function step(now: number) {
+    frame = 0;
+    if (!ready) return;
+    const float = floating();
+    // Floating alone is drawn at half the frames.
+    if (!dirty && !moving && float && now - last < 32) {
+      frame = requestAnimationFrame(step);
+      return;
+    }
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    if (float) clock += dt * 1000;
+    const part = 1 - Math.exp(-11 * dt);
+    if (pull) {
+      pull.tick();
+      dirty = true;
+      if (pull.alpha() < pull.alphaMin()) pull = null;
+    } else if (away()) {
+      for (const d of dots) {
+        const to = places.get(d.id)!;
+        if (d === press?.dot) continue;
+        d.x = Math.abs(to.x - d.x) < 0.5 ? to.x : d.x + (to.x - d.x) * part;
+        d.y = Math.abs(to.y - d.y) < 0.5 ? to.y : d.y + (to.y - d.y) * part;
+      }
+      dirty = true;
+    }
+    const to = target();
+    const next = view ? easeCamera(view, to, dt) : to;
+    if (next.x !== view?.x || next.y !== view.y || next.k !== view.k) dirty = true;
+    view = next;
+    if (next === to) arrive();
+    if (born) {
+      dirty = true;
+      if (now - born >= 1050) born = 0;
+    }
+    paint();
+    moving = !!(born || rising || pull) || next !== to || away();
+    if (float || moving) frame = requestAnimationFrame(step);
+  }
+
+  /** A line from dot edge to dot edge, so that its arrow is seen. */
+  function ends(line: SVGLineElement, from: Spot, to: Spot) {
+    const length = Math.hypot(to.x - from.x, to.y - from.y) || 1;
+    const ux = (to.x - from.x) / length;
+    const uy = (to.y - from.y) / length;
+    line.setAttribute("x1", String(from.x + ux * (from.r + 2)));
+    line.setAttribute("y1", String(from.y + uy * (from.r + 2)));
+    line.setAttribute("x2", String(to.x - ux * (to.r + 2)));
+    line.setAttribute("y2", String(to.y - uy * (to.r + 2)));
+  }
+
+  /** Labels keep their size at any zoom: the ones that would overlap wait for a closer look. */
+  function place(spots: Map<string, Spot>) {
+    const tags = drawn.nodes.filter((n) => spots.has(n.id) && !faded(n.id)).map((n) => {
+      const p = spots.get(n.id)!;
+      const others = drawn.lines.flatMap((l) => (l.a === n.id ? [spots.get(l.b)] : l.b === n.id ? [spots.get(l.a)] : []));
+      return {
+        id: n.id, x: p.x, y: p.y, r: p.r, w: wide(n.label), definitions: n.definitions,
+        up: labelUp(p.y, others.flatMap((o) => (o ? [o.y] : []))),
+        force: n.id === hot || near.has(n.id),
+      };
+    });
+    tags.sort((a, b) => Number(b.force) - Number(a.force) || b.definitions - a.definitions);
+    return placeLabels(tags, [...spots].map(([id, p]) => ({ id, ...p })), { width, height });
+  }
+
+  /** Writes the current moment into the drawing. */
+  function paint() {
+    const cam = view;
+    if (!cam || !canvas) return;
+    const now = performance.now();
+    const spots = new Map<string, Spot>();
+    drawn.nodes.forEach((n, i) => {
+      const d = kept.get(n.id);
+      if (!d) return;
+      const p = born ? entry(i, now - born) : 1;
+      // Dots start out from the middle.
+      const out = 0.08 + 0.92 * p;
+      spots.set(n.id, { x: d.x * out * cam.k + cam.x, y: d.y * out * cam.k + cam.y, r: radii.get(n.id)!, p });
+    });
+    if (dirty) labels = place(spots);
+    dirty = false;
+
+    const order = new Map(drawn.nodes.map((n, i) => [n.id, i]));
+    const shownAt = new Map<string, Spot>();
+    for (const node of canvas.querySelectorAll<SVGGElement>(".node")) {
+      const id = node.dataset.area!;
+      const p = spots.get(id);
+      if (!p) continue;
+      // A dot the reader is on holds still.
+      const rest = still || id === hot || id === ui.selected || id === press?.dot?.id;
+      const off = rest ? { dx: 0, dy: 0 } : drift(order.get(id)! * 1.7, clock);
+      const at = { ...p, x: p.x + off.dx, y: p.y + off.dy };
+      shownAt.set(id, at);
+      node.setAttribute("transform", `translate(${at.x} ${at.y})`);
+      node.style.opacity = p.p < 1 ? String(p.p) : "";
+      const text = node.querySelector("text")!;
+      const where = labels.get(id);
+      text.classList.toggle("off", !where);
+      if (!where) continue;
+      text.setAttribute("x", String(where === "right" ? p.r + 4 : where === "left" ? -p.r - 4 : 0));
+      text.setAttribute("y", String(where === "down" ? p.r + 14 : where === "up" ? -p.r - 6 : 4));
+      text.style.textAnchor = where === "right" ? "start" : where === "left" ? "end" : "";
+    }
+    for (const line of canvas.querySelectorAll("line")) {
+      const from = shownAt.get(line.dataset.a ?? line.dataset.from!);
+      const to = shownAt.get(line.dataset.b ?? line.dataset.to!);
+      if (!from || !to) continue;
+      ends(line, from, to);
+      const p = Math.min(from.p, to.p);
+      line.style.opacity = p < 1 ? String(p) : "";
+    }
+    if (card && picked) placeCard(card, picked.area);
+    if (rising) count(now);
+  }
+
+  /** Beside where the picked dot will be once the camera is there. */
+  function placeCard(box: HTMLDivElement, id: string) {
+    const to = target();
+    const where = (area: string) => {
+      const p = press?.dot?.id === area ? press.dot : places.get(area);
+      return p ? { x: p.x * to.k + to.x, y: p.y * to.k + to.y, r: radii.get(area)! } : null;
+    };
+    const dot = where(id);
+    box.classList.toggle("held", !!press);
+    // Narrow canvases have no room beside a dot: the style sheet lays the card along the bottom.
+    if (width < 480 || !dot) {
+      box.style.left = box.style.top = "";
+      return;
+    }
+    // The card clears the dot's label too.
+    const label = wide(drawn.nodes.find((n) => n.id === id)!.label);
+    const at = labels.get(id);
+    const centred = Math.max(dot.r, label / 2 - 8);
+    const reach = {
+      left: at === "left" ? dot.r + 4 + label : at === "right" ? dot.r : centred,
+      right: at === "right" ? dot.r + 4 + label : at === "left" ? dot.r : centred,
+      up: dot.r + 22,
+      down: dot.r + 22,
+    };
+    const others = drawn.lines.flatMap((l) => (l.a === id ? [where(l.b)] : l.b === id ? [where(l.a)] : [])).filter((o) => o !== null);
+    // The bottom row (folders, notes, zoom) stays clear.
+    const spot = cardSpot({ ...dot, reach }, width, height - 36, box.offsetWidth, box.offsetHeight, covered(), others);
+    box.style.left = `${spot.left}px`;
+    box.style.top = `${spot.top}px`;
+  }
+
+  /** The card's numbers climb. The text node stays the one the template writes to. */
+  function count(now: number) {
+    const part = Math.min(1, (now - rising) / 420);
+    for (const cell of card?.querySelectorAll<HTMLElement>("dd[data-num]") ?? []) {
+      cell.firstChild!.nodeValue = String(Math.round(Number(cell.dataset.num) * (1 - (1 - part) ** 3)));
+    }
+    if (part === 1) rising = 0;
+  }
 
   // A view set on another depth or another set of areas no longer fits.
   $effect(() => {
-    const frame = frameOf(map, depth);
+    const on = frameOf(map, depth);
     untrack(() => {
-      if (ui.frame === frame) return;
-      ui.frame = frame;
-      ui.camera = null;
+      if (ui.frame === on) return;
+      ui.frame = on;
+      ui.camera = ui.before = aim = null;
     });
   });
-
-  function render() {
-    at = Object.fromEntries(dots.map((d) => [d.id, { x: d.x, y: d.y, r: d.r }]));
-    for (const d of dots) places.set(d.id, { x: d.x, y: d.y });
-  }
 
   /** What the layout depends on: search and candidates leave it as it is. */
   const shape = $derived(JSON.stringify([
     drawn.nodes.map((n) => n.id),
     drawn.lines.filter((l) => !l.candidate).map((l) => [l.a, l.b]),
   ]));
+  const windowSize = () => `${innerWidth}x${innerHeight}`;
+  const planned = () => drawn.nodes.map((n) => {
+    const r = radii.get(n.id)!;
+    return { id: n.id, group: n.group, ...places.get(n.id), r, hw: Math.max(r, wide(n.label) / 2) + 3, hh: r + 11 } as LayoutDot;
+  });
+  const settle = (plan: LayoutDot[]) => {
+    for (const d of plan) places.set(d.id, { x: d.x, y: d.y });
+  };
 
   let arranged = false;
+  /** Computes where every dot belongs, all at once; getting there is only drawing. */
   function arrange() {
     const first = !arranged;
     arranged = true;
-    const settled = drawn.nodes.length > 0 && drawn.nodes.every((n) => places.has(n.id));
+    const known = drawn.nodes.filter((n) => places.has(n.id));
+    const all = known.length === drawn.nodes.length;
+    // Coming back to the view, dots seen before stay exactly where they were.
+    const keep = new Set(first ? known.map((n) => n.id) : []);
+    if (!first || !all) {
+      const plan = planned();
+      // Only proven lines pull: a candidate never changes the layout.
+      const springs = drawn.lines.filter((l) => !l.candidate).map((l): [string, string] => [l.a, l.b]);
+      layout(plan, springs, drawn.groups.filter((g) => plan.some((d) => d.group === g)), width, height - notes(), all ? 0.3 : 1, keep);
+      settle(plan);
+      if (!keep.size) ui.sized = windowSize();
+    }
     dots = drawn.nodes.map((n) => {
       let d = kept.get(n.id);
-      if (!d) {
-        // d3 places a dot without a position on a spiral, the same one every time.
-        d = { id: n.id, group: n.group, ...places.get(n.id) } as Dot;
-        kept.set(n.id, d);
-      }
-      d.r = radius(n.definitions);
-      d.hw = Math.max(d.r, wide(n.label) / 2) + 4;
-      d.hh = d.r + 11;
+      if (!d) kept.set(n.id, (d = { id: n.id, ...places.get(n.id)! }));
       return d;
     });
-    // Folder groups gather around a place of their own, on a ring.
-    const groups = drawn.groups.filter((g) => dots.some((d) => d.group === g));
-    const shape = Math.max(0.6, Math.min(2, (width || 800) / (height || 600)));
-    const ring = groups.length > 1 ? 12 * Math.sqrt(dots.length) : 0;
-    const anchor = new Map(groups.map((g, i) => {
-      const angle = (2 * Math.PI * i) / groups.length;
-      return [g, { x: ring * Math.cos(angle), y: ring * Math.sin(angle) }];
-    }));
-    // Only proven lines pull: a candidate never changes the layout.
-    const proven = drawn.lines.filter((l) => !l.candidate);
-    const springs = proven.map((l) => ({ source: l.a, target: l.b }));
-    const segments = proven.map((l): [Dot, Dot] => [kept.get(l.a)!, kept.get(l.b)!]);
-    const sim = forceSimulation<Dot>(dots)
-      .force("charge", forceManyBody<Dot>().strength(-40).distanceMax(260))
-      .force("link", forceLink<Dot, { source: string | Dot; target: string | Dot }>(springs).id((d) => d.id).distance(100).strength(0.25))
-      // A label is far wider than it is high: pulling harder sideways gives a layout shaped like the canvas.
-      .force("x", forceX<Dot>((d) => anchor.get(d.group)!.x).strength(0.3 / shape))
-      .force("y", forceY<Dot>((d) => anchor.get(d.group)!.y).strength(0.022 * shape))
-      .force("box", () => {
-        clearLines(dots, segments);
-        separate(dots);
-        separate(dots);
-      })
-      .stop();
-    simulation = sim;
-    const known = dots.filter((d) => places.has(d.id));
-    if (first && known.length) {
-      // Dots seen before stay exactly where they were; only new ones find a place.
-      for (const d of known) [d.fx, d.fy] = [d.x, d.y];
-      if (known.length < dots.length) sim.tick(300);
-      for (const d of known) d.fx = d.fy = null;
-      sim.alpha(0);
-    } else if (still) sim.tick(300);
-    else if (settled) sim.alpha(0.3);
-    else sim.tick(90);
-    render();
-    if (!still) {
-      sim.on("tick", render);
-      // Even a cold simulation nudges the dots once it runs: started only with heat left.
-      if (sim.alpha() > sim.alphaMin()) sim.restart();
-    }
-    return () => {
-      sim.stop();
-    };
+    pull = null;
+    if (first && !known.length && !still) born = performance.now();
+    changed();
   }
   $effect(() => {
     shape;
-    return untrack(arrange);
+    if (ready) untrack(arrange);
+  });
+
+  // A window of another size gets the same picture in its shape, unless the reader placed the view.
+  $effect(() => {
+    width;
+    height;
+    ui.camera;
+    untrack(() => {
+      if (!ready || !arranged || ui.camera || aim || ui.sized === windowSize()) return;
+      const plan = planned();
+      spread(plan, width, height - notes());
+      settle(plan);
+      ui.sized = windowSize();
+      changed();
+    });
+  });
+
+  // A picked dot is brought closer; closing its card gives the view back.
+  let gliding = 0;
+  let followed = untrack(() => ui.selected);
+  $effect(() => {
+    const id = ui.selected;
+    untrack(() => {
+      if (id === followed) return;
+      followed = id;
+      clearTimeout(gliding);
+      if (id === null) {
+        if (!ui.before) return;
+        aim = null;
+        ui.camera = ui.before.camera;
+        ui.before = null;
+        return;
+      }
+      if (!still) rising = performance.now();
+      // Late enough that the second click of a double-click still finds the dot.
+      gliding = window.setTimeout(() => {
+        const home = places.get(id);
+        if (!home || !view) return;
+        ui.before ??= { camera: ui.camera };
+        const linked = drawn.lines.flatMap((l) => (l.a === id ? [places.get(l.b)] : l.b === id ? [places.get(l.a)] : []));
+        aim = focusCamera(home, width, height, covered(), (aim ?? view).k, linked.filter((p) => p !== undefined));
+        changed();
+      }, still ? 0 : 260);
+    });
   });
 
   // The area's place in the report, which is what the session counts.
@@ -155,53 +379,99 @@
     };
   };
 
-  let canvas: SVGSVGElement;
   /** The pointer in canvas pixels. */
   const point = (e: MouseEvent) => {
     const box = canvas.getBoundingClientRect();
     return { x: e.clientX - box.left, y: e.clientY - box.top };
   };
-  const zoom = (factor: number, x = width / 2, y = height / 2) => (ui.camera = zoomCamera(cam, x, y, factor));
+  function zoom(factor: number, x = width / 2, y = height / 2) {
+    if (!view) return;
+    aim = zoomCamera(aim ?? view, x, y, factor);
+    changed();
+  }
+  function fit() {
+    aim = ui.camera = ui.before = null;
+    changed();
+  }
+  /** The camera glides to what the search finds. */
+  function search(text: string) {
+    ui.selected = ui.before = null;
+    const hits = drawn.nodes.filter((n) => n.id.toLowerCase().includes(text.toLowerCase())).flatMap((n) => places.get(n.id) ?? []);
+    if (text && hits.length) aim = fitted(hits);
+    else aim = ui.camera = null;
+    changed();
+  }
 
   /** The press in progress: on a dot, or on the background when `dot` is null. */
-  let press: { dot: Dot | null; x: number; y: number; from: Camera; dragged: boolean } | null = null;
+  let press: { dot: Dot | null; x: number; y: number; from: Camera; dragged: boolean; at: number; vx: number; vy: number } | null = null;
   /** Whether the last press moved: the click that follows it is not a pick. */
   let dragged = false;
   const down = (dot: Dot | null) => (e: PointerEvent) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !view) return;
     e.stopPropagation();
     ui.filter = false;
-    press = { dot, x: e.clientX, y: e.clientY, from: cam, dragged: false };
+    press = { dot, x: e.clientX, y: e.clientY, from: view, dragged: false, at: performance.now(), vx: 0, vy: 0 };
     dragged = false;
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
   };
+  /** Each dot held to its place, linked ones at the distance they have there. */
+  function spring(heat: number) {
+    const home = (d: Dot) => places.get(d.id)!;
+    const links = drawn.lines.filter((l) => !l.candidate).map((l) => ({ source: kept.get(l.a)!, target: kept.get(l.b)! }));
+    return forceSimulation<Dot>(dots)
+      .stop()
+      .velocityDecay(0.25)
+      .force("x", forceX<Dot>((d) => home(d).x).strength(0.06))
+      .force("y", forceY<Dot>((d) => home(d).y).strength(0.06))
+      .force("link", forceLink<Dot, (typeof links)[number]>(links).strength(0.25)
+        .distance((l) => Math.hypot(home(l.source).x - home(l.target).x, home(l.source).y - home(l.target).y)))
+      .alpha(0.3)
+      .alphaTarget(heat);
+  }
   function drag(e: PointerEvent) {
     if (!press || (!press.dragged && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 4)) return;
     press.dragged = dragged = true;
     const dot = press.dot;
     if (!dot) {
-      ui.camera = { ...press.from, x: press.from.x + e.clientX - press.x, y: press.from.y + e.clientY - press.y };
+      const next = { ...press.from, x: press.from.x + e.clientX - press.x, y: press.from.y + e.clientY - press.y };
+      const now = performance.now();
+      const seconds = Math.max(8, now - press.at) / 1000;
+      [press.vx, press.vy, press.at] = [(next.x - view!.x) / seconds, (next.y - view!.y) / seconds, now];
+      view = aim = next;
+      changed();
       return;
     }
     // The view stops following the layout, or it would slide under the pointer.
-    ui.camera ??= press.from;
-    const to = { x: (point(e).x - cam.x) / cam.k, y: (point(e).y - cam.y) / cam.k };
+    ui.camera = view;
+    aim = null;
+    const to = { x: (point(e).x - view!.x) / view!.k, y: (point(e).y - view!.y) / view!.k };
     if (still) {
-      dot.x = to.x;
-      dot.y = to.y;
-      render();
+      Object.assign(dot, to);
+      places.set(dot.id, to);
     } else {
-      dot.fx = to.x;
-      dot.fy = to.y;
-      simulation?.alphaTarget(0.3).restart();
+      // Still cooling from the last drag, it warms up again.
+      (pull ??= spring(0.3)).alphaTarget(0.3);
+      [dot.fx, dot.fy] = [to.x, to.y];
+      Object.assign(dot, to);
     }
+    changed();
   }
   function release() {
-    if (press?.dot) {
-      press.dot.fx = press.dot.fy = null;
-      simulation?.alphaTarget(0);
-    } else if (press && !press.dragged) ui.selected = null;
+    const held = press;
     press = null;
+    if (!held) return;
+    const { dot } = held;
+    if (dot) {
+      dot.fx = dot.fy = null;
+      // Where it was dropped is now its place; the others spring back to theirs.
+      if (held.dragged) {
+        places.set(dot.id, { x: dot.x, y: dot.y });
+        if (!still) pull = spring(0);
+      }
+    } else if (!held.dragged) ui.selected = null;
+    // A pan carries on for a moment.
+    else if (aim && !still && performance.now() - held.at < 80) aim = { ...aim, x: aim.x + held.vx * 0.14, y: aim.y + held.vy * 0.14 };
+    changed();
   }
 
   const sheet = (node: SVGSVGElement) => {
@@ -230,21 +500,8 @@
   const near = $derived(new Set(drawn.lines.flatMap((l) => (l.a === hot ? [l.b] : l.b === hot ? [l.a] : []))));
   const matched = $derived(new Set(drawn.nodes.filter((n) => n.match).map((n) => n.id)));
   const faded = (id: string) => (!!hot && id !== hot && !near.has(id)) || !matched.has(id);
-
-  // Labels keep their size at any zoom: the ones that would overlap wait for a closer look.
-  const labels = $derived.by(() => {
-    const tags = drawn.nodes.filter((n) => onScreen[n.id] && !faded(n.id)).map((n) => {
-      const p = onScreen[n.id];
-      const others = drawn.lines.flatMap((l) => (l.a === n.id ? [onScreen[l.b]] : l.b === n.id ? [onScreen[l.a]] : []));
-      return {
-        id: n.id, x: p.x, y: p.y, r: p.r, w: wide(n.label), definitions: n.definitions,
-        up: labelUp(p.y, others.flatMap((o) => (o ? [o.y] : []))),
-        force: n.id === hot || near.has(n.id),
-      };
-    });
-    tags.sort((a, b) => Number(b.force) - Number(a.force) || b.definitions - a.definitions);
-    return { shown: placeLabels(tags), up: new Set(tags.filter((t) => t.up).map((t) => t.id)) };
-  });
+  /** Search hits that ring once; a long list of them would only flicker. */
+  const rung = $derived(new Set(ui.search ? [...matched].slice(0, 8) : []));
 
   const said = $derived(notices(map, drawn.unlisted));
 
@@ -253,19 +510,6 @@
   const incompatible = $derived(map.graph_proof === "incompatible");
   const guesses = $derived(drawn.lines.filter((l) => l.candidate && (l.a === ui.selected || l.b === ui.selected)).length);
   const value = (v: number | null) => (v === null ? "unavailable" : v);
-  const side = getSide();
-  let windowWidth = $state(innerWidth);
-  let cardHeight = $state(0);
-  const spot = $derived.by(() => {
-    const p = picked && onScreen[picked.area];
-    if (!p) return null;
-    // The card clears the dot's label too.
-    const label = drawn.nodes.find((n) => n.id === ui.selected)!.label;
-    const dot = { ...p, r: Math.max(p.r, wide(label) / 2 - 8) };
-    // Where the panel covers the page it also covers the right of the canvas.
-    // The bottom row (folders, notes, zoom) stays clear.
-    return cardSpot(dot, width, height - 36, 236, cardHeight, side.shown && overlays(windowWidth) ? 280 : 0);
-  });
   const dotOf = (id: string) => canvas.querySelector<SVGGElement>(`[data-area="${CSS.escape(id)}"]`);
   const openButton = (id: string) => opens(() => openArea(id), () => openTab(id));
   // Tab goes from the picked dot into its card and on to the next dot; Shift+Tab goes back.
@@ -338,20 +582,6 @@
     };
   }
 
-  /** A line from dot edge to dot edge, so that its arrow is seen. */
-  function ends(a: string, b: string) {
-    const from = onScreen[a];
-    const to = onScreen[b];
-    if (!from || !to) return null;
-    const length = Math.hypot(to.x - from.x, to.y - from.y) || 1;
-    const ux = (to.x - from.x) / length;
-    const uy = (to.y - from.y) / length;
-    return {
-      x1: from.x + ux * (from.r + 2), y1: from.y + uy * (from.r + 2),
-      x2: to.x - ux * (to.r + 2), y2: to.y - uy * (to.r + 2),
-    };
-  }
-
   function show(group: string, on: boolean) {
     const hidden = new Set(ui.hidden);
     if (on) hidden.delete(group);
@@ -365,18 +595,38 @@
     ui.filter = true;
     call("set_depth", { depth: Number(value) });
   }
+
+  // Anything the drawing shows has changed: written once the elements are there.
+  $effect(() => {
+    drawn;
+    hot;
+    ui.selected;
+    ui.camera;
+    width;
+    height;
+    covered();
+    untrack(changed);
+  });
   onMount(() => {
     if (ui.refocus) depthSelect?.focus();
     ui.refocus = false;
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(gliding);
+      // Left mid-glide: the view is where it was heading.
+      if (aim) own.camera = aim;
+    };
   });
 </script>
 
-<svelte:window bind:innerWidth={windowWidth} />
+<!-- A window left alone stops floating; a hidden one jumps to the end, as it draws no frames. -->
+<svelte:window bind:innerWidth={windowWidth} onfocus={wake} />
+<svelte:document onvisibilitychange={() => (document.hidden ? finish() : wake())} />
 
 <div class="graph-canvas" bind:clientWidth={width} bind:clientHeight={height}>
   <!-- The controls come first in the page: a keyboard reader does not pass every dot to reach them. -->
   <input id="graph-search" class="float" type="search" placeholder="Search folders" aria-label="Search folders" bind:value={ui.search}
-    oninput={() => (ui.selected = null)} />
+    oninput={(e) => search(e.currentTarget.value)} />
   <button id="graph-filter" class="float" bind:this={filterButton} aria-expanded={ui.filter}
     aria-controls="graph-filter-pop" onclick={() => (ui.filter = !ui.filter)} onkeydown={filterKeys}>Filter</button>
   {#if ui.filter}
@@ -410,7 +660,7 @@
   <div class="graph-zoom float">
     <button id="graph-zoom-out" aria-label="Zoom out" onclick={() => zoom(1 / 1.3)}>−</button>
     <button id="graph-zoom-in" aria-label="Zoom in" onclick={() => zoom(1.3)}>+</button>
-    <button id="graph-fit" onclick={() => (ui.camera = null)}>Fit</button>
+    <button id="graph-fit" onclick={fit}>Fit</button>
   </div>
   <div class="graph-notes">
     {#if drawn.empty}<p id="graph-empty" class="float">{EMPTY_TEXT[drawn.empty]}</p>{/if}
@@ -429,46 +679,49 @@
         </marker>
       {/each}
     </defs>
-    {#each drawn.lines as l (`${l.a}\n${l.b}`)}
-      {@const e = ends(l.a, l.b)}
-      {@const lit = l.a === hot || l.b === hot}
-      {@const arrow = lit ? "url(#graph-arrow-lit)" : "url(#graph-arrow)"}
-      {#if e}
-        <line x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} data-a={l.a} data-b={l.b} data-candidate={l.candidate}
+    <!-- Positions, label places and the card's spot are written by `paint`, never here. -->
+    {#if ready}
+      {#each drawn.lines as l (`${l.a}\n${l.b}`)}
+        {@const lit = l.a === hot || l.b === hot}
+        {@const arrow = lit ? "url(#graph-arrow-lit)" : "url(#graph-arrow)"}
+        {@const thick = (l.candidate ? 0.75 : Math.min(4, 1 + Math.log2(l.weight) / 2)) + (lit ? 0.75 : 0)}
+        {@const from = drawFrom(l, hot)}
+        <line data-a={l.a} data-b={l.b} data-candidate={l.candidate}
           class:candidate={l.candidate} class:lit class:dim={hot ? !lit : !matched.has(l.a) && !matched.has(l.b)}
-          stroke-width={(l.candidate ? 0.75 : Math.min(4, 1 + Math.log2(l.weight) / 2)) + (lit ? 0.75 : 0)}
-          marker-start={l.toA ? arrow : undefined} marker-end={l.toB ? arrow : undefined} />
-      {/if}
-    {/each}
-    {#each drawn.nodes as n (n.id)}
-      {@const p = onScreen[n.id]}
-      {#if p}
+          stroke-width={thick} marker-start={l.toA ? arrow : undefined} marker-end={l.toB ? arrow : undefined} />
+        {#if from}
+          <!-- Drawn in from where the relation starts. A new one for each dot pointed at. -->
+          {#key from}
+            <line class="draw" aria-hidden="true" data-from={from} data-to={from === l.a ? l.b : l.a} pathLength="1" stroke-width={thick} />
+          {/key}
+        {/if}
+      {/each}
+      {#each drawn.nodes as n (n.id)}
+        {@const r = radii.get(n.id)!}
         <g class="node g{color(n.group)}" class:picked={ui.selected === n.id} class:dim={faded(n.id)} data-area={n.id}
-          transform="translate({p.x} {p.y})" role="button" tabindex="0" aria-label={n.id} aria-pressed={ui.selected === n.id}
-          {@attach area(n.id)}>
+          role="button" tabindex="0" aria-label={n.id} aria-pressed={ui.selected === n.id} {@attach area(n.id)}>
           <title>{n.id}</title>
-          {#if ui.selected === n.id}<circle class="ring" r={p.r + 4} />{/if}
-          <circle class="dot" r={p.r} />
-          <text class:off={!labels.shown.has(n.id)} y={labels.up.has(n.id) ? -p.r - 6 : p.r + 14}>{short(n.label)}</text>
+          {#if !still && (ui.selected === n.id || rung.has(n.id))}<circle class="ripple" r={r + 4} />{/if}
+          {#if ui.selected === n.id}<circle class="ring" r={r + 4} />{/if}
+          <circle class="dot" {r} />
+          <text>{short(n.label)}</text>
         </g>
-      {/if}
-    {/each}
+      {/each}
+    {/if}
   </svg>
-  {#if picked && spot}
-    <!-- Narrow canvases have no room beside a dot: the card lies along the bottom. -->
+  {#if picked}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions (keys of the controls inside bubble here) -->
     <div id="graph-card" class="float" class:docked={width < 480} role="group" aria-label="Picked area" tabindex="-1"
-      bind:offsetHeight={cardHeight} onkeydown={cardKeys}
-      style:left={width < 480 ? null : `${spot.left}px`} style:top={width < 480 ? null : `${spot.top}px`}>
+      bind:this={card} onkeydown={cardKeys}>
       <h3 class="mono" id="picked-title">{picked.area}</h3>
       <dl>
-        <dt>files</dt><dd>{value(picked.files)}</dd>
-        <dt>definitions</dt><dd>{value(picked.definitions)}</dd>
+        <dt>files</dt><dd data-num={picked.files}>{value(picked.files)}</dd>
+        <dt>definitions</dt><dd data-num={picked.definitions}>{value(picked.definitions)}</dd>
         {#if !incompatible}
-          <dt>proven_in</dt><dd>{value(picked.proven_in)}</dd>
-          <dt>proven_out</dt><dd>{value(picked.proven_out)}</dd>
-          <dt>unresolved_calls</dt><dd>{value(picked.unresolved_calls)}</dd>
-          <dt>Candidate links shown</dt><dd>{ui.candidates ? guesses : "hidden"}</dd>
+          <dt>proven_in</dt><dd data-num={picked.proven_in}>{value(picked.proven_in)}</dd>
+          <dt>proven_out</dt><dd data-num={picked.proven_out}>{value(picked.proven_out)}</dd>
+          <dt>unresolved_calls</dt><dd data-num={picked.unresolved_calls}>{value(picked.unresolved_calls)}</dd>
+          <dt>Candidate links shown</dt><dd data-num={ui.candidates ? guesses : null}>{ui.candidates ? guesses : "hidden"}</dd>
         {/if}
       </dl>
       {#if incompatible}<p class="muted">Withheld: graph_proof incompatible.</p>{/if}

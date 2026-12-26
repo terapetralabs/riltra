@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  cardSpot, clearLines, drawFrom, drift, easeCamera, EMPTY_TEXT, fitCamera, frameOf, freshUi, groupOf, labelUp, model,
-  notices, placeLabels, prune, separate, shortLabels, zoomCamera,
+  cardSpot, clearLines, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, focusCamera, frameOf, freshUi,
+  groupOf, labelUp, layout, model, notices, placeLabels, prune, separate, shortLabels, spread, wide, zoomCamera,
 } from "./src/graph.ts";
 
 const filters = (change = {}) => ({
@@ -217,8 +217,27 @@ test("hiding a group does not rename what is left", () => {
 
 test("placeLabels hides an overlapping label unless it is forced", () => {
   const a = { id: "a", x: 0, y: 0, r: 5, w: 40, up: false, force: false };
-  assert.deepEqual([...placeLabels([a, { ...a, id: "b", x: 10 }])], ["a"]);
-  assert.deepEqual([...placeLabels([a, { ...a, id: "b", x: 10, force: true }])], ["a", "b"]);
+  // Two dots on one spot: the first takes the side below, the second finds no side once all are walled off.
+  const wall = [[0, 16], [0, -16], [30, 0], [-30, 0]].map(([x, y]) => ({ id: `w${x}${y}`, x, y, r: 6 }));
+  assert.deepEqual([...placeLabels([a, { ...a, id: "b", x: 0 }], wall).keys()], []);
+  assert.deepEqual([...placeLabels([a, { ...a, id: "b", x: 10 }]).keys()], ["a", "b"], "the second goes above");
+  assert.equal(placeLabels([{ ...a, force: true }], wall).get("a"), "down", "a forced one shows on its own side");
+});
+
+test("a label takes another side of its dot before it gives up", () => {
+  const a = { id: "a", x: 100, y: 100, r: 5, w: 40, up: false, force: false };
+  const below = { id: "b", x: 100, y: 116, r: 5 };
+  const above = { id: "c", x: 100, y: 84, r: 5 };
+  const right = { id: "d", x: 130, y: 100, r: 5 };
+  const left = { id: "e", x: 70, y: 100, r: 5 };
+  const side = (dots, tag = a) => placeLabels([tag], dots).get("a");
+  // Its own dot never blocks it.
+  assert.equal(side([a]), "down");
+  assert.equal(side([], { ...a, up: true }), "up");
+  assert.equal(side([below]), "up");
+  assert.equal(side([below, above]), "right");
+  assert.equal(side([below, above, right]), "left");
+  assert.equal(side([below, above, right, left]), undefined);
 });
 
 test("labelUp when most lines arrive from below", () => {
@@ -271,4 +290,155 @@ test("the card stands beside its dot and never over it", () => {
   // It stays inside the canvas above and below.
   assert.equal(cardSpot({ ...dot, y: 5 }, 800, 600, 236, 180, 0).top, 8);
   assert.equal(cardSpot({ ...dot, y: 590 }, 800, 600, 236, 180, 0).top, 412);
+});
+
+test("a label near the edge of the canvas turns inwards", () => {
+  const a = { id: "a", x: 100, y: 190, r: 5, w: 40, up: false, force: false };
+  assert.equal(placeLabels([a], [], { width: 300, height: 200 }).get("a"), "up");
+  // Too near the right edge for a centred label: it goes to the left of its dot.
+  assert.equal(placeLabels([a], [], { width: 110, height: 200 }).get("a"), "left");
+});
+
+test("dots are smaller where many share a small canvas", () => {
+  assert.equal(dotRadius(0, 22, 1640, 913), 5);
+  assert.equal(dotRadius(100000, 22, 1640, 913), 14);
+  assert.ok(dotRadius(400, 50, 520, 441) < dotRadius(400, 50, 1640, 913));
+  assert.ok(dotRadius(0, 500, 520, 441) >= 3);
+});
+
+const dot = (id, x, y, hw = 30) => ({ id, group: "g", x, y, r: 6, hw, hh: 17 });
+
+test("spread fills the canvas less the padding the fit needs", () => {
+  const dots = [dot("a", 0, 0), dot("b", 10, 0), dot("c", 0, 40), dot("d", 10, 40)];
+  spread(dots, 960, 650);
+  assert.deepEqual(dots.map((d) => [Math.round(d.x), Math.round(d.y)]), [[-400, -250], [400, -250], [-400, 250], [400, 250]]);
+  const camera = fitCamera(dots, 960, 620);
+  assert.ok(Math.abs(camera.k - 1) < 0.01, JSON.stringify(camera));
+});
+
+test("spread leaves a lone dot in the middle and dots in a row on their line", () => {
+  const one = [dot("a", 40, 70)];
+  spread(one, 960, 650);
+  assert.deepEqual([one[0].x, one[0].y], [0, 0]);
+  const row = [dot("a", 0, 5), dot("b", 10, 5)];
+  spread(row, 960, 650);
+  assert.deepEqual(row.map((d) => d.y), [0, 0]);
+});
+
+const tops = ["apps", "libs", "services", "tools", "packages"];
+const words = ["billing", "catalog", "gateway", "ledger", "search", "storage", "session", "metrics", "export", "import"];
+/** Lays out invented areas on a canvas and places their labels, as the view does. */
+function drawnOn(count, width, height) {
+  const nodes = Array.from({ length: count }, (_, i) => ({
+    id: `${tops[i % tops.length]}/${words[i % words.length]}-${i}/src`, label: `${words[i % words.length]}-${i}`,
+    group: tops[i % tops.length], definitions: 4 + ((i * 53) % 400), match: true,
+  }));
+  const dots = nodes.map((n) => {
+    const r = dotRadius(n.definitions, count, width, height);
+    return { id: n.id, group: n.group, r, hw: Math.max(r, wide(n.label) / 2) + 3, hh: r + 11 };
+  });
+  layout(dots, [], tops, width, height, 1);
+  const camera = fitCamera(dots, width, height - 30);
+  const onScreen = dots.map((d) => ({ id: d.id, x: d.x * camera.k + camera.x, y: d.y * camera.k + camera.y, r: d.r }));
+  const tags = onScreen.map((p, i) => ({ ...p, w: wide(nodes[i].label), up: false, force: false }));
+  return { dots, onScreen, tags, shown: placeLabels(tags, onScreen, { width, height }) };
+}
+const labelRect = (tag, side) => {
+  const left = side === "right" ? tag.x + tag.r + 4 : side === "left" ? tag.x - tag.r - 4 - tag.w : tag.x - tag.w / 2;
+  const top = side === "down" ? tag.y + tag.r + 3 : side === "up" ? tag.y - tag.r - 18 : tag.y - 7.5;
+  return { left, top, right: left + tag.w, bottom: top + 15 };
+};
+function collisions({ onScreen, tags, shown }) {
+  const rects = [...shown].map(([id, side]) => ({ id, ...labelRect(tags.find((t) => t.id === id), side) }));
+  let count = 0;
+  rects.forEach((a, i) => {
+    count += rects.slice(i + 1).filter((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom).length;
+    count += onScreen.filter((d) => d.id !== a.id && Math.hypot(d.x - Math.max(a.left, Math.min(d.x, a.right)), d.y - Math.max(a.top, Math.min(d.y, a.bottom))) < d.r).length;
+  });
+  return count;
+}
+
+test("fifty areas on a small canvas keep their labels off each other and off the dots", () => {
+  // The canvas of a 1008 x 711 window.
+  const got = drawnOn(50, 728, 592);
+  assert.ok(got.shown.size >= 40, `${got.shown.size} labels`);
+  assert.equal(collisions(got), 0);
+  // The smallest window the app allows: fewer fit, none may collide.
+  const small = drawnOn(50, 520, 441);
+  assert.ok(small.shown.size >= 25, `${small.shown.size} labels`);
+  assert.equal(collisions(small), 0);
+});
+
+test("the layout takes the shape of the canvas, the same way every time", () => {
+  const got = drawnOn(22, 1640, 913);
+  const xs = got.onScreen.map((p) => p.x);
+  const ys = got.onScreen.map((p) => p.y);
+  assert.ok(Math.max(...xs) - Math.min(...xs) > 1640 * 0.75, "wide");
+  assert.ok(Math.max(...ys) - Math.min(...ys) > 913 * 0.7, "high");
+  assert.deepEqual(drawnOn(22, 1640, 913).dots.map((d) => [d.x, d.y]), got.dots.map((d) => [d.x, d.y]));
+});
+
+test("dots that are kept do not move when others are laid out", () => {
+  const dots = [dot("a", 100, 100), dot("b", -100, -100), { id: "c", group: "g", r: 6, hw: 30, hh: 17 }];
+  layout(dots, [], ["g"], 960, 650, 1, new Set(["a", "b"]));
+  assert.deepEqual([dots[0].x, dots[0].y, dots[1].x, dots[1].y], [100, 100, -100, -100]);
+  assert.ok(Number.isFinite(dots[2].x) && Number.isFinite(dots[2].y));
+  assert.equal(dots[0].fx ?? null, null, "and are free again");
+});
+
+test("dots new to a kept picture still spread over the canvas", () => {
+  // Another depth: one area is the same, the other twenty-one are new.
+  const fresh = Array.from({ length: 21 }, (_, i) => ({ id: `n${i}`, group: `g${i % 3}`, r: 6, hw: 30, hh: 17 }));
+  const dots = [dot("old", 100, 100), ...fresh];
+  layout(dots, [], ["g", "g0", "g1", "g2"], 1640, 913, 1, new Set(["old"]));
+  assert.deepEqual([dots[0].x, dots[0].y], [100, 100]);
+  const xs = dots.map((d) => d.x);
+  const ys = dots.map((d) => d.y);
+  assert.ok(Math.max(...xs) - Math.min(...xs) > 1640 * 0.75, `wide ${Math.max(...xs) - Math.min(...xs)}`);
+  assert.ok(Math.max(...ys) - Math.min(...ys) > 913 * 0.7, `high ${Math.max(...ys) - Math.min(...ys)}`);
+});
+
+test("the camera brings a picked dot left of centre and closer", () => {
+  assert.deepEqual(focusCamera({ x: 100, y: 50 }, 1000, 600, 0, 1), { k: 1.35, x: 285, y: 232.5 });
+  // Already closer: the zoom stays. A panel on the right takes its width out first.
+  assert.deepEqual(focusCamera({ x: 0, y: 0 }, 1000, 600, 280, 2), { k: 2, x: 302.4, y: 300 });
+});
+
+test("the camera does not push the neighbours of a picked dot off the canvas", () => {
+  const dot = { x: 0, y: 0 };
+  // It comes only as close as both fit, and slides so that both are inside.
+  const got = focusCamera(dot, 1000, 600, 0, 1, [{ x: 900, y: 0 }]);
+  assert.ok(Math.abs(got.k - 920 / 900) < 1e-9 && Math.abs(got.x - 40) < 1e-9, JSON.stringify(got));
+  assert.equal(got.y, 300);
+  // A neighbour too far to fit even now: the zoom stays, and the dot goes where it always does.
+  assert.deepEqual(focusCamera(dot, 1000, 600, 0, 1, [{ x: 4000, y: 0 }]), { k: 1, x: 420, y: 300 });
+});
+
+test("dots enter one after another and every one arrives", () => {
+  assert.equal(entry(0, 0), 0);
+  assert.equal(entry(0, 450), 1);
+  assert.equal(entry(10, 160), 0, "not yet its turn");
+  assert.ok(entry(10, 300) > 0 && entry(10, 300) < 1);
+  // The wait is capped, so a large map is complete in about a second.
+  assert.equal(entry(500, 1050), 1);
+  assert.equal(entry(500, 600), 0);
+});
+
+test("the card keeps clear of the neighbours too", () => {
+  const dot = { x: 400, y: 300, r: 5 };
+  const spot = (others, d = dot) => cardSpot(d, 800, 600, 236, 180, 0, others);
+  const east = { x: 500, y: 300, r: 5 };
+  const west = { x: 300, y: 300, r: 5 };
+  const north = { x: 400, y: 200, r: 5 };
+  const south = { x: 400, y: 380, r: 5 };
+  assert.deepEqual(spot([]), { left: 419, top: 270 });
+  assert.deepEqual(spot([east]), { left: 145, top: 270 });
+  assert.deepEqual(spot([east, west]), { left: 282, top: 93 }, "above");
+  assert.deepEqual(spot([east, west, north]), { left: 282, top: 327 }, "below");
+  // Nowhere is free: the side that hides the fewest.
+  assert.deepEqual(spot([east, { ...east, x: 520 }, west, { ...west, x: 280 }, north, { ...north, y: 180 }, south]), { left: 282, top: 327 });
+  // Each side is tried at more than one height before any neighbour is hidden.
+  assert.deepEqual(spot([{ x: 450, y: 420, r: 5 }, west, north, south]), { left: 419, top: 150 });
+  // A label beside the dot reaches further that way.
+  assert.deepEqual(spot([], { ...dot, reach: { left: 5, right: 80, up: 27, down: 27 } }), { left: 494, top: 270 });
 });

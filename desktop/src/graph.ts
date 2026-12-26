@@ -122,9 +122,9 @@ export const EMPTY_TEXT: Record<Exclude<Empty, null>, string> = {
 /** A node with its label, as a rectangle around `x`,`y`. */
 export interface Box { x: number; y: number; hw: number; hh: number }
 
-/** What a stored camera was set on: the depth and every area of the report, hidden ones too. */
+/** What a stored camera was set on: the depth and the set of areas, hidden ones too. */
 export function frameOf(map: any, depth: number): string {
-  return [depth, ...(map.areas ?? []).map((x: any) => x.area)].join("\n");
+  return [depth, ...(map.areas ?? []).map((x: any) => x.area).sort()].join("\n");
 }
 
 /** Where a `w` by `h` card goes: right of its dot, else left of it, never over it; `cover`
@@ -132,7 +132,7 @@ export function frameOf(map: any, depth: number): string {
 export function cardSpot(dot: { x: number; y: number; r: number }, width: number, height: number, w: number, h: number, cover: number) {
   const right = dot.x + dot.r + 14;
   return {
-    left: right + w <= width - cover - 8 ? right : Math.max(8, Math.min(dot.x - dot.r - 14, width - cover - 8) - w),
+    left: Math.max(8, right + w <= width - cover - 8 ? right : Math.min(dot.x - dot.r - 14, width - cover - 8) - w),
     top: Math.max(8, Math.min(dot.y - 30, height - h - 8)),
   };
 }

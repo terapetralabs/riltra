@@ -45,7 +45,8 @@
   let width = $state(0);
   let height = $state(0);
   // Until the reader moves the view it follows the layout.
-  const cam = $derived(ui.camera ?? fitCamera(Object.values(at), width, height));
+  // Fitted above the bottom row (folders, notes, zoom).
+  const cam = $derived(ui.camera ?? fitCamera(Object.values(at), width, height - 30));
   /** The dots in canvas pixels; none before the canvas has a size. */
   const onScreen = $derived<typeof at>(width && height
     ? Object.fromEntries(Object.entries(at).map(([id, p]) => [id, { x: p.x * cam.k + cam.x, y: p.y * cam.k + cam.y, r: p.r }]))
@@ -374,7 +375,8 @@
 
 <div class="graph-canvas" bind:clientWidth={width} bind:clientHeight={height}>
   <!-- The controls come first in the page: a keyboard reader does not pass every dot to reach them. -->
-  <input id="graph-search" class="float" type="search" placeholder="Search folders" aria-label="Search folders" bind:value={ui.search} />
+  <input id="graph-search" class="float" type="search" placeholder="Search folders" aria-label="Search folders" bind:value={ui.search}
+    oninput={() => (ui.selected = null)} />
   <button id="graph-filter" class="float" bind:this={filterButton} aria-expanded={ui.filter}
     aria-controls="graph-filter-pop" onclick={() => (ui.filter = !ui.filter)} onkeydown={filterKeys}>Filter</button>
   {#if ui.filter}

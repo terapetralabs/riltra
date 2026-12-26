@@ -253,6 +253,8 @@ test("the camera belongs to one depth and one set of areas", () => {
   assert.equal(frameOf(map, 4), frameOf(report(["a", "b"], [link("a", "b")]), 4));
   assert.notEqual(frameOf(map, 4), frameOf(map, 3));
   assert.notEqual(frameOf(map, 4), frameOf(report(["a", "c"]), 4));
+  // The same areas in another order are the same set.
+  assert.equal(frameOf(map, 4), frameOf(report(["b", "a"]), 4));
 });
 
 test("the card stands beside its dot and never over it", () => {
@@ -264,6 +266,8 @@ test("the card stands beside its dot and never over it", () => {
   assert.deepEqual(cardSpot({ ...dot, x: 300 }, 800, 600, 236, 180, 280), { left: 45, top: 70 });
   // A dot under the panel still gets its card beside the panel, not under it.
   assert.equal(cardSpot({ ...dot, x: 700 }, 800, 600, 236, 180, 280).left, 276);
+  // A dot panned off to the left keeps its card on the canvas.
+  assert.equal(cardSpot({ ...dot, x: -300 }, 800, 600, 236, 180, 0).left, 8);
   // It stays inside the canvas above and below.
   assert.equal(cardSpot({ ...dot, y: 5 }, 800, 600, 236, 180, 0).top, 8);
   assert.equal(cardSpot({ ...dot, y: 590 }, 800, 600, 236, 180, 0).top, 412);

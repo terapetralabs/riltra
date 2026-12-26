@@ -55,6 +55,8 @@
   /** Where the camera is heading; written to the window state once it has arrived. */
   let aim: Camera | null = null;
   let frame = 0;
+  /** The wait until the next floating frame. */
+  let idle = 0;
   let last = 0;
   /** Milliseconds the dots have floated: it stands still while the window is away. */
   let clock = 0;
@@ -78,7 +80,23 @@
   }
   /** Where the camera belongs; a view the reader has not moved follows the layout. */
   const target = (): Camera => aim ?? own.camera ?? fitted(placesOf());
-  const floating = () => !document.hidden && document.hasFocus();
+  /** Dots floating under a reader who does nothing cost CPU for nobody: they rest after this long. */
+  const REST = 10_000;
+  /** The last input in the window. */
+  let touched = performance.now();
+  const rested = () => performance.now() - touched >= REST;
+  const floating = () => !document.hidden && document.hasFocus() && !rested();
+  /** Any input; only resting dots need the loop started again. */
+  function stir() {
+    const asleep = rested();
+    touched = performance.now();
+    if (asleep && !still) wake();
+  }
+  /** The window coming back counts as input. */
+  function back() {
+    touched = performance.now();
+    wake();
+  }
   const away = () => dots.some((d) => d !== press?.dot && (d.x !== places.get(d.id)?.x || d.y !== places.get(d.id)?.y));
 
   function arrive() {
@@ -102,6 +120,7 @@
   }
   /** Drawn on the next frame: an effect can run before the elements it is about are there. */
   function wake() {
+    clearTimeout(idle);
     frame ||= requestAnimationFrame(still ? () => ((frame = 0), finish()) : step);
   }
   function changed() {
@@ -112,12 +131,9 @@
   function step(now: number) {
     frame = 0;
     if (!ready) return;
+    // Not `now`: a frame asked for after a pause can carry the time of an earlier screen frame.
+    const began = performance.now();
     const float = floating();
-    // Floating alone is drawn at half the frames.
-    if (!dirty && !moving && float && now - last < 32) {
-      frame = requestAnimationFrame(step);
-      return;
-    }
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     if (float) clock += dt * 1000;
@@ -146,7 +162,10 @@
     }
     paint();
     moving = !!(born || rising || pull) || next !== to || away();
-    if (float || moving) frame = requestAnimationFrame(step);
+    if (moving) frame = requestAnimationFrame(step);
+    // Floating alone gets about 30 frames a second. A timer waits between them: asking for every
+    // screen frame only to skip it still costs CPU.
+    else if (float) idle = window.setTimeout(wake, began + 30 - performance.now());
   }
 
   /** A line from dot edge to dot edge, so that its arrow is seen. */
@@ -189,7 +208,9 @@
       const out = 0.08 + 0.92 * p;
       spots.set(n.id, { x: d.x * out * cam.k + cam.x, y: d.y * out * cam.k + cam.y, r: radii.get(n.id)!, p });
     });
-    if (dirty) labels = place(spots);
+    // Labels sit relative to their dot: written again only when something changed.
+    const relabel = dirty;
+    if (relabel) labels = place(spots);
     dirty = false;
 
     const order = new Map(drawn.nodes.map((n, i) => [n.id, i]));
@@ -205,6 +226,7 @@
       shownAt.set(id, at);
       node.setAttribute("transform", `translate(${at.x} ${at.y})`);
       node.style.opacity = p.p < 1 ? String(p.p) : "";
+      if (!relabel) continue;
       const text = node.querySelector("text")!;
       const where = labels.get(id);
       text.classList.toggle("off", !where);
@@ -625,6 +647,7 @@
     ui.refocus = false;
     return () => {
       cancelAnimationFrame(frame);
+      clearTimeout(idle);
       clearTimeout(gliding);
       // Left mid-glide: the view is where it was heading.
       if (aim) own.camera = aim;
@@ -632,8 +655,10 @@
   });
 </script>
 
-<!-- A window left alone stops floating; a hidden one jumps to the end, as it draws no frames. -->
-<svelte:window bind:innerWidth={windowWidth} onfocus={wake} />
+<!-- A window left alone, or without input for a while, stops floating; a hidden one jumps to the
+  end, as it draws no frames. Input is heard on the way down: the canvas stops some of it. -->
+<svelte:window bind:innerWidth={windowWidth} onfocus={back} onpointermovecapture={stir} onpointerdowncapture={stir}
+  onwheelcapture={stir} onkeydowncapture={stir} />
 <svelte:document onvisibilitychange={() => (document.hidden ? finish() : wake())} />
 
 <div class="graph-canvas" bind:clientWidth={width} bind:clientHeight={height}>

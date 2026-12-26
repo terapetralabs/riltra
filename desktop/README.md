@@ -114,7 +114,9 @@ listed under `Report notices`, and a withheld graph proof is said as withheld, n
 The layout takes the shape of the window. Motion follows the system's animation setting: with
 reduced motion nothing moves by itself. Otherwise dots spread in when the view first opens, a
 line under the pointer is drawn from the caller, the camera glides to a picked dot or a search
-hit, neighbours follow a dragged dot, and resting dots float while the window has focus.
+hit, neighbours follow a dragged dot, and resting dots float while the window has focus. After
+10 seconds without input they stop where they are, to spare the processor, and float on from
+there at the next pointer move, click, scroll or key press.
 
 ## Network
 

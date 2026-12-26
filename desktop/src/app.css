@@ -285,6 +285,9 @@ dialog[open] { animation: drop 300ms cubic-bezier(.16, 1, .3, 1); }
 /* Overview as a graph: a heading with its two views, the filters, then the canvas takes the rest. */
 .titlebar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
 .tabs.views { margin: 4px 0 0; }
+/* The last map's note sits in the heading row, so the page below does not move when it goes. */
+.asking { display: flex; align-items: center; gap: 8px; min-width: 0; margin-left: auto; }
+.asking p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 /* Less below than the other pages: the canvas keeps the height. */
 .cols .graph-page { display: flex; flex-direction: column; padding-bottom: 8px; }
 .graph-page .titlebar { flex: none; flex-wrap: nowrap; }

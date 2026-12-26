@@ -295,7 +295,10 @@ impl App {
                 &view.note,
                 &view.outbound,
                 &view.inbound,
-            ] {
+            ]
+            .into_iter()
+            .chain(view.last_map.as_ref())
+            {
                 if let Panel::Done {
                     data: Some(data), ..
                 } = panel
@@ -571,6 +574,32 @@ async fn a_reply_for_the_previous_repository_or_folder_never_appears() {
         0,
         "temp folders left"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_seen_before_shows_its_last_map_while_it_is_asked_again() {
+    let fx = Fixture::new("last-map");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let one = app.loaded("one").await;
+    app.send(Cmd::Select("two".into()));
+    let two = app.loaded("two").await;
+    assert_eq!(two.last_map, None);
+
+    app.send(Cmd::Select("one".into()));
+    let back = app
+        .until("one again", |v| v.repo.as_deref() == Some("one"))
+        .await;
+    assert_eq!(back.last_map.as_ref(), Some(&one.map));
+    assert!(!matches!(back.map, Panel::Done { .. }), "{:?}", back.map);
+    // Left while its map is still on the way: nothing of it may show under the other.
+    app.until("asked again", |v| v.map == Panel::Loading).await;
+    app.send(Cmd::Select("two".into()));
+    let now = app.loaded("two").await;
+    assert_eq!(now.last_map, None);
+    app.assert_no_foreign_payload();
+    app.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

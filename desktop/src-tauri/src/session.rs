@@ -2,9 +2,10 @@
 //! The one owner of what the window shows (UI design, sections 3 and 4): one sidecar, one
 //! request in flight, one queue slot per panel, kill and restart on cancel, timeout, repo
 //! change or folder change. The window renders snapshots and keeps no results of its own,
-//! so a reply for an earlier selection has nowhere to appear.
+//! so a reply for an earlier selection has nowhere to appear. The one thing remembered is each
+//! project's last map, shown beside the panel that asks for the new one, never in its place.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -531,6 +532,8 @@ pub struct View {
     pub repo: Option<String>,
     pub status: Panel,
     pub map: Panel,
+    /// The map last shown for this project, while the one asked for is not there.
+    pub last_map: Option<Panel>,
     /// The folder depth the map is rolled up to, 1 to 4.
     pub depth: u8,
     pub query: Option<Query>,
@@ -835,6 +838,8 @@ struct Session<E: Fn(View)> {
     /// The note and list shown when the write ended: its outcome goes when they do.
     wrote_at: Option<(Option<String>, VaultQuery)>,
     lost: Option<LostMove>,
+    /// Each project's last listed map at the opening depth, by name. Memory only.
+    last_maps: HashMap<String, Panel>,
 }
 
 impl<E: Fn(View)> Session<E> {
@@ -849,6 +854,7 @@ impl<E: Fn(View)> Session<E> {
             repo: None,
             status: Panel::Idle,
             map: Panel::Idle,
+            last_map: None,
             depth: MAP_DEPTH,
             query: None,
             search: Panel::Idle,
@@ -913,11 +919,18 @@ impl<E: Fn(View)> Session<E> {
             reread: None,
             wrote_at: None,
             lost: None,
+            last_maps: HashMap::new(),
         }
     }
 
     fn publish(&mut self) {
         self.after_write();
+        // Only while a map is asked for and not there: `Idle` is not asked, `Done` is the new one.
+        self.view.last_map = match (&self.view.map, &self.view.repo) {
+            (Panel::Idle | Panel::Done { .. }, _) | (_, None) => None,
+            _ if self.view.depth != MAP_DEPTH => None,
+            (_, Some(repo)) => self.last_maps.get(repo).cloned(),
+        };
         self.view.seq += 1;
         let shown = self.info();
         self.view.tabs = self.tabs.iter().map(|t| t.info.clone()).collect();
@@ -1290,8 +1303,13 @@ impl<E: Fn(View)> Session<E> {
         self.go(screen).await;
     }
 
+    /// The map the window draws: the last one while the new one is not there.
+    fn map_on_screen(&self) -> &Panel {
+        self.view.last_map.as_ref().unwrap_or(&self.view.map)
+    }
+
     fn area_named(&self, list: u64, index: usize) -> Option<String> {
-        let data = Self::shown_data(&self.view.map, list)?;
+        let data = Self::shown_data(self.map_on_screen(), list)?;
         data["areas"].get(index)?["area"].as_str().map(String::from)
     }
 
@@ -1809,7 +1827,7 @@ impl<E: Fn(View)> Session<E> {
             Pick::Candidates => &self.view.detail,
             Pick::Callees => &self.view.callees,
             Pick::Changes => &self.view.changes,
-            Pick::Entries | Pick::Hubs => &self.view.map,
+            Pick::Entries | Pick::Hubs => self.map_on_screen(),
         };
         let Panel::Done {
             list: shown,
@@ -1987,6 +2005,7 @@ impl<E: Fn(View)> Session<E> {
 
     async fn open_folder(&mut self) {
         // Old results go first, so no snapshot pairs them with the new folder.
+        self.last_maps.clear();
         self.queue.clear();
         self.stop().await;
         self.view.repos.clear();
@@ -2996,6 +3015,7 @@ impl<E: Fn(View)> Session<E> {
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
+        let keeps = listed && data.is_some();
         let done = Panel::Done {
             list,
             at,
@@ -3003,6 +3023,13 @@ impl<E: Fn(View)> Session<E> {
             data,
             repair,
         };
+        if let (Target::Map, Some(repo)) = (target, &self.view.repo) {
+            if !keeps {
+                self.last_maps.remove(repo);
+            } else if self.view.depth == MAP_DEPTH {
+                self.last_maps.insert(repo.clone(), done.clone());
+            }
+        }
         self.set(target, done);
     }
 
@@ -3116,8 +3143,7 @@ mod tests {
         assert_eq!(area_selector(&bare), None);
     }
 
-    /// A session whose move of `Wiki/a.md` was never answered, at its read of the old path.
-    async fn after_a_lost_move() -> Session<fn(View)> {
+    fn bare() -> Session<fn(View)> {
         let config = Config {
             launch: Launch {
                 bin: "unused".into(),
@@ -3129,7 +3155,12 @@ mod tests {
             base: None,
             timeout: Duration::from_secs(1),
         };
-        let mut session: Session<fn(View)> = Session::new(config, |_| {});
+        Session::new(config, |_| {})
+    }
+
+    /// A session whose move of `Wiki/a.md` was never answered, at its read of the old path.
+    async fn after_a_lost_move() -> Session<fn(View)> {
+        let mut session = bare();
         session.view.screen = Screen::Vault;
         session.view.vault_path = Some("Wiki/b.md".into());
         session.remember(Screen::Vault, true);
@@ -3206,5 +3237,146 @@ mod tests {
             places.collect::<Vec<_>>(),
             [Some("Wiki/b.md"), Some("Wiki/a.md")]
         );
+    }
+
+    /// A session with two projects and no core: answers are handed to it.
+    fn two_projects() -> Session<fn(View)> {
+        let mut session = bare();
+        session.view.folder = FolderState::Ready;
+        session.view.repos = ["a", "b"]
+            .map(|name| Repo {
+                name: name.into(),
+                root: String::new(),
+            })
+            .into();
+        session
+    }
+
+    async fn select(session: &mut Session<fn(View)>, repo: &str) {
+        session.command(Cmd::Select(repo.into())).await;
+    }
+
+    async fn reply(session: &mut Session<fn(View)>, is_error: bool, payload: Value) {
+        session.queue.retain(|t| *t != Target::Map);
+        let answer = (is_error, payload.to_string());
+        session.finish(Target::Map, Ok(answer)).await;
+    }
+
+    async fn answer_map(session: &mut Session<fn(View)>, mark: &str) {
+        let payload = json!({ "snapshot": { "status": "fresh", "reasons": [] }, "mark": mark,
+            "areas": [{ "area": "src", "hubs": [],
+                "entry_points": [{ "path": "m.rs", "line": 1, "col": 2, "name": "main" }] }] });
+        reply(session, false, payload).await;
+    }
+
+    fn mark(panel: Option<&Panel>) -> Option<(&str, u64)> {
+        match panel? {
+            Panel::Done {
+                list,
+                data: Some(data),
+                ..
+            } => Some((data["mark"].as_str()?, *list)),
+            _ => None,
+        }
+    }
+
+    /// `a` was answered, then `b`, and `a` is asked for again.
+    async fn back_at_a() -> (Session<fn(View)>, u64) {
+        let mut session = two_projects();
+        select(&mut session, "a").await;
+        answer_map(&mut session, "A1").await;
+        let list = mark(Some(&session.view.map)).unwrap().1;
+        select(&mut session, "b").await;
+        assert_eq!(session.view.last_map, None, "nothing of a under b");
+        answer_map(&mut session, "B1").await;
+        select(&mut session, "a").await;
+        (session, list)
+    }
+
+    #[tokio::test]
+    async fn a_project_seen_before_shows_its_last_map_at_once() {
+        let (mut session, list) = back_at_a().await;
+        assert_eq!(session.view.map, Panel::Queued);
+        assert_eq!(session.view.status, Panel::Queued);
+        assert_eq!(mark(session.view.last_map.as_ref()), Some(("A1", list)));
+        answer_map(&mut session, "A2").await;
+        let now = mark(Some(&session.view.map)).unwrap();
+        assert!(now.0 == "A2" && now.1 > list, "{now:?}");
+        assert_eq!(session.view.last_map, None);
+    }
+
+    #[tokio::test]
+    async fn the_last_map_stays_beside_a_failed_refresh() {
+        let (mut session, list) = back_at_a().await;
+        session.time_out(Target::Map).await;
+        assert_eq!(session.view.map, Panel::TimedOut);
+        assert_eq!(mark(session.view.last_map.as_ref()), Some(("A1", list)));
+        session.finish(Target::Map, Err("gone".into())).await;
+        assert!(matches!(session.view.map, Panel::Failed { .. }));
+        assert_eq!(mark(session.view.last_map.as_ref()), Some(("A1", list)));
+    }
+
+    #[tokio::test]
+    async fn a_map_whose_index_is_gone_is_forgotten() {
+        let (mut session, _) = back_at_a().await;
+        let gone = json!({ "kind": "no_index", "message": "no index" });
+        reply(&mut session, true, gone).await;
+        assert!(matches!(session.view.map, Panel::Done { data: None, .. }));
+        assert_eq!(session.view.last_map, None);
+        select(&mut session, "b").await;
+        select(&mut session, "a").await;
+        assert_eq!(session.view.last_map, None);
+    }
+
+    #[tokio::test]
+    async fn the_last_map_is_of_the_same_depth_and_folder() {
+        let (mut session, list) = back_at_a().await;
+        answer_map(&mut session, "A2").await;
+        session.command(Cmd::SetDepth { depth: 2 }).await;
+        assert_eq!(session.view.map, Panel::Queued);
+        assert_eq!(session.view.last_map, None, "another depth");
+        answer_map(&mut session, "shallow").await;
+        // A project opens at the deepest rollup again.
+        select(&mut session, "b").await;
+        select(&mut session, "a").await;
+        let seen = mark(session.view.last_map.as_ref()).unwrap();
+        assert!(seen.0 == "A2" && seen.1 > list, "{seen:?}");
+        session.command(Cmd::Folder(Ok(None))).await;
+        session.view.folder = FolderState::Ready;
+        session.view.repos = vec![Repo {
+            name: "a".into(),
+            root: String::new(),
+        }];
+        select(&mut session, "a").await;
+        assert_eq!(session.view.map, Panel::Queued);
+        assert_eq!(session.view.last_map, None, "another folder");
+    }
+
+    #[tokio::test]
+    async fn rows_of_the_last_map_open() {
+        let (mut session, list) = back_at_a().await;
+        session.command(Cmd::SelectArea { list, index: 0 }).await;
+        assert_eq!(session.view.selected_area.as_deref(), Some("src"));
+        let open = Cmd::Open {
+            from: Pick::Entries,
+            list,
+            index: 0,
+        };
+        session.command(open).await;
+        assert_eq!(session.view.screen, Screen::Code);
+        assert_eq!(
+            session.selector,
+            Some(json!({ "path": "m.rs", "line": 1, "col": 2 }))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reload_keeps_the_map_on_screen_while_it_is_asked_again() {
+        let mut session = two_projects();
+        select(&mut session, "a").await;
+        answer_map(&mut session, "A1").await;
+        session.command(Cmd::Reload).await;
+        assert_eq!(session.view.map, Panel::Queued);
+        assert_eq!(mark(session.view.last_map.as_ref()).unwrap().0, "A1");
     }
 }

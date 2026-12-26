@@ -47,6 +47,8 @@ export interface View {
   repo: string | null;
   status: Panel;
   map: Panel;
+  /** The map last shown for this project, while the one asked for is not there. */
+  last_map: Panel | null;
   /** The folder depth the map is rolled up to, 1 to 4. */
   depth: number;
   query: { text: string; mode: "name" | "words" } | null;

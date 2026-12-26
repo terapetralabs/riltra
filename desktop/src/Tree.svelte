@@ -24,7 +24,9 @@
   const query = $derived(view.vault_query);
   const missing = $derived(view.vault_status.state === "failed" && view.vault_status.error === "vault_missing");
   // Where Overview lists no areas the tree says why, rather than showing none.
-  const map = $derived(listedMap(view.map) as any);
+  // The project's last map stands in while the one asked for is not there.
+  const shownMap = $derived(view.last_map ?? view.map);
+  const map = $derived(listedMap(shownMap) as any);
   const areas = $derived((map?.areas ?? []) as Area[]);
   const screens = [["overview", "Overview"], ["changes", "Changes"], ["knowledge", "Project records"]] as const;
   const plain = (path: string) => path.replace(/^\\\\\?\\/, "");
@@ -82,11 +84,11 @@
     () => newTab({ kind: "project", repo, screen }));
   const area = (index: number) => opens(
     () => {
-      if (view.map.state !== "done") return;
-      call("select_area", { list: view.map.list, index });
+      if (shownMap.state !== "done") return;
+      call("select_area", { list: shownMap.list, index });
       focusLater("#area-title");
     },
-    () => view.map.state === "done" && newTab({ kind: "area", list: view.map.list, index }));
+    () => shownMap.state === "done" && newTab({ kind: "area", list: shownMap.list, index }));
 </script>
 
 {#snippet folder(zone: string, panel: Panel, items: TreeRow[])}
@@ -209,6 +211,7 @@
                     <!-- This row goes when the areas arrive; focus stays on their fold. -->
                     <li><button class="v-item" {@attach projectRow(r.name, "overview", () => focusLater(`#areas-fold-${at}`))}>Open this project to list areas</button></li>
                   {:else if map}
+                    {#if view.last_map}<li class="muted v-small">{statusWords(view.map)}</li>{/if}
                     {#each areas as a, i (a.area)}
                       <li><button class="v-item" aria-pressed={view.screen === "overview" && view.selected_area === a.area} {@attach area(i)}><bdi>{a.area}</bdi></button></li>
                     {/each}

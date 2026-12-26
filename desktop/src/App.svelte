@@ -59,8 +59,8 @@
   let graph = $state(freshUi());
   const show = (next: View | null) => {
     if (next && (!view || next.seq > view.seq)) {
-      if (view && (next.repo !== view.repo || next.folder_path !== view.folder_path)) graph = freshUi();
-      const map = listedMap(next.map);
+      if (view && (next.repo !== view.repo || next.folder_path !== view.folder_path)) graph = { ...freshUi(), recalled: !!next.last_map };
+      const map = listedMap(next.last_map ?? next.map);
       if (map) Object.assign(graph, prune(graph.selected, graph.hidden, map));
       if (view && next.repo !== view.repo) notice = projectChange(view.repo, next.repo) ?? "";
       if (view && next.location_generation !== view.location_generation) {
@@ -234,9 +234,11 @@
   listen<string>("problem", (e) => (problem = e.payload));
 
   const screen = $derived(view?.screen ?? "overview");
+  // What the pages draw: the project's last map while the one asked for is not there.
+  const shownMap = $derived(view?.last_map ?? view?.map);
   // The map as a graph is what the page shows.
   const graphView = $derived(!!view && !draft && view.folder.state === "ready" && !!view.repo && screen === "overview" &&
-    !!listedMap(view.map) && graph.view === "graph" && !view.selected_area);
+    !!shownMap && !!listedMap(shownMap) && graph.view === "graph" && !view.selected_area);
   // The Knowledge view's filters; the other views keep theirs.
   let filters = $state<NoteFilters>({ kind: null, archived: false, superseded: false, retracted: false });
   let lastHistoryMove = 0;
@@ -429,6 +431,7 @@
       ? `Definition ${view.detail.state === "done" ? (view.detail.data?.anchors?.[0]?.status ?? "") : view.detail.state}.`
       : view.search.state === "done" ? `${view.search.data?.total ?? 0} results.` : `Search ${view.search.state}.`;
     if (draft) return saving ? "Saving." : refused || (saved ? "Saved." : "");
+    const old = view.last_map ? ` Overview: ${statusWords(view.map)}.` : "";
     if (vault) {
       const note = view.vault_note;
       if (view.vault_path) {
@@ -446,7 +449,7 @@
       ? ""
       : view.notes.state === "done" ? (notesEmpty(view.notes.data, view.note_query) ?? `${view.notes.data.pagination.total} notes.`)
       : view.notes.state === "failed" ? (noteError(view.notes.error) ?? "Notes failed.") : `Notes ${view.notes.state}.`;
-    return `Data folder ${view.folder.state}. ${view.repo ? `${view.repo}: ${status}.` : "No repository selected."} ${code}${found}`;
+    return `Data folder ${view.folder.state}. ${view.repo ? `${view.repo}: ${status}.` : "No repository selected."}${old} ${code}${found}`;
   });
 </script>
 
@@ -493,6 +496,21 @@
     <button id="use-default" onclick={() => call("use_default")}>Use default</button>
     <button id="retry" onclick={() => call("retry")}>Retry</button>
   </section>
+{/snippet}
+
+<!-- The map that is asked for and not there: alone, or beside the last one. -->
+{#snippet mapState()}
+  {#if view?.map.state === "failed"}
+    <p id="map-state" class="err">{view.map.error}: {view.map.message}</p>
+    <button onclick={() => call("reload")}>Retry</button>
+  {:else if view}
+    <p id="map-state">Overview: {words[view.map.state] ?? view.map.state}</p>
+    {#if busy(view.map)}
+      <button id="cancel-map" onclick={() => call("cancel", { target: "map" })}>Cancel</button>
+    {:else}
+      <button onclick={() => call("reload")}>Retry</button>
+    {/if}
+  {/if}
 {/snippet}
 
 <dialog bind:this={settingsDialog} id="settings-dialog" aria-labelledby="folder-title" onclose={() => (settings = false)}>
@@ -642,22 +660,14 @@
         {#key view.repo}<Changes {view} {call} {copy} open={openTouched} />{/key}
       {:else if screen === "knowledge"}
         {#key view.repo}<Knowledge {view} {call} {copy} {filters} {filter} {toDefinition} say={(message) => (problem = message)} />{/key}
-      {:else if view.map.state === "done"}
-        {#if listedMap(view.map)}
-          {#key view.repo}<Overview map={view.map.data} list={view.map.list} chosen={view.selected_area} depth={view.depth} bind:ui={graph} {call} />{/key}
+      {:else if shownMap?.state === "done"}
+        {#if listedMap(shownMap)}
+          {#key view.repo}<Overview map={shownMap.data} list={shownMap.list} chosen={view.selected_area} depth={view.depth} bind:ui={graph} {call} asking={view.last_map ? mapState : undefined} />{/key}
         {:else}
-          <p id="map-state">Map unavailable. {indexWords(view.map.index)}</p>
+          <p id="map-state">Map unavailable. {indexWords(shownMap.index)}</p>
         {/if}
-      {:else if view.map.state === "failed"}
-        <p id="map-state" class="err">{view.map.error}: {view.map.message}</p>
-        <button onclick={() => call("reload")}>Retry</button>
       {:else}
-        <p id="map-state">Overview: {words[view.map.state] ?? view.map.state}</p>
-        {#if busy(view.map)}
-          <button id="cancel-map" onclick={() => call("cancel", { target: "map" })}>Cancel</button>
-        {:else}
-          <button onclick={() => call("reload")}>Retry</button>
-        {/if}
+        {@render mapState()}
       {/if}
     {/if}
   </main>

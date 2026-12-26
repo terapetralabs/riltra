@@ -355,7 +355,7 @@
       return d;
     });
     pull = null;
-    if (first && !known.length && !still) born = performance.now();
+    if (first && !known.length && !still && !own.recalled) born = performance.now();
     changed();
   }
   $effect(() => {

@@ -7,6 +7,8 @@ export interface Filters { hidden: Set<string>; calls: boolean; references: bool
 /** What the window keeps of the Graph view while one project is open. */
 export interface GraphUi extends Filters {
   view: "list" | "graph"; selected: string | null; refocus: boolean;
+  /** This visit opened on a remembered map: the dots do not start out from the middle. */
+  recalled: boolean;
   /** Where the reader left the view; `null` follows the layout. `frame` says which report it was set on. */
   camera: Camera | null; frame: string; places: Map<string, { x: number; y: number }>;
   /** The window size the places were made for. */
@@ -17,7 +19,7 @@ export interface GraphUi extends Filters {
   panel: boolean; filter: boolean; legend: boolean;
 }
 export const freshUi = (): GraphUi => ({
-  view: "list", selected: null, refocus: false, camera: null, frame: "", places: new Map(), sized: "", before: null,
+  view: "list", selected: null, refocus: false, recalled: false, camera: null, frame: "", places: new Map(), sized: "", before: null,
   panel: false, filter: false, legend: false,
   hidden: new Set(), calls: true, references: true, candidates: false, search: "",
 });

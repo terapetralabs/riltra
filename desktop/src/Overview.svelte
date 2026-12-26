@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import Graph from "./Graph.svelte";
   import { model, type GraphUi } from "./graph";
   import { canOpen, opens } from "./nav";
@@ -8,13 +9,15 @@
   import { focusLater } from "./words";
 
   // One `riltra_project_map` payload: shown as it came, in backend order.
-  let { map, list, chosen, depth, ui = $bindable(), call }: {
+  let { map, list, chosen, depth, ui = $bindable(), call, asking }: {
     map: any;
     list: number;
     chosen: string | null;
     depth: number;
     ui: GraphUi;
     call: (command: string, args?: Record<string, unknown>) => void;
+    /** Set while this map is the last one: how the new one is coming along. */
+    asking?: Snippet;
   } = $props();
   const areas = $derived(map.areas as Area[]);
   const area = $derived(areas.find((a) => a.area === chosen) ?? null);
@@ -56,6 +59,14 @@
   {#if leftOut}<p class="warn" class:when-closed={middle}>{leftOut}</p>{/if}
 {/snippet}
 
+{#snippet title()}
+  <div class="titlebar">
+    <h2 id="areas-title" tabindex="-1">Overview</h2>
+    {#if asking}<div class="asking">{@render asking()}</div>{/if}
+    {@render views()}
+  </div>
+{/snippet}
+
 {#snippet entry(e: Area["entry_points"][number])}
   <span>{e.name ?? ""} {e.path}{e.line === null ? "" : `:${e.line}`}</span><span class="muted">{e.basis}</span>
 {/snippet}
@@ -74,6 +85,7 @@
   {#if area}
     <section id="area-view" class="col middle" aria-label="Area">
       {@render partial(true)}
+      {#if asking}<div class="asking">{@render asking()}</div>{/if}
       <h2 class="mono" id="area-title" tabindex="-1">{area.area}</h2>
       <p class="muted">{area.languages.join(", ")}</p>
 
@@ -97,12 +109,12 @@
     </section>
   {:else if drawn}
     <section aria-labelledby="areas-title" class="graph-page col middle">
-      <div class="titlebar"><h2 id="areas-title" tabindex="-1">Overview</h2>{@render views()}</div>
+      {@render title()}
       <Graph {map} {list} {drawn} {depth} bind:ui {call} />
     </section>
   {:else}
     <section aria-labelledby="areas-title" class="areas results col middle">
-      <div class="titlebar"><h2 id="areas-title" tabindex="-1">Overview</h2>{@render views()}</div>
+      {@render title()}
       {@render partial(true)}
       <p class="muted">{map.grouping.note}</p>
       {#if areas.length === 0}

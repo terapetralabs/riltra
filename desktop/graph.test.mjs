@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clearLines, EMPTY_TEXT, fit, groupOf, labelOf, model, notices, prune, separate, zoomAt } from "./src/graph.ts";
+import {
+  clearLines, drawFrom, drift, easeCamera, EMPTY_TEXT, fit, fitCamera, groupOf, labelUp, model, notices,
+  placeLabels, prune, separate, shortLabels, zoomAt, zoomCamera,
+} from "./src/graph.ts";
 
 const filters = (change = {}) => ({
   hidden: new Set(),
@@ -24,19 +27,15 @@ const report = (areas, links = [], candidates = [], change = {}) => ({
 const line = (a, b, weight, toA, toB) => ({ a, b, weight, toA, toB, candidate: false });
 const dashed = (a, b) => ({ a, b, weight: 0, toA: false, toB: false, candidate: true });
 
-test("group is the parent folder and label the last two segments", () => {
+test("group is the parent folder", () => {
   assert.equal(groupOf("crates/cli/src"), "crates/cli");
-  assert.equal(labelOf("crates/cli/src"), "cli/src");
-  for (const one of [".", "tools"]) {
-    assert.equal(groupOf(one), one);
-    assert.equal(labelOf(one), one);
-  }
+  for (const one of [".", "tools"]) assert.equal(groupOf(one), one);
 });
 
 test("nodes follow the report, groups go by size then name", () => {
   const got = model(report(["z/one", "app/ui", "app/core", "lib/x"]), filters());
   assert.deepEqual(got.nodes.map((n) => n.id), ["z/one", "app/ui", "app/core", "lib/x"]);
-  assert.deepEqual(got.nodes[1], { id: "app/ui", label: "app/ui", group: "app", definitions: 1, match: true });
+  assert.deepEqual(got.nodes[1], { id: "app/ui", label: "ui", group: "app", definitions: 1, match: true });
   assert.deepEqual(got.groups, ["app", "lib", "z"]);
 });
 
@@ -205,4 +204,67 @@ test("a dot does not sit on a line it is no end of", () => {
   assert.ok(Math.abs(on.y) >= 17, JSON.stringify(on));
   // The ends stay, and beyond an end there is no line to keep clear of.
   assert.deepEqual([a, b, past].map((d) => [d.x, d.y]), [[0, 0], [200, 0], [300, 0]]);
+});
+
+test("fitCamera centres the points and caps the scale", () => {
+  assert.deepEqual(fitCamera([{ x: 0, y: 0 }, { x: 200, y: 100 }], 560, 420), { x: 80, y: 110, k: 2 });
+  assert.deepEqual(fitCamera([], 560, 420), { x: 280, y: 210, k: 1 });
+});
+
+test("fitCamera of a canvas that has no size yet is still finite", () => {
+  const camera = fitCamera([{ x: 1, y: 1 }], 0, 0);
+  assert.ok(camera.k >= 0.1 && Number.isFinite(camera.x) && Number.isFinite(camera.y), JSON.stringify(camera));
+});
+
+test("zoomCamera keeps the point under the pointer", () => {
+  assert.deepEqual(zoomCamera({ x: 0, y: 0, k: 1 }, 100, 50, 2), { x: -100, y: -50, k: 2 });
+});
+
+test("zoomCamera stops at its limits without moving that point", () => {
+  assert.deepEqual(zoomCamera({ x: 0, y: 0, k: 1 }, 100, 50, 1000), { x: -400, y: -200, k: 5 });
+  assert.deepEqual(zoomCamera({ x: 0, y: 0, k: 1 }, 100, 50, 0.0001), { x: 90, y: 45, k: 0.1 });
+});
+
+test("easeCamera approaches and then lands", () => {
+  const to = { x: 100, y: 0, k: 1 };
+  const step = easeCamera({ x: 0, y: 0, k: 1 }, to, 1 / 60);
+  assert.ok(step.x > 10 && step.x < 25);
+  assert.equal(easeCamera({ x: 99.8, y: 0, k: 1 }, to, 1 / 60), to);
+});
+
+test("shortLabels takes the shortest ending that is one folder only", () => {
+  assert.deepEqual(shortLabels(["crates/cli/src", "desktop/src", "desktop/e2e"]), ["cli/src", "desktop/src", "e2e"]);
+  assert.deepEqual(shortLabels([".a/x/scripts", ".b/x/scripts"]), [".a/x/scripts", ".b/x/scripts"]);
+  assert.deepEqual(shortLabels(["src", "cli/src"]), ["src", "cli/src"]);
+});
+
+test("hiding a group does not rename what is left", () => {
+  const got = model(report(["a/src", "b/src"]), filters({ hidden: new Set(["a"]) }));
+  assert.deepEqual(got.nodes.map((n) => n.label), ["b/src"]);
+});
+
+test("placeLabels hides an overlapping label unless it is forced", () => {
+  const a = { id: "a", x: 0, y: 0, r: 5, w: 40, up: false, force: false };
+  assert.deepEqual([...placeLabels([a, { ...a, id: "b", x: 10 }])], ["a"]);
+  assert.deepEqual([...placeLabels([a, { ...a, id: "b", x: 10, force: true }])], ["a", "b"]);
+});
+
+test("labelUp when most lines arrive from below", () => {
+  assert.equal(labelUp(0, [10, 20]), true);
+  assert.equal(labelUp(0, [-10]), false);
+  assert.equal(labelUp(0, []), false);
+});
+
+test("drift stays within its reach", () => {
+  assert.deepEqual(drift(0, 0), { dx: 0, dy: 2.6 });
+  for (const t of [500, 4000, 90000]) assert.ok(Math.abs(drift(1.7, t).dx) <= 2.6);
+});
+
+test("drawFrom starts at the caller and never draws a guess", () => {
+  const line = { a: "a", b: "b", weight: 1, toA: false, toB: true, candidate: false };
+  assert.equal(drawFrom(line, "b"), "a");
+  assert.equal(drawFrom({ ...line, toA: true, toB: false }, "a"), "b");
+  assert.equal(drawFrom({ ...line, toA: true }, "b"), "b");
+  assert.equal(drawFrom({ ...line, candidate: true }, "a"), null);
+  assert.equal(drawFrom(line, "z"), null);
 });

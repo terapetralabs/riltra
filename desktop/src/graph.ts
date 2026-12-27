@@ -19,7 +19,7 @@ export interface GraphUi extends Filters {
   panel: boolean; filter: boolean; legend: boolean;
 }
 export const freshUi = (): GraphUi => ({
-  view: "list", selected: null, refocus: false, recalled: false, camera: null, frame: "", places: new Map(), sized: "", before: null,
+  view: "graph", selected: null, refocus: false, recalled: false, camera: null, frame: "", places: new Map(), sized: "", before: null,
   panel: false, filter: false, legend: false,
   hidden: new Set(), calls: true, references: true, candidates: false, search: "",
 });
@@ -474,3 +474,7 @@ export function hitRadius(dot: Spot, dots: Spot[]): number {
   return dots.reduce((most, d) => (d === dot ? most
     : Math.max(dot.r, Math.min(most, Math.hypot(d.x - dot.x, d.y - dot.y) - d.r - 2 * DRIFT))), dot.r + 9);
 }
+
+/** Resting dots float only with animation on, for a reader who can see it and is there. */
+export const floats = (still: boolean, hidden: boolean, focused: boolean, rested: boolean): boolean =>
+  !still && !hidden && focused && !rested;

@@ -159,10 +159,12 @@ c.close()
 
     # --- graph proof ----------------------------------------------------------------------
     Select-Repo 'chg'
+    Show-List
     $mapped = Wait-Until { if (Page-Eval "!!document.querySelector('.areas .row')") { $true } } 20
     Check 'control, proof : a healthy index shows no proof notice' ($mapped -and -not (Page-Eval "!!document.getElementById('proof-strip')"))
     Select-Repo 'proof'
     Check 'proof : the window says why relations are withheld' ([bool](Wait-Until { if ((Proof-Text) -match 'do not pass the current graph-proof check') { $true } })) (Proof-Text)
+    Show-List
     $rows = Page-Eval "[...document.querySelectorAll('.areas .row')].map(r => r.innerText).join(' / ')"
     Check 'proof : areas stay listed, without relation counts' ($rows -match 'src' -and $rows -match 'definitions' -and $rows -notmatch 'proven in') ($rows -replace '\s+', ' ')
     Page-Eval "document.querySelector('.areas .row').click(); true" | Out-Null
@@ -220,6 +222,7 @@ c.close()
     $link = @($map.candidate_links)[0]
     Check 'control, candidates : the report holds a name-match link' ($null -ne $link) "$($link.from) -> $($link.to)"
     Select-Repo 'cand'
+    Show-List
     $null = Wait-Until { if (Page-Eval "!!document.querySelector('.areas .row[data-area=""$($link.from)""]')") { $true } } 20
     Page-Eval "document.querySelector('.areas .row[data-area=""$($link.from)""]').click(); true" | Out-Null
     Side-Tab 'connections'

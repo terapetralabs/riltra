@@ -1,7 +1,7 @@
 # Riltra Desktop (Windows x64)
 
 A window over the bundled `riltra mcp`: data folder → repository → index status →
-Overview as a list or a graph of the code areas, and Code: search a definition by name or
+Overview as a graph or a list of the code areas, and Code: search a definition by name or
 words → choose among candidates when the backend says ambiguous → source and evidence →
 relationships and impact; and Project records: search notes by text or evidence path → read
 one, its evidence, relations and code binding; and Notes: browse the vault's Markdown notes by
@@ -103,6 +103,9 @@ refuses until you do.
 
 ## Overview graph
 
+Overview opens on `Graph`; `List` shows the same report as rows, and the choice is kept until
+the project changes.
+
 `Graph` draws the areas of the report as dots and its relations as lines: proven relations
 solid, name-match candidates dashed and only when asked for under `Filter`. It fills the page;
 where a dot sits is layout, not information. A click or Space on a dot opens a card with the
@@ -112,11 +115,14 @@ would overlap are left out until a closer zoom, hover or focus. What the report 
 listed under `Report notices`, and a withheld graph proof is said as withheld, never as zero.
 
 Pointing at a dot (or picking it, or reaching it with the keyboard) fades what is not linked
-to it, grows the dot and its label, and leaves every other label where it was. With reduced
-motion the fade stays and the growing is immediate.
+to it, grows the dot and its label, and leaves every other label where it was. With animation
+off both are immediate.
 
-The layout takes the shape of the window. Motion follows the system's animation setting: with
-reduced motion nothing moves by itself. Otherwise dots spread in when the view first opens, a
+The layout takes the shape of the window. `Animation` in Settings is on until it is turned off,
+whatever the system's animation setting says; turning it off spares the processor on a slower
+device. The choice is kept in `animation.txt` in the app's data folder, apart from the folder
+choice. With animation off nothing moves or fades. With it on, dots spread in when the view
+first opens, a
 line under the pointer is drawn from the caller, the camera glides to a picked dot or a search
 hit, neighbours follow a dragged dot, and resting dots float while the window has focus. After
 10 seconds without input they stop where they are, to spare the processor, and float on from

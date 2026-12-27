@@ -54,7 +54,7 @@ test("an unknown command is held", () => {
 });
 
 test("the editor commands are not held", () => {
-  for (const command of ["set_dirty", "vault_show", "vault_tree", "show_map", "again", "cancel", "reload"]) {
+  for (const command of ["set_dirty", "vault_show", "vault_tree", "show_map", "again", "cancel", "reload", "set_animation"]) {
     assert.equal(held(command, {}, changed()), false, command);
     assert.equal(keeps(command, {}), true, command);
   }

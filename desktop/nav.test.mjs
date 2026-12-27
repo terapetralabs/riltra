@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { canOpen, closesSettings, crumbs, detailsShown, folderCardShown, formKey, headingWait, opens, overlays, panelAfterMove, panelShown, projectChange, setPanel, wantsTab } from "./src/nav.ts";
 
@@ -171,4 +172,12 @@ test("the graph shows the panel only when asked", () => {
   assert.equal(detailsShown(true, true, false), true);
   assert.equal(detailsShown(false, false, true), true);
   assert.equal(detailsShown(false, true, false), false);
+});
+
+test("the style sheet goes by the switch alone, and off leaves nothing moving", () => {
+  const css = readFileSync(new URL("./src/app.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /@media[^{]*prefers-reduced-motion/);
+  // One rule for "off", with no exception for fades. `:where` adds no weight.
+  const rules = [...css.matchAll(/^.*data-motion="off".*\{([^}]*)\}/gm)].map((m) => m[1].trim());
+  assert.deepEqual(rules, ["animation: none !important; transition: none !important;"]);
 });

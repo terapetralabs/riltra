@@ -145,6 +145,8 @@ function Select-Repo($name, $screen = 'overview') {
 }
 $ActiveJs = "(document.querySelector('#tree .v-project[aria-current] bdi')?.textContent ?? '')"
 $ProjectsJs = "[...document.querySelectorAll('#tree .v-project bdi')].map(e => e.textContent).join(',')"
+# Overview opens as a graph: a step that reads the list chooses it first.
+function Show-List { $null = Wait-Until { Page-Eval "(() => { const b = document.getElementById('view-list'); b?.click(); return !!b })()" } }
 function Active-Repo { Page-Eval $ActiveJs }
 function Repo-Options { Page-Eval $ProjectsJs }
 # Record every state the page ever renders from now on: active project, the projects
@@ -434,6 +436,14 @@ try {
     Check 'missing folder : no sidecar started' ($side.Count -eq 0)
     Shot '1-missing-folder'
 
+    # The Animation switch: on at a first start, whatever Windows says. It is switched off
+    # here, so that nothing later is judged or shot mid-motion.
+    Check 'animation : on at the first start' ((Page-Eval 'document.documentElement.dataset.motion') -eq 'on')
+    Open-Settings
+    Click 'animation'
+    Check 'animation : the switch turns it off' ([bool](Wait-Until { if ((Page-Eval "document.getElementById('animation').getAttribute('aria-checked') + ' ' + document.documentElement.dataset.motion") -eq 'false off') { $true } } 5))
+    Close-Settings
+
     Open-Settings
     Click 'use-default'
     Check 'settings : the dialog closes itself when the folder becomes ready' ([bool](Wait-Until { if (-not (Expanded) -and (Repo-Options) -eq 'three') { $true } })) (Repo-Options)
@@ -480,6 +490,7 @@ try {
 
     Select-Repo 'one'
     Check 'overview : status is shown' (Wait-Index 'Index: (fresh|stale)') (Index-Text)
+    Show-List
     $areas = Wait-Until { $n = Page-Eval "document.querySelectorAll('.areas .row').length"; if ($n -gt 0) { $n } }
     Check 'overview : areas listed' ($areas -ge 2) "$areas areas"
     Page-Eval "document.querySelector('.areas .row').click(); true" | Out-Null
@@ -495,7 +506,7 @@ try {
     Watch-Page
     $t = Get-Date
     Select-Repo 'one'
-    Check 'repo switch : the new repository answers without waiting' ([bool](Wait-Until { if ((Index-Text) -match 'Index: (fresh|stale)' -and (Page-Eval "document.querySelectorAll('.areas .row').length") -gt 0) { $true } } 15)) ("{0:N1}s" -f ((Get-Date) - $t).TotalSeconds)
+    Check 'repo switch : the new repository answers without waiting' ([bool](Wait-Until { if ((Index-Text) -match 'Index: (fresh|stale)' -and (Page-Eval "document.getElementById('view-list')?.click(); document.querySelectorAll('.areas .row').length") -gt 0) { $true } } 15)) ("{0:N1}s" -f ((Get-Date) - $t).TotalSeconds)
     Check 'repo switch : old sidecar and git stopped' (-not (Alive $procs)) (($procs.ProcessId) -join ',')
     Start-Sleep -Seconds 4
     $seen = Seen
@@ -544,6 +555,7 @@ try {
     # --- 5. restart: saved choice, then default -------------------------------------------------
     $app = Start-App $other
     Check 'restart : the saved choice wins over the inherited variable' ([bool](Wait-Until { if ((Repo-Options) -eq 'bare,new,old,one,two') { $true } }))
+    Check 'animation : still off after a restart' ([bool](Wait-Until { if ((Page-Eval 'document.documentElement.dataset.motion') -eq 'off') { $true } } 5))
     Close-App $app
     Remove-Item (Join-Path $data 'preference.json')
     # The default is under %APPDATA%: point that at the fixtures, not at the real profile.

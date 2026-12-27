@@ -4202,8 +4202,12 @@ async fn the_notes_row_shows_the_list_instead_of_the_note() {
 
     // On the list already: nothing to do.
     app.send(Cmd::Navigate(Screen::Vault));
+    // The project status that going back to Code asked for can still be on its way.
     app.until("notes again", |v| {
-        v.screen == Screen::Vault && answered(&v.vault_list) && answered(&v.vault_status)
+        v.screen == Screen::Vault
+            && answered(&v.status)
+            && answered(&v.vault_list)
+            && answered(&v.vault_status)
     })
     .await;
     app.send(Cmd::Navigate(Screen::Vault));

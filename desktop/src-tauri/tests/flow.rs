@@ -144,6 +144,27 @@ impl Fixture {
         }
     }
 
+    /// Commit what a test added to a repository.
+    fn commit(&self, repo: &str) {
+        for args in [
+            &["add", "-A"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-qm",
+                "more",
+            ],
+        ] {
+            ok(Command::new(real_git())
+                .arg("-C")
+                .arg(self.path(repo))
+                .args(args));
+        }
+    }
+
     fn riltra(&self, home: &str, args: &[&str]) {
         ok(Command::new(core())
             .args(args)
@@ -5175,7 +5196,7 @@ async fn two_depth_changes_show_only_the_last() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_repo_switch_returns_to_depth_4() {
+async fn each_project_keeps_the_depth_chosen_for_it() {
     let fx = Fixture::new("depth-switch");
     let (mut app, _) = App::on_one(&fx).await;
     app.send(Cmd::SetDepth { depth: 2 });
@@ -5183,9 +5204,10 @@ async fn a_repo_switch_returns_to_depth_4() {
     app.send(Cmd::Select("two".into()));
     let v = app.loaded("two").await;
     assert_eq!((v.depth, grouped_at(&v.map)), (4, 4));
-    // Another data folder leaves the project too.
-    app.send(Cmd::SetDepth { depth: 2 });
-    app.mapped_at(2).await;
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    assert_eq!((v.depth, grouped_at(&v.map)), (2, 2));
+    // Another data folder forgets the depths.
     app.send(Cmd::Folder(Ok(Some(fx.path("other")))));
     let v = app
         .until("the other folder", |v| {
@@ -5193,6 +5215,47 @@ async fn a_repo_switch_returns_to_depth_4() {
         })
         .await;
     assert_eq!(v.depth, 4);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_map_with_cut_folders_opens_at_depth_2() {
+    let fx = Fixture::new("depth-cut");
+    // More folders at depth 4 than the core lists, and one folder at depth 2.
+    for n in 0..60 {
+        let dir = fx.path(&format!("one/p/q/d{n:02}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x.rs"), "fn x() {}\n").unwrap();
+    }
+    fx.commit("one");
+    fx.riltra("home", &["index", "--repo", "one"]);
+    let (mut app, v) = App::on_one(&fx).await;
+    assert_eq!((v.depth, grouped_at(&v.map)), (2, 2));
+    app.send(Cmd::Reload);
+    app.until("the reload asked", |v| v.map == Panel::Queued)
+        .await;
+    let v = app.mapped_at(2).await;
+    assert_eq!(v.depth, 2);
+    // No snapshot shows a map of another depth than the one it names: the cut map never
+    // reaches the window.
+    for view in &app.seen {
+        for panel in [Some(&view.map), view.last_map.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if matches!(panel, Panel::Done { .. }) {
+                assert_eq!(grouped_at(panel), u64::from(view.depth), "{view:?}");
+            }
+        }
+    }
+    // By hand, depth 4 is shown as the core cuts it, and kept.
+    app.send(Cmd::SetDepth { depth: 4 });
+    let v = app.mapped_at(4).await;
+    assert!(done(&v.map).1["omissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["section"] == "areas" && o["reason"] == "item_limit"));
     app.stop().await;
 }
 
@@ -5225,23 +5288,7 @@ async fn an_area_the_new_map_lacks_is_no_longer_picked() {
     // A folder that depth 1 folds into its parent.
     std::fs::create_dir_all(fx.path("one/deep/inner")).unwrap();
     std::fs::write(fx.path("one/deep/inner/x.rs"), "fn x() {}\n").unwrap();
-    for args in [
-        &["add", "-A"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "commit",
-            "-qm",
-            "deep",
-        ],
-    ] {
-        ok(Command::new(real_git())
-            .arg("-C")
-            .arg(fx.path("one"))
-            .args(args));
-    }
+    fx.commit("one");
     fx.riltra("home", &["index", "--repo", "one"]);
     let (mut app, v) = App::on_one(&fx).await;
     let pick = |v: &View, name: &str| {

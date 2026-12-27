@@ -698,6 +698,13 @@
       if (aim) own.camera = aim;
     };
   });
+  // A depth whose map is remembered swaps in place: the control never left, so a later
+  // visit owes it no focus.
+  const level = $derived(depth);
+  $effect(() => {
+    level;
+    ui.refocus = false;
+  });
 </script>
 
 <!-- A window left alone, or without input for a while, stops floating; a hidden one jumps to the

@@ -466,6 +466,8 @@ const ZONES: [&str; 3] = ["Scratch", "Workspace", "Wiki"];
 
 /// The map depth a project opens at, the core's deepest rollup offered here.
 const MAP_DEPTH: u8 = 4;
+/// The depth used instead when the core cut folders from the first map of a project.
+const FALLBACK_DEPTH: u8 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
@@ -838,8 +840,11 @@ struct Session<E: Fn(View)> {
     /// The note and list shown when the write ended: its outcome goes when they do.
     wrote_at: Option<(Option<String>, VaultQuery)>,
     lost: Option<LostMove>,
-    /// Each project's last listed map at the opening depth, by name. Memory only.
-    last_maps: HashMap<String, Panel>,
+    /// The depth of each project, by name: settled by its first map, or chosen by hand.
+    /// Memory only.
+    depths: HashMap<String, u8>,
+    /// Each project's last listed map of each depth. Memory only.
+    last_maps: HashMap<(String, u8), Panel>,
 }
 
 impl<E: Fn(View)> Session<E> {
@@ -919,6 +924,7 @@ impl<E: Fn(View)> Session<E> {
             reread: None,
             wrote_at: None,
             lost: None,
+            depths: HashMap::new(),
             last_maps: HashMap::new(),
         }
     }
@@ -928,8 +934,10 @@ impl<E: Fn(View)> Session<E> {
         // Only while a map is asked for and not there: `Idle` is not asked, `Done` is the new one.
         self.view.last_map = match (&self.view.map, &self.view.repo) {
             (Panel::Idle | Panel::Done { .. }, _) | (_, None) => None,
-            _ if self.view.depth != MAP_DEPTH => None,
-            (_, Some(repo)) => self.last_maps.get(repo).cloned(),
+            (_, Some(repo)) => self
+                .last_maps
+                .get(&(repo.clone(), self.view.depth))
+                .cloned(),
         };
         self.view.seq += 1;
         let shown = self.info();
@@ -1250,9 +1258,14 @@ impl<E: Fn(View)> Session<E> {
     /// Leave the project on screen for another and ask what every screen of it shows.
     async fn switch_repo(&mut self, name: String) {
         self.leave_repo().await;
-        self.view.repo = Some(name);
+        self.enter_repo(name);
         self.enqueue(Target::Status);
         self.enqueue(Target::Map);
+    }
+
+    fn enter_repo(&mut self, name: String) {
+        self.view.depth = self.depths.get(&name).copied().unwrap_or(MAP_DEPTH);
+        self.view.repo = Some(name);
     }
 
     /// Whether the tree has a row for this screen of this project.
@@ -1375,7 +1388,7 @@ impl<E: Fn(View)> Session<E> {
         };
         if let Some(repo) = project.filter(|r| self.view.repo.as_ref() != Some(r)) {
             self.leave_repo().await;
-            self.view.repo = Some(repo);
+            self.enter_repo(repo);
         }
         self.stash();
         self.active += 1;
@@ -1960,8 +1973,6 @@ impl<E: Fn(View)> Session<E> {
         });
         history.retain(|l| l.screen == Screen::Vault);
         self.forget();
-        // Not in `forget`: a new tab of the same project keeps its depth.
-        self.view.depth = MAP_DEPTH;
         self.leave_tabs();
         self.definition_position = kept.checked_sub(1);
         self.view.can_go_back = kept > 1;
@@ -2005,6 +2016,7 @@ impl<E: Fn(View)> Session<E> {
 
     async fn open_folder(&mut self) {
         // Old results go first, so no snapshot pairs them with the new folder.
+        self.depths.clear();
         self.last_maps.clear();
         self.queue.clear();
         self.stop().await;
@@ -2198,7 +2210,8 @@ impl<E: Fn(View)> Session<E> {
             }
             Cmd::SetDepth { depth } => {
                 let asks = (1..=MAP_DEPTH).contains(&depth) && depth != self.view.depth;
-                if asks && self.view.repo.is_some() {
+                if let (true, Some(repo)) = (asks, &self.view.repo) {
+                    self.depths.insert(repo.clone(), depth);
                     self.view.depth = depth;
                     // A map of the old depth, on screen or on its way, is not shown.
                     self.drop_panels(&[Target::Map]).await;
@@ -2997,11 +3010,30 @@ impl<E: Fn(View)> Session<E> {
         data: Option<Value>,
         repair: Option<Repair>,
     ) {
-        // A new depth or a reload may leave the picked folder out of the report.
         let listed = matches!(
             index,
             IndexState::Fresh | IndexState::Stale { .. } | IndexState::Unknown { .. }
         );
+        let keeps = listed && data.is_some();
+        // The first map of a project settles its depth: a map whose folders the core cut is
+        // not shown, and the fallback depth is asked instead.
+        if target == Target::Map && keeps {
+            let new = self.view.repo.clone();
+            if let Some(repo) = new.filter(|r| !self.depths.contains_key(r)) {
+                let omissions = data.as_ref().and_then(|d| d["omissions"].as_array());
+                let cut = omissions.is_some_and(|all| {
+                    all.iter()
+                        .any(|o| o["section"] == "areas" && o["reason"] == "item_limit")
+                });
+                let depth = if cut { FALLBACK_DEPTH } else { self.view.depth };
+                self.depths.insert(repo, depth);
+                if cut {
+                    self.view.depth = depth;
+                    return self.enqueue(Target::Map);
+                }
+            }
+        }
+        // A new depth or a reload may leave the picked folder out of the report.
         let areas = data.as_ref().and_then(|d| d["areas"].as_array());
         if let (Target::Map, true, Some(chosen), Some(areas)) =
             (target, listed, &self.view.selected_area, areas)
@@ -3015,7 +3047,6 @@ impl<E: Fn(View)> Session<E> {
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        let keeps = listed && data.is_some();
         let done = Panel::Done {
             list,
             at,
@@ -3024,10 +3055,12 @@ impl<E: Fn(View)> Session<E> {
             repair,
         };
         if let (Target::Map, Some(repo)) = (target, &self.view.repo) {
-            if !keeps {
-                self.last_maps.remove(repo);
-            } else if self.view.depth == MAP_DEPTH {
-                self.last_maps.insert(repo.clone(), done.clone());
+            if keeps {
+                let at = (repo.clone(), self.view.depth);
+                self.last_maps.insert(at, done.clone());
+            } else {
+                // The index is gone: no depth has a map to show any more.
+                self.last_maps.retain(|(of, _), _| of != repo);
             }
         }
         self.set(target, done);
@@ -3328,19 +3361,179 @@ mod tests {
         assert_eq!(session.view.last_map, None);
     }
 
+    async fn answer_cut(session: &mut Session<fn(View)>, mark: &str, section: &str, reason: &str) {
+        let payload = json!({ "snapshot": { "status": "fresh", "reasons": [] }, "mark": mark,
+            "areas": [],
+            "omissions": [{ "section": section, "reason": reason, "omitted_count": 3 }] });
+        reply(session, false, payload).await;
+    }
+
+    async fn answer_cut_areas(session: &mut Session<fn(View)>, mark: &str) {
+        answer_cut(session, mark, "areas", "item_limit").await;
+    }
+
+    /// The depth, and whether a map is waiting to be asked for.
+    fn asking(session: &Session<fn(View)>) -> (u8, bool) {
+        (session.view.depth, session.queue.contains(&Target::Map))
+    }
+
+    /// `a` opened, its map cut at depth 4, and the depth 2 map answered as `A2`.
+    async fn settled_at_2() -> Session<fn(View)> {
+        let mut session = two_projects();
+        select(&mut session, "a").await;
+        answer_cut_areas(&mut session, "cut").await;
+        answer_map(&mut session, "A2").await;
+        session
+    }
+
+    fn marked(panel: Option<&Panel>) -> Option<&str> {
+        mark(panel).map(|m| m.0)
+    }
+
+    #[tokio::test]
+    async fn a_cut_map_is_asked_again_at_depth_2_and_never_shown() {
+        let mut session = two_projects();
+        select(&mut session, "a").await;
+        answer_cut_areas(&mut session, "cut").await;
+        assert_eq!(asking(&session), (2, true));
+        assert_eq!(session.view.map, Panel::Queued);
+        assert_eq!(session.view.last_map, None);
+        // Cut at 2 as well: it is shown, there is no further fallback.
+        answer_cut_areas(&mut session, "A2").await;
+        assert_eq!(marked(Some(&session.view.map)), Some("A2"));
+        session.command(Cmd::Reload).await;
+        assert_eq!(asking(&session), (2, true));
+        assert_eq!(marked(session.view.last_map.as_ref()), Some("A2"));
+        select(&mut session, "b").await;
+        assert_eq!(asking(&session), (4, true));
+        select(&mut session, "a").await;
+        assert_eq!(asking(&session), (2, true));
+        assert_eq!(marked(session.view.last_map.as_ref()), Some("A2"));
+    }
+
+    #[tokio::test]
+    async fn only_cut_areas_lower_the_depth() {
+        for (section, reason) in [("hubs", "item_limit"), ("areas", "json_budget")] {
+            let mut session = two_projects();
+            select(&mut session, "a").await;
+            answer_cut(&mut session, "A4", section, reason).await;
+            assert_eq!(session.view.depth, 4, "{section} {reason}");
+            assert_eq!(marked(Some(&session.view.map)), Some("A4"));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_automatic_depth_is_settled_once() {
+        let mut session = two_projects();
+        select(&mut session, "a").await;
+        answer_map(&mut session, "A4").await;
+        session.command(Cmd::Reload).await;
+        answer_cut_areas(&mut session, "grown").await;
+        assert_eq!(session.view.depth, 4);
+        assert_eq!(marked(Some(&session.view.map)), Some("grown"));
+    }
+
+    #[tokio::test]
+    async fn a_depth_chosen_by_hand_is_kept() {
+        let mut session = settled_at_2().await;
+        session.command(Cmd::SetDepth { depth: 4 }).await;
+        answer_cut_areas(&mut session, "A4").await;
+        assert_eq!(session.view.depth, 4);
+        assert_eq!(marked(Some(&session.view.map)), Some("A4"));
+        session.command(Cmd::Reload).await;
+        assert_eq!(asking(&session), (4, true));
+        assert_eq!(marked(session.view.last_map.as_ref()), Some("A4"));
+        select(&mut session, "b").await;
+        select(&mut session, "a").await;
+        assert_eq!(asking(&session), (4, true));
+        assert_eq!(marked(session.view.last_map.as_ref()), Some("A4"));
+        // Each depth shows its own map, and only that one.
+        session.command(Cmd::SetDepth { depth: 2 }).await;
+        assert_eq!(marked(session.view.last_map.as_ref()), Some("A2"));
+        session.command(Cmd::SetDepth { depth: 3 }).await;
+        assert_eq!(session.view.last_map, None);
+    }
+
+    #[tokio::test]
+    async fn a_reload_at_a_chosen_depth_keeps_its_last_map() {
+        for depth in 1..=3 {
+            let mut session = two_projects();
+            select(&mut session, "a").await;
+            answer_map(&mut session, "A4").await;
+            session.command(Cmd::SetDepth { depth }).await;
+            answer_map(&mut session, "chosen").await;
+            session.command(Cmd::Reload).await;
+            assert_eq!(asking(&session), (depth, true));
+            assert_eq!(marked(session.view.last_map.as_ref()), Some("chosen"));
+            session.time_out(Target::Map).await;
+            assert_eq!(session.view.map, Panel::TimedOut);
+            assert_eq!(marked(session.view.last_map.as_ref()), Some("chosen"));
+            session.finish(Target::Map, Err("gone".into())).await;
+            assert!(matches!(session.view.map, Panel::Failed { .. }));
+            assert_eq!(marked(session.view.last_map.as_ref()), Some("chosen"));
+        }
+    }
+
+    #[tokio::test]
+    async fn another_project_picked_during_the_fallback_starts_at_depth_4() {
+        let mut session = two_projects();
+        select(&mut session, "a").await;
+        answer_cut_areas(&mut session, "cut").await;
+        select(&mut session, "b").await;
+        assert_eq!(asking(&session), (4, true));
+        assert_eq!(session.view.last_map, None);
+        answer_map(&mut session, "B4").await;
+        assert_eq!(session.view.depth, 4);
+        select(&mut session, "a").await;
+        assert_eq!(asking(&session), (2, true));
+        assert_eq!(session.view.last_map, None);
+    }
+
+    #[tokio::test]
+    async fn a_first_map_without_an_answer_settles_no_depth() {
+        let mut session = two_projects();
+        select(&mut session, "a").await;
+        session.time_out(Target::Map).await;
+        session.command(Cmd::Reload).await;
+        let gone = json!({ "kind": "no_index", "message": "no index" });
+        reply(&mut session, true, gone).await;
+        session.command(Cmd::Reload).await;
+        assert_eq!(asking(&session), (4, true));
+        answer_cut_areas(&mut session, "cut").await;
+        assert_eq!(asking(&session), (2, true));
+        // The second request fails: the failure stays, and a retry asks depth 2.
+        session.time_out(Target::Map).await;
+        assert_eq!(session.view.map, Panel::TimedOut);
+        assert_eq!(session.view.last_map, None);
+        session.command(Cmd::Reload).await;
+        assert_eq!(asking(&session), (2, true));
+    }
+
+    #[tokio::test]
+    async fn a_new_tab_opens_a_project_at_its_depth() {
+        let mut session = settled_at_2().await;
+        select(&mut session, "b").await;
+        let place = Place::Project {
+            repo: "a".into(),
+            screen: Screen::Overview,
+        };
+        session.command(Cmd::NewTabAt(place)).await;
+        assert_eq!(asking(&session), (2, true));
+        assert_eq!(marked(session.view.last_map.as_ref()), Some("A2"));
+    }
+
     #[tokio::test]
     async fn the_last_map_is_of_the_same_depth_and_folder() {
-        let (mut session, list) = back_at_a().await;
+        let (mut session, _) = back_at_a().await;
         answer_map(&mut session, "A2").await;
         session.command(Cmd::SetDepth { depth: 2 }).await;
         assert_eq!(session.view.map, Panel::Queued);
         assert_eq!(session.view.last_map, None, "another depth");
         answer_map(&mut session, "shallow").await;
-        // A project opens at the deepest rollup again.
+        // The project opens again at the chosen depth.
         select(&mut session, "b").await;
         select(&mut session, "a").await;
-        let seen = mark(session.view.last_map.as_ref()).unwrap();
-        assert!(seen.0 == "A2" && seen.1 > list, "{seen:?}");
+        assert_eq!(marked(session.view.last_map.as_ref()), Some("shallow"));
         session.command(Cmd::Folder(Ok(None))).await;
         session.view.folder = FolderState::Ready;
         session.view.repos = vec![Repo {
@@ -3348,6 +3541,11 @@ mod tests {
             root: String::new(),
         }];
         select(&mut session, "a").await;
+        assert_eq!(
+            asking(&session),
+            (4, true),
+            "the depth went with the folder"
+        );
         assert_eq!(session.view.map, Panel::Queued);
         assert_eq!(session.view.last_map, None, "another folder");
     }

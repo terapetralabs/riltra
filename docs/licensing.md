@@ -877,6 +877,20 @@ of every build. No new package enters `Cargo.lock`.
 |---|---|---|---|---|
 | regex | 1.13.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex (crates.io) | Shipped in the core build; pattern matching for `grep`. Linear-time engine, no backtracking; the compiled pattern size is limited. Already in the lock file as a transitive dependency; now a direct one. |
 
+## Dependency updates after the M9 inventory
+
+The following versions replace the corresponding entries in the historical
+M9 inventory for the current core lockfile. Licenses and origins are taken
+from the crates' package metadata.
+
+| Package | Version | License | Origin |
+|---|---|---|---|
+| serde | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
+| libsais-rs | 0.2.4 | Apache-2.0 | https://github.com/henriksson-lab/libsais-rs |
+
 ## Desktop viewer
 
 Direct dependencies, versions as locked on 2026-12-10. Licences are the ones declared in

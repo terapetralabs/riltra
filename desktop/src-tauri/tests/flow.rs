@@ -5096,6 +5096,31 @@ async fn a_lost_move_ends_on_the_note_wherever_it_is() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_write_given_up_on_is_not_cut_off() {
+    let fx = Fixture::new("move-given-up");
+    let root = fx.vault("empty", "notes", &[("Wiki/a.md", NOTE)]);
+    let mut app = fx.app(Some("empty"));
+    let v = app.editing("Wiki/a.md").await;
+    // Due as soon as it is sent: a core killed at the deadline has not made the move.
+    app.send(Cmd::Timeout(Duration::ZERO));
+    app.send(move_note(1, "Wiki/a.md", &hash_of(&v), "Scratch"));
+    app.until("sent", |v| {
+        !matches!(v.vault_write, Panel::Idle | Panel::Queued)
+    })
+    .await;
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    let v = app
+        .until("the note read again", |v| {
+            answered(&v.vault_note) && !waiting(&v.vault_write)
+        })
+        .await;
+    assert_eq!(v.vault_path.as_deref(), Some("Scratch/a.md"));
+    assert_eq!(done(&v.vault_note).1["content"], NOTE);
+    assert!(!root.join("Wiki/a.md").exists());
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_refused_move_does_not_follow_to_another_page() {
     let fx = Fixture::new("move-left");
     fx.vault("empty", "notes", &[("Scratch/a.md", "body\n")]);

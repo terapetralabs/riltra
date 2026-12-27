@@ -742,6 +742,10 @@ pub enum Cmd {
     Shutdown,
 }
 
+/// How long a write in flight may still take before its sidecar is killed. The core waits
+/// 3 s for the vault lock.
+const WRITE_GRACE: Duration = Duration::from_secs(5);
+
 /// The request in flight. Dropping it with its sidecar is how a reply is discarded.
 struct Flight {
     target: Target,
@@ -769,7 +773,10 @@ async fn answer(flight: &mut Option<Flight>) -> Wake {
     tokio::select! {
         // A reply that arrives after the deadline is a timeout too.
         got = &mut f.reply => if Instant::now() >= f.deadline {
-            Wake::Timeout(f.target)
+            let target = f.target;
+            // Answered: `stop` has nothing to wait for.
+            *flight = None;
+            Wake::Timeout(target)
         } else {
             Wake::Reply(f.target, match got {
                 Ok(Ok(result)) => text_of(result),
@@ -1932,7 +1939,17 @@ impl<E: Fn(View)> Session<E> {
     }
 
     async fn stop(&mut self) {
-        self.flight = None;
+        // A core killed while it commits a write leaves a journal that its read-only reads
+        // cannot roll back, and the whole vault stays unreadable.
+        // shortcut: a write slower than the grace, or a crash, still leaves one; drop this
+        // once the core's vault reads recover by themselves.
+        if let Some(write) = self
+            .flight
+            .take()
+            .filter(|f| f.target == Target::VaultWrite)
+        {
+            let _ = tokio::time::timeout(WRITE_GRACE, write.reply).await;
+        }
         if let Some(starting) = self.starting.take() {
             drop(starting.abort);
             // Waited for, so its process and temp folder are gone on return.
@@ -3189,6 +3206,23 @@ mod tests {
             timeout: Duration::from_secs(1),
         };
         Session::new(config, |_| {})
+    }
+
+    #[tokio::test]
+    async fn stop_does_not_wait_again_for_a_late_reply() {
+        let mut session = bare();
+        // `select!` picks at random between a reply and a deadline that are both due.
+        for _ in 0..32 {
+            let (_, reply) = oneshot::channel();
+            session.flight = Some(Flight {
+                target: Target::VaultWrite,
+                reply,
+                deadline: Instant::now(),
+            });
+            answer(&mut session.flight).await;
+            // Polling a finished receiver again would panic.
+            session.stop().await;
+        }
     }
 
     /// A session whose move of `Wiki/a.md` was never answered, at its read of the old path.

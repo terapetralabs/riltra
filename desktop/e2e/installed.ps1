@@ -145,6 +145,8 @@ function Select-Repo($name, $screen = 'overview') {
 }
 $ActiveJs = "(document.querySelector('#tree .v-project[aria-current] bdi')?.textContent ?? '')"
 $ProjectsJs = "[...document.querySelectorAll('#tree .v-project bdi')].map(e => e.textContent).join(',')"
+# Overview opens as a graph: a step that reads the list chooses it first.
+function Show-List { $null = Wait-Until { Page-Eval "(() => { const b = document.getElementById('view-list'); b?.click(); return !!b })()" } }
 function Active-Repo { Page-Eval $ActiveJs }
 function Repo-Options { Page-Eval $ProjectsJs }
 # Record every state the page ever renders from now on: active project, the projects
@@ -480,6 +482,7 @@ try {
 
     Select-Repo 'one'
     Check 'overview : status is shown' (Wait-Index 'Index: (fresh|stale)') (Index-Text)
+    Show-List
     $areas = Wait-Until { $n = Page-Eval "document.querySelectorAll('.areas .row').length"; if ($n -gt 0) { $n } }
     Check 'overview : areas listed' ($areas -ge 2) "$areas areas"
     Page-Eval "document.querySelector('.areas .row').click(); true" | Out-Null
@@ -495,7 +498,7 @@ try {
     Watch-Page
     $t = Get-Date
     Select-Repo 'one'
-    Check 'repo switch : the new repository answers without waiting' ([bool](Wait-Until { if ((Index-Text) -match 'Index: (fresh|stale)' -and (Page-Eval "document.querySelectorAll('.areas .row').length") -gt 0) { $true } } 15)) ("{0:N1}s" -f ((Get-Date) - $t).TotalSeconds)
+    Check 'repo switch : the new repository answers without waiting' ([bool](Wait-Until { if ((Index-Text) -match 'Index: (fresh|stale)' -and (Page-Eval "document.getElementById('view-list')?.click(); document.querySelectorAll('.areas .row').length") -gt 0) { $true } } 15)) ("{0:N1}s" -f ((Get-Date) - $t).TotalSeconds)
     Check 'repo switch : old sidecar and git stopped' (-not (Alive $procs)) (($procs.ProcessId) -join ',')
     Start-Sleep -Seconds 4
     $seen = Seen

@@ -19,7 +19,7 @@ export interface GraphUi extends Filters {
   panel: boolean; filter: boolean; legend: boolean;
 }
 export const freshUi = (): GraphUi => ({
-  view: "list", selected: null, refocus: false, recalled: false, camera: null, frame: "", places: new Map(), sized: "", before: null,
+  view: "graph", selected: null, refocus: false, recalled: false, camera: null, frame: "", places: new Map(), sized: "", before: null,
   panel: false, filter: false, legend: false,
   hidden: new Set(), calls: true, references: true, candidates: false, search: "",
 });

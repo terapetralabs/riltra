@@ -1,7 +1,7 @@
 # Riltra Desktop (Windows x64)
 
 A window over the bundled `riltra mcp`: data folder → repository → index status →
-Overview as a list or a graph of the code areas, and Code: search a definition by name or
+Overview as a graph or a list of the code areas, and Code: search a definition by name or
 words → choose among candidates when the backend says ambiguous → source and evidence →
 relationships and impact; and Project records: search notes by text or evidence path → read
 one, its evidence, relations and code binding; and Notes: browse the vault's Markdown notes by
@@ -102,6 +102,9 @@ and renamed back at the end. If the run is killed, rename it back by hand; the n
 refuses until you do.
 
 ## Overview graph
+
+Overview opens on `Graph`; `List` shows the same report as rows, and the choice is kept until
+the project changes.
 
 `Graph` draws the areas of the report as dots and its relations as lines: proven relations
 solid, name-match candidates dashed and only when asked for under `Filter`. It fills the page;

@@ -260,8 +260,9 @@ test("drawFrom starts at the caller and never draws a guess", () => {
   assert.equal(drawFrom(line, "z"), null);
 });
 
-test("a new window state starts with the graph unframed and nothing open", () => {
+test("a new window state starts on the graph, unframed and with nothing open", () => {
   const ui = freshUi();
+  assert.equal(ui.view, "graph");
   assert.equal(ui.camera, null);
   assert.equal(ui.places.size, 0);
   assert.deepEqual([ui.panel, ui.filter, ui.legend], [false, false, false]);

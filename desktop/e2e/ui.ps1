@@ -145,6 +145,11 @@ function Show-Panel {
     if ((Page-Eval "document.getElementById('toggle-details')?.getAttribute('aria-pressed')") -ne 'true') { if (Tab-To "e.id === 'toggle-details'") { Key 'Enter' } }
     $null = Has (Shown '.side')
 }
+# Overview opens as a graph: a step that reads the list chooses it first, by keyboard.
+function Choose-List {
+    $null = Has "document.getElementById('view-list')"
+    if ((Page-Eval "document.getElementById('view-list')?.getAttribute('aria-pressed')") -ne 'true') { if (Tab-To "e.id === 'view-list'") { Key 'Enter' } }
+}
 # The panel's Connections or Details tab; the choice is kept from one page to the next.
 function Side-Tab($name) {
     $null = Has "document.getElementById('side-$name')"
@@ -313,6 +318,7 @@ function Test-Flow($label, [bool]$narrow) {
 
 function Test-Overview($label) {
     Open-Row 'nav-overview'
+    Choose-List
     Check "$label overview : opened with the keyboard" (Has "document.querySelector('.areas .row')")
     $null = Tab-To "e.matches('.areas .row')"
     $area = Focused
@@ -331,6 +337,7 @@ function Test-Tabs {
     $at = 'tabs'
     $count = "document.querySelectorAll('.tabstrip [role=tab]').length"
     Select-Repo 'code'
+    Choose-List
     Search-Dialog 'load' 'name' 2
     Check "$at owner task 4 : Ctrl+Enter in the search dialog answers in a new tab" (Has "$count === 2 && document.getElementById('result-0')") (Page-Eval $count)
     Check "$at : Tab reaches the first result" (Tab-To "e.id === 'result-0'") (Focused)
@@ -366,6 +373,8 @@ function Test-R4Report {
     # Repository setup is separate from the keyboard-only area interaction.
     Select-Repo 'semantic'
     Open-Row 'nav-overview'
+    Check 'R4 : Overview of another project opens on the graph' (Has "document.getElementById('view-graph')?.getAttribute('aria-pressed') === 'true' && document.querySelector('#graph [data-area]')")
+    Choose-List
     Check 'R4 : report loaded' (Has "document.querySelectorAll('.areas .row').length === $($report.areas.Count)")
     $rows = Page-Eval "(() => { const r = $json; const rows = [...document.querySelectorAll('.areas .row')]; return rows.length === r.areas.length && r.areas.every((a,i) => { const t = rows[i].innerText.replace(/\s+/g,' ').trim(); return rows[i].dataset.area === a.area && t === a.area + ' ' + a.files + ' files · ' + a.definitions + ' definitions · proven in ' + a.proven_in + ' / out ' + a.proven_out + ' · unresolved ' + a.unresolved_calls; }); })()"
     Check 'R4 : every area and its counts match the core report' $rows

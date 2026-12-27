@@ -2006,6 +2006,7 @@ mod tests {
             blocked,
             "process isolation allowed direct outbound TCP egress"
         );
+        eprintln!("RILTRA_B12_TRACE_BEGIN");
 
         let (home, repo) = fixture();
         let mut conn = knowledge_store::open_knowledge_at(&home, &repo, true).unwrap();

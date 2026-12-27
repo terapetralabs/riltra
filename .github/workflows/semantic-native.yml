@@ -17,6 +17,8 @@ on:
       - security/check-public-doc-boundary.sh
       - security/check-public-doc-boundary.test.sh
       - security/check-public-doc-boundary-outgoing.test.sh
+      - security/check-native-trace.sh
+      - security/check-native-trace.test.sh
   push:
     branches: [master]
     paths:
@@ -33,6 +35,8 @@ on:
       - security/check-public-doc-boundary.sh
       - security/check-public-doc-boundary.test.sh
       - security/check-public-doc-boundary-outgoing.test.sh
+      - security/check-native-trace.sh
+      - security/check-native-trace.test.sh
   workflow_dispatch:
 
 concurrency:
@@ -184,14 +188,22 @@ jobs:
         run: |
           set -euo pipefail
           test_name='knowledge_vector::tests::native_model_build_and_offline_query_are_read_only'
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes strace
+          fi
+          tracer="$(command -v strace)"
+          trace="$RUNNER_TEMP/native-query.strace"
+          bash security/check-native-trace.test.sh
           set +e
-          output="$(sudo --non-interactive /usr/bin/unshare --net --fork /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups /usr/bin/env "RILTRA_TEST_MODEL_DIR=$RILTRA_TEST_MODEL_DIR" "RILTRA_NATIVE_EGRESS_PROBE_IP=$RILTRA_NATIVE_EGRESS_PROBE_IP" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" "$RILTRA_NATIVE_TEST_EXE" "$test_name" --include-ignored --exact --nocapture 2>&1)"
+          output="$(sudo --non-interactive /usr/bin/unshare --net --fork /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups /usr/bin/env "RILTRA_TEST_MODEL_DIR=$RILTRA_TEST_MODEL_DIR" "RILTRA_NATIVE_EGRESS_PROBE_IP=$RILTRA_NATIVE_EGRESS_PROBE_IP" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" "$tracer" -f -qq -s 256 -e trace=%network,write -o "$trace" "$RILTRA_NATIVE_TEST_EXE" "$test_name" --include-ignored --exact --nocapture 2>&1)"
           status=$?
           set -e
           printf '%s\n' "$output"
           [[ $status -eq 0 ]] || exit "$status"
           printf '%s\n' "$output" | grep -F 'native direct outbound probe denied by process isolation:'
           printf '%s\n' "$output" | grep -F 'native semantic observations:'
+          bash security/check-native-trace.sh "$trace"
       - name: Run macOS query under Seatbelt network deny
         if: runner.os == 'macOS'
         shell: bash

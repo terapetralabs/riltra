@@ -111,7 +111,7 @@ test("while a map is asked again, the proof part is of the map that is drawn", (
   // The status is not back yet: the strip is there already, so the page does not move later.
   assert.deepEqual(words.warningBlock(asked, asked, old),
     { index: null, kind: null, open: false, guide: null, proof: { action: proofAction } });
-  // A repair is never borrowed from the drawn map.
+  // The index repair is never borrowed from the drawn map.
   assert.equal(words.warningBlock(done(stale), asked, old).guide, null);
   // The new map decides once it is there.
   const ok = done({ kind: "fresh" }, null, { graph_proof: "current" });

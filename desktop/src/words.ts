@@ -106,7 +106,8 @@ const blocking = ["no-index", "unavailable", "schema-older", "schema-newer"];
 export function warningBlock(status: Panel, map: Panel, drawn: Panel = map) {
   const answered = status.state === "done" ? status : null;
   const index = answered && !["fresh", "not-applicable"].includes(answered.index.kind) ? answered.index : null;
-  // The proof is of the map on screen, which can be the last one; the repair never is.
+  // The proof and its command are of the drawn map, which can be the last one; the index
+  // repair never comes from that one.
   const data = drawn.state === "done" ? (drawn.data as any) : null;
   const incompatible = data?.graph_proof === "incompatible";
   if (!index && !incompatible) return null;

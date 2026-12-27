@@ -59,7 +59,9 @@
   let graph = $state(freshUi());
   const show = (next: View | null) => {
     if (next && (!view || next.seq > view.seq)) {
-      if (view && (next.repo !== view.repo || next.folder_path !== view.folder_path)) graph = { ...freshUi(), recalled: !!next.last_map };
+      if (view && (next.repo !== view.repo || next.folder_path !== view.folder_path)) graph = freshUi();
+      // A tab can reach the Overview of a remembered project after the project changed.
+      if (next.last_map && !graph.places.size) graph.recalled = true;
       const map = listedMap(next.last_map ?? next.map);
       if (map) Object.assign(graph, prune(graph.selected, graph.hidden, map));
       if (view && next.repo !== view.repo) notice = projectChange(view.repo, next.repo) ?? "";
@@ -418,7 +420,7 @@
   const sameHome = $derived(view && view.folder_origin !== "Default");
   // The core's own words and commands, shown as they came. A core that sends none (older
   // than the repair contract) leaves only the state label.
-  const block = $derived(view && ready && !vault && view.repo ? warningBlock(view.status, view.map, shownMap) : null);
+  const block = $derived(view && ready && !vault && view.repo ? warningBlock(view.status, view.map, screen === "overview" ? shownMap : view.map) : null);
   const copy = (text: string) =>
     navigator.clipboard.writeText(text).then(
       () => (problem = ""),

@@ -1,11 +1,12 @@
 # Riltra Desktop (Windows x64)
 
 A window over the bundled `riltra mcp`: data folder → repository → index status →
-Overview list, and Code: search a definition by name or words → choose among candidates when
-the backend says ambiguous → source and evidence → relationships and impact; and Project
-records: search notes by text or evidence path → read one, its evidence, relations and code
-binding; and Notes: browse the vault's Markdown notes by zone and project → read one as plain
-text, with its details, links, backlinks and history → write it.
+Overview as a list or a graph of the code areas, and Code: search a definition by name or
+words → choose among candidates when the backend says ambiguous → source and evidence →
+relationships and impact; and Project records: search notes by text or evidence path → read
+one, its evidence, relations and code binding; and Notes: browse the vault's Markdown notes by
+zone and project → read one as plain text, with its details, links, backlinks and history →
+write it.
 Desktop previews are versioned separately from Riltra Core and bundle a pinned core release.
 See [desktop licensing and notices](../docs/licensing.md#desktop-viewer) for the package
 requirements.
@@ -61,7 +62,7 @@ node prepare-core.mjs <path to riltra.exe>
 npm run check
 npm run build
 node notices.mjs
-node --test notices.test.mjs notes.test.mjs coverage.test.mjs tree.test.mjs nav.test.mjs edit.test.mjs
+node --test notices.test.mjs notes.test.mjs coverage.test.mjs tree.test.mjs nav.test.mjs edit.test.mjs graph.test.mjs
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 python -B e2e/test_scan_paths.py
@@ -99,6 +100,27 @@ It refuses to start while the app is installed. An app data folder that is alrea
 (`%LOCALAPPDATA%\dev.riltra.desktop.p0`) is renamed to the same name with `.before-e2e` added,
 and renamed back at the end. If the run is killed, rename it back by hand; the next run
 refuses until you do.
+
+## Overview graph
+
+`Graph` draws the areas of the report as dots and its relations as lines: proven relations
+solid, name-match candidates dashed and only when asked for under `Filter`. It fills the page;
+where a dot sits is layout, not information. A click or Space on a dot opens a card with the
+counts the core reported for that area, `Open area` and `Details`; Enter or a double click
+opens the area. The details panel stays closed on this view until asked for. Labels that
+would overlap are left out until a closer zoom, hover or focus. What the report omits is
+listed under `Report notices`, and a withheld graph proof is said as withheld, never as zero.
+
+Pointing at a dot (or picking it, or reaching it with the keyboard) fades what is not linked
+to it, grows the dot and its label, and leaves every other label where it was. With reduced
+motion the fade stays and the growing is immediate.
+
+The layout takes the shape of the window. Motion follows the system's animation setting: with
+reduced motion nothing moves by itself. Otherwise dots spread in when the view first opens, a
+line under the pointer is drawn from the caller, the camera glides to a picked dot or a search
+hit, neighbours follow a dragged dot, and resting dots float while the window has focus. After
+10 seconds without input they stop where they are, to spare the processor, and float on from
+there at the next pointer move, click, scroll or key press.
 
 ## Network
 

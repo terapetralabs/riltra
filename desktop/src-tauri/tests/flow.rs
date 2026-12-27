@@ -144,6 +144,27 @@ impl Fixture {
         }
     }
 
+    /// Commit what a test added to a repository.
+    fn commit(&self, repo: &str) {
+        for args in [
+            &["add", "-A"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-qm",
+                "more",
+            ],
+        ] {
+            ok(Command::new(real_git())
+                .arg("-C")
+                .arg(self.path(repo))
+                .args(args));
+        }
+    }
+
     fn riltra(&self, home: &str, args: &[&str]) {
         ok(Command::new(core())
             .args(args)
@@ -295,7 +316,10 @@ impl App {
                 &view.note,
                 &view.outbound,
                 &view.inbound,
-            ] {
+            ]
+            .into_iter()
+            .chain(view.last_map.as_ref())
+            {
                 if let Panel::Done {
                     data: Some(data), ..
                 } = panel
@@ -571,6 +595,32 @@ async fn a_reply_for_the_previous_repository_or_folder_never_appears() {
         0,
         "temp folders left"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_seen_before_shows_its_last_map_while_it_is_asked_again() {
+    let fx = Fixture::new("last-map");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    app.send(Cmd::Select("one".into()));
+    let one = app.loaded("one").await;
+    app.send(Cmd::Select("two".into()));
+    let two = app.loaded("two").await;
+    assert_eq!(two.last_map, None);
+
+    app.send(Cmd::Select("one".into()));
+    let back = app
+        .until("one again", |v| v.repo.as_deref() == Some("one"))
+        .await;
+    assert_eq!(back.last_map.as_ref(), Some(&one.map));
+    assert!(!matches!(back.map, Panel::Done { .. }), "{:?}", back.map);
+    // Left while its map is still on the way: nothing of it may show under the other.
+    app.until("asked again", |v| v.map == Panel::Loading).await;
+    app.send(Cmd::Select("two".into()));
+    let now = app.loaded("two").await;
+    assert_eq!(now.last_map, None);
+    app.assert_no_foreign_payload();
+    app.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5059,5 +5109,220 @@ async fn a_refused_move_does_not_follow_to_another_page() {
         })
         .await;
     assert_eq!(v.vault_write, Panel::Idle);
+    app.stop().await;
+}
+
+/// The rollup depth the core says the map on screen was grouped at.
+fn grouped_at(panel: &Panel) -> u64 {
+    done(panel).1["grouping"]["depth"].as_u64().expect("depth")
+}
+
+impl App {
+    async fn mapped_at(&mut self, depth: u64) -> View {
+        self.until(&format!("a map at depth {depth}"), |v| {
+            matches!(&v.map, Panel::Done { data: Some(d), .. } if d["grouping"]["depth"] == depth)
+        })
+        .await
+    }
+
+    /// The window on project `one`, its status and map answered.
+    async fn on_one(fx: &Fixture) -> (App, View) {
+        let mut app = fx.app(Some("home"));
+        app.until("ready", |v| v.folder == FolderState::Ready).await;
+        app.send(Cmd::Select("one".into()));
+        let v = app.loaded("one").await;
+        (app, v)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_map_is_asked_at_depth_4_by_default() {
+    let fx = Fixture::new("depth-default");
+    let (app, v) = App::on_one(&fx).await;
+    assert_eq!((v.depth, grouped_at(&v.map)), (4, 4));
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_depth_asks_for_the_map_again() {
+    let fx = Fixture::new("depth-new");
+    let (mut app, _) = App::on_one(&fx).await;
+    app.send(Cmd::SetDepth { depth: 1 });
+    let v = app.mapped_at(1).await;
+    assert_eq!(v.depth, 1);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_depth_outside_1_to_4_or_unchanged_does_nothing() {
+    let fx = Fixture::new("depth-ignored");
+    let mut app = fx.app(Some("home"));
+    app.until("ready", |v| v.folder == FolderState::Ready).await;
+    // Without a project there is no map to ask for.
+    app.send(Cmd::SetDepth { depth: 2 });
+    app.quiet().await;
+    app.send(Cmd::Select("one".into()));
+    assert_eq!(app.loaded("one").await.depth, 4);
+    for depth in [0, 5, 4] {
+        app.send(Cmd::SetDepth { depth });
+        app.quiet().await;
+    }
+    app.send(Cmd::SetDepth { depth: 3 });
+    app.mapped_at(3).await;
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_depth_changes_show_only_the_last() {
+    let fx = Fixture::new("depth-twice");
+    let (mut app, _) = App::on_one(&fx).await;
+    // Git is slow, so the map of depth 2 is still on its way when 3 is chosen.
+    fx.hold(1500);
+    app.send(Cmd::SetDepth { depth: 2 });
+    app.until("the map of depth 2 on its way", |v| {
+        v.depth == 2 && v.map == Panel::Loading
+    })
+    .await;
+    app.send(Cmd::SetDepth { depth: 3 });
+    let v = app.mapped_at(3).await;
+    assert_eq!(v.depth, 3);
+    // No snapshot pairs a depth with the map of another one.
+    for view in &app.seen {
+        if matches!(view.map, Panel::Done { .. }) {
+            assert_eq!(grouped_at(&view.map), u64::from(view.depth), "{view:?}");
+        }
+    }
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_project_keeps_the_depth_chosen_for_it() {
+    let fx = Fixture::new("depth-switch");
+    let (mut app, _) = App::on_one(&fx).await;
+    app.send(Cmd::SetDepth { depth: 2 });
+    app.mapped_at(2).await;
+    app.send(Cmd::Select("two".into()));
+    let v = app.loaded("two").await;
+    assert_eq!((v.depth, grouped_at(&v.map)), (4, 4));
+    app.send(Cmd::Select("one".into()));
+    let v = app.loaded("one").await;
+    assert_eq!((v.depth, grouped_at(&v.map)), (2, 2));
+    // Another data folder forgets the depths.
+    app.send(Cmd::Folder(Ok(Some(fx.path("other")))));
+    let v = app
+        .until("the other folder", |v| {
+            v.folder == FolderState::Ready && v.repos.iter().any(|r| r.name == "three")
+        })
+        .await;
+    assert_eq!(v.depth, 4);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_map_with_cut_folders_opens_at_depth_2() {
+    let fx = Fixture::new("depth-cut");
+    // More folders at depth 4 than the core lists, and one folder at depth 2.
+    for n in 0..60 {
+        let dir = fx.path(&format!("one/p/q/d{n:02}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x.rs"), "fn x() {}\n").unwrap();
+    }
+    fx.commit("one");
+    fx.riltra("home", &["index", "--repo", "one"]);
+    let (mut app, v) = App::on_one(&fx).await;
+    assert_eq!((v.depth, grouped_at(&v.map)), (2, 2));
+    app.send(Cmd::Reload);
+    app.until("the reload asked", |v| v.map == Panel::Queued)
+        .await;
+    let v = app.mapped_at(2).await;
+    assert_eq!(v.depth, 2);
+    // No snapshot shows a map of another depth than the one it names: the cut map never
+    // reaches the window.
+    for view in &app.seen {
+        for panel in [Some(&view.map), view.last_map.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if matches!(panel, Panel::Done { .. }) {
+                assert_eq!(grouped_at(panel), u64::from(view.depth), "{view:?}");
+            }
+        }
+    }
+    // By hand, depth 4 is shown as the core cuts it, and kept.
+    app.send(Cmd::SetDepth { depth: 4 });
+    let v = app.mapped_at(4).await;
+    assert!(done(&v.map).1["omissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["section"] == "areas" && o["reason"] == "item_limit"));
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_tab_of_the_same_project_keeps_the_depth() {
+    let fx = Fixture::new("depth-tab");
+    let (mut app, _) = App::on_one(&fx).await;
+    app.send(Cmd::SetDepth { depth: 2 });
+    app.mapped_at(2).await;
+    app.send(Cmd::TabNew(Screen::Overview));
+    let v = app
+        .until("the new tab's map", |v| {
+            v.active == 1 && matches!(v.map, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!((v.depth, grouped_at(&v.map)), (2, 2));
+    app.send(Cmd::TabSelect(0));
+    let v = app
+        .until("the first tab's map", |v| {
+            v.active == 0 && matches!(v.map, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!((v.depth, grouped_at(&v.map)), (2, 2));
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_area_the_new_map_lacks_is_no_longer_picked() {
+    let fx = Fixture::new("depth-picked");
+    // A folder that depth 1 folds into its parent.
+    std::fs::create_dir_all(fx.path("one/deep/inner")).unwrap();
+    std::fs::write(fx.path("one/deep/inner/x.rs"), "fn x() {}\n").unwrap();
+    fx.commit("one");
+    fx.riltra("home", &["index", "--repo", "one"]);
+    let (mut app, v) = App::on_one(&fx).await;
+    let pick = |v: &View, name: &str| {
+        let (list, data) = done(&v.map);
+        let areas = data["areas"].as_array().unwrap();
+        let index = areas.iter().position(|a| a["area"] == name).expect(name);
+        Cmd::SelectArea { list, index }
+    };
+
+    // A folder the new depth still lists stays picked.
+    app.send(pick(&v, "src"));
+    app.until("src picked", |v| v.selected_area.is_some()).await;
+    app.send(Cmd::SetDepth { depth: 3 });
+    let v = app.mapped_at(3).await;
+    assert_eq!(v.selected_area.as_deref(), Some("src"));
+
+    app.send(pick(&v, "deep/inner"));
+    app.until("inner picked", |v| {
+        v.selected_area.as_deref() == Some("deep/inner")
+    })
+    .await;
+    app.send(Cmd::Back);
+    app.until("back on src", |v| {
+        v.selected_area.as_deref() == Some("src") && matches!(v.map, Panel::Done { .. })
+    })
+    .await;
+    app.send(Cmd::SetDepth { depth: 1 });
+    app.mapped_at(1).await;
+    app.send(Cmd::Forward);
+    let v = app
+        .until("forward, the map answered", |v| {
+            !v.can_go_forward && matches!(v.map, Panel::Done { .. })
+        })
+        .await;
+    assert_eq!(v.selected_area, None);
     app.stop().await;
 }

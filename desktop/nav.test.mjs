@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canOpen, closesSettings, crumbs, folderCardShown, formKey, headingWait, opens, overlays, panelAfterMove, panelShown, projectChange, setPanel, wantsTab } from "./src/nav.ts";
+import { canOpen, closesSettings, crumbs, detailsShown, folderCardShown, formKey, headingWait, opens, overlays, panelAfterMove, panelShown, projectChange, setPanel, wantsTab } from "./src/nav.ts";
 
 test("only a switch from one project to another is said", () => {
   assert.equal(projectChange(null, "a"), null);
@@ -164,4 +164,11 @@ test("focus waits for a heading only while the map is on its way and the reader 
   // Another place, project or folder, or focus moved by the reader: nothing is taken from them.
   assert.equal(headingWait(at, now("done", at + 1), true, true), "drop");
   assert.equal(headingWait(at, now("done"), false, true), "drop");
+});
+
+test("the graph shows the panel only when asked", () => {
+  assert.equal(detailsShown(true, false, true), false);
+  assert.equal(detailsShown(true, true, false), true);
+  assert.equal(detailsShown(false, false, true), true);
+  assert.equal(detailsShown(false, true, false), false);
 });

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  cardSpot, clearLines, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, focusCamera, frameOf, freshUi,
+  cardSpot, clearLines, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, floats, focusCamera, frameOf, freshUi,
   footprint, groupOf, grown, hitRadius, labelUp, layout, model, notices, placeLabels, prune, separate, shortLabels, spread, wide, zoomCamera,
 } from "./src/graph.ts";
 
@@ -507,4 +507,13 @@ test("the wider target never takes a neighbouring dot", () => {
   assert.equal(hitRadius(dot, [{ x: 130, y: 100, r: 14 }]), 30 - 14 - 5.2);
   // Never smaller than the dot itself, as before.
   assert.equal(hitRadius(dot, [{ x: 104, y: 100, r: 8 }]), 8);
+});
+
+test("resting dots float only with animation on, in a window that is shown, in use and not rested", () => {
+  assert.equal(floats(false, false, true, false), true);
+  // Animation off: no frame is asked for again, whatever the window does.
+  assert.equal(floats(true, false, true, false), false);
+  assert.equal(floats(false, true, true, false), false);
+  assert.equal(floats(false, false, false, false), false);
+  assert.equal(floats(false, false, true, true), false);
 });

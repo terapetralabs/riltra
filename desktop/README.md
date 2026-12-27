@@ -116,12 +116,13 @@ listed under `Report notices`, and a withheld graph proof is said as withheld, n
 
 Pointing at a dot (or picking it, or reaching it with the keyboard) fades what is not linked
 to it, grows the dot and its label, and leaves every other label where it was. With animation
-off the fade stays and the growing is immediate.
+off both are immediate.
 
-The layout takes the shape of the window. `Animation` in Settings turns motion on or off; until
-it is touched the app follows the system's animation setting. The choice is kept in
-`animation.txt` in the app's data folder, apart from the folder choice. With animation off
-nothing moves by itself. Otherwise dots spread in when the view first opens, a
+The layout takes the shape of the window. `Animation` in Settings is on until it is turned off,
+whatever the system's animation setting says; turning it off spares the processor on a slower
+device. The choice is kept in `animation.txt` in the app's data folder, apart from the folder
+choice. With animation off nothing moves or fades. With it on, dots spread in when the view
+first opens, a
 line under the pointer is drawn from the caller, the camera glides to a picked dot or a search
 hit, neighbours follow a dragged dot, and resting dots float while the window has focus. After
 10 seconds without input they stop where they are, to spare the processor, and float on from

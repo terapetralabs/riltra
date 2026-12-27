@@ -127,6 +127,3 @@ export function headingWait(at: number, now: { location_generation: number; map:
 export function detailsShown(graphView: boolean, graphPanel: boolean, windowShown: boolean): boolean {
   return graphView ? graphPanel : windowShown;
 }
-
-/** Whether the app moves: the switch's choice once it was touched, else the system's setting. */
-export const animates = (choice: boolean | null, systemReduced: boolean): boolean => choice ?? !systemReduced;

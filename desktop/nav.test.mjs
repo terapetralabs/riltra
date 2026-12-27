@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { animates, canOpen, closesSettings, crumbs, detailsShown, folderCardShown, formKey, headingWait, opens, overlays, panelAfterMove, panelShown, projectChange, setPanel, wantsTab } from "./src/nav.ts";
+import { canOpen, closesSettings, crumbs, detailsShown, folderCardShown, formKey, headingWait, opens, overlays, panelAfterMove, panelShown, projectChange, setPanel, wantsTab } from "./src/nav.ts";
 
 test("only a switch from one project to another is said", () => {
   assert.equal(projectChange(null, "a"), null);
@@ -174,18 +174,10 @@ test("the graph shows the panel only when asked", () => {
   assert.equal(detailsShown(false, true, false), false);
 });
 
-test("animation follows the system until the switch is touched", () => {
-  // Never touched: the system's setting, either way.
-  assert.equal(animates(null, false), true);
-  assert.equal(animates(null, true), false);
-  // Touched: the choice, also against the system.
-  assert.equal(animates(true, true), true);
-  assert.equal(animates(false, false), false);
-});
-
-test("the style sheet goes by the app's own setting, not by the system alone", () => {
+test("the style sheet goes by the switch alone, and off leaves nothing moving", () => {
   const css = readFileSync(new URL("./src/app.css", import.meta.url), "utf8");
   assert.doesNotMatch(css, /@media[^{]*prefers-reduced-motion/);
-  // `:where` adds no weight: the two blocks keep the order of precedence they had.
-  assert.match(css, /:where\(\[data-motion="off"\]\) \* \{ animation: none !important; transition: none !important; \}/);
+  // One rule for "off", with no exception for fades. `:where` adds no weight.
+  const rules = [...css.matchAll(/^.*data-motion="off".*\{([^}]*)\}/gm)].map((m) => m[1].trim());
+  assert.deepEqual(rules, ["animation: none !important; transition: none !important;"]);
 });

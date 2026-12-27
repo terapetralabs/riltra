@@ -438,6 +438,8 @@ function Test-R4Report {
     Check 'R4 graph : Graph reachable by Tab' (Tab-To "e.id === 'view-graph'") (Focused)
     Key 'Enter'
     Check 'R4 graph : one dot for every area of the report' (Has "document.querySelectorAll('#graph [data-area]').length === $($report.areas.Count)")
+    # installed.ps1 switched Animation off at the first start.
+    Check 'R4 graph : nothing moves with animation off' (Page-Eval "(async () => { const at = () => [...document.querySelectorAll('#graph .node')].map(n => n.getAttribute('transform')).join(); const before = at(); await new Promise(r => setTimeout(r, 1000)); return before === at() && document.getAnimations().length === 0; })()")
     $lines = "(() => { const r = $json; const areas = new Set(r.areas.map(a => a.area)); const listed = l => areas.has(l.from) && areas.has(l.to); const pair = l => [l.from, l.to].sort().join('\n'); const proven = new Set(r.links.filter(listed).map(pair)); const guess = new Set(r.candidate_links.filter(listed).map(pair).filter(p => !proven.has(p))); const drawn = c => [...document.querySelectorAll('#graph line')].filter(l => l.dataset.candidate === c).map(l => l.dataset.a + '\n' + l.dataset.b).sort().join('|'); const same = set => [...set].sort().join('|'); return { proven: drawn('false') === same(proven), none: drawn('true') === '', guess: drawn('true') === same(guess) }; })()"
     Check 'R4 graph : proven lines are the report pairs, candidates hidden' (Page-Eval "(() => { const x = $lines; return x.proven && x.none; })()")
     Check 'R4 graph : Filter reachable by Tab' (Tab-To "e.id === 'graph-filter'") (Focused)

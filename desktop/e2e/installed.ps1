@@ -436,6 +436,14 @@ try {
     Check 'missing folder : no sidecar started' ($side.Count -eq 0)
     Shot '1-missing-folder'
 
+    # The Animation switch: on at a first start, whatever Windows says. It is switched off
+    # here, so that nothing later is judged or shot mid-motion.
+    Check 'animation : on at the first start' ((Page-Eval 'document.documentElement.dataset.motion') -eq 'on')
+    Open-Settings
+    Click 'animation'
+    Check 'animation : the switch turns it off' ([bool](Wait-Until { if ((Page-Eval "document.getElementById('animation').getAttribute('aria-checked') + ' ' + document.documentElement.dataset.motion") -eq 'false off') { $true } } 5))
+    Close-Settings
+
     Open-Settings
     Click 'use-default'
     Check 'settings : the dialog closes itself when the folder becomes ready' ([bool](Wait-Until { if (-not (Expanded) -and (Repo-Options) -eq 'three') { $true } })) (Repo-Options)
@@ -547,6 +555,7 @@ try {
     # --- 5. restart: saved choice, then default -------------------------------------------------
     $app = Start-App $other
     Check 'restart : the saved choice wins over the inherited variable' ([bool](Wait-Until { if ((Repo-Options) -eq 'bare,new,old,one,two') { $true } }))
+    Check 'animation : still off after a restart' ([bool](Wait-Until { if ((Page-Eval 'document.documentElement.dataset.motion') -eq 'off') { $true } } 5))
     Close-App $app
     Remove-Item (Join-Path $data 'preference.json')
     # The default is under %APPDATA%: point that at the fixtures, not at the real profile.

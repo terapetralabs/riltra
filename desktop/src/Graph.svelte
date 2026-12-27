@@ -3,7 +3,7 @@
   import { forceLink, forceSimulation, forceX, forceY, type Simulation, type SimulationNodeDatum } from "d3-force";
   import { onMount, untrack } from "svelte";
   import {
-    cardSpot, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, focusCamera, footprint, frameOf, GROW, grown, hitRadius, labelUp,
+    cardSpot, dotRadius, drawFrom, drift, easeCamera, EMPTY_TEXT, entry, fitCamera, floats, focusCamera, footprint, frameOf, GROW, grown, hitRadius, labelUp,
     layout, notices, placeLabels, short, spread, wide, zoomCamera, type Camera, type GraphUi, type LayoutDot, type Model, type Side, type Tag,
   } from "./graph";
   import { opens, overlays, wantsTab } from "./nav";
@@ -89,7 +89,7 @@
   /** The last input in the window. */
   let touched = performance.now();
   const rested = () => performance.now() - touched >= REST;
-  const floating = () => !document.hidden && document.hasFocus() && !rested();
+  const floating = () => floats(still, document.hidden, document.hasFocus(), rested());
   /** Any input; only resting dots need the loop started again. */
   function stir() {
     const asleep = rested();

@@ -288,7 +288,7 @@ dialog[open] { animation: drop 300ms cubic-bezier(.16, 1, .3, 1); }
 :is(.areas li, .hit, .v-list li):nth-of-type(n+12) { animation-delay: 264ms; }
 /* A view from memory is there at once: nothing of it comes in. */
 .cols.recalled > .middle.middle, .cols.recalled > .side, .recalled .areas li { animation: none; }
-/* `data-motion` is the app's effective setting: the switch in Settings, else the system's. */
+/* `data-motion` is the switch in Settings: off, nothing moves or fades. */
 :where([data-motion="off"]) * { animation: none !important; transition: none !important; }
 /* Overview as a graph: a heading with its two views, the filters, then the canvas takes the rest. */
 .titlebar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
@@ -387,6 +387,3 @@ dialog[open] { animation: drop 300ms cubic-bezier(.16, 1, .3, 1); }
 /* What a search does not match: fainter. A search also lights and dims at once (`at-once`). */
 .graph-canvas .dim.miss { opacity: 0.18; }
 .graph-canvas > svg.at-once .node, .graph-canvas > svg.at-once line { transition: none !important; }
-/* A fade is not motion: it stays where animation is off. Growing and moving do not. */
-:where([data-motion="off"]) .graph-canvas .node, :where([data-motion="off"]) .graph-canvas line, :where([data-motion="off"]) .graph-canvas .node .halo { transition: opacity 170ms ease-out, stroke-opacity 170ms ease-out, stroke 170ms ease-out, visibility 170ms !important; }
-:where([data-motion="off"]) .graph-canvas > svg.on .node, :where([data-motion="off"]) .graph-canvas > svg.on line { transition-duration: 230ms !important; }

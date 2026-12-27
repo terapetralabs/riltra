@@ -401,14 +401,10 @@ fn animation_file(handle: &AppHandle) -> Result<PathBuf, String> {
     Ok(data.map_err(|e| e.to_string())?.join("animation.txt"))
 }
 
-/// `None` until the switch is touched, and for a file that cannot be read: the system's
-/// setting applies then.
-fn read_animation(file: &Path) -> Option<bool> {
-    match std::fs::read_to_string(file).ok()?.as_str() {
-        "on" => Some(true),
-        "off" => Some(false),
-        _ => None,
-    }
+/// On until the switch turns it off, whatever the system says; a file that cannot be read
+/// is no choice.
+fn read_animation(file: &Path) -> bool {
+    !std::fs::read_to_string(file).is_ok_and(|text| text == "off")
 }
 
 fn write_animation(file: &Path, on: bool) -> Result<(), String> {
@@ -417,8 +413,10 @@ fn write_animation(file: &Path, on: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn animation(handle: AppHandle) -> Option<bool> {
-    read_animation(&animation_file(&handle).ok()?)
+fn animation(handle: AppHandle) -> bool {
+    animation_file(&handle)
+        .ok()
+        .is_none_or(|file| read_animation(&file))
 }
 
 #[tauri::command]
@@ -589,15 +587,15 @@ mod tests {
     }
 
     #[test]
-    fn the_animation_choice_is_none_until_made_and_outlives_the_app() {
+    fn animation_is_on_until_switched_off_and_the_choice_outlives_the_app() {
         let dir = scratch("animation");
         let file = dir.join("animation.txt");
-        // A preference file from before the switch: no choice, and the folder is still read.
+        // A preference file from before the switch: animation on, and the folder is still read.
         std::fs::write(dir.join("preference.json"), r#"{"data_folder":"x"}"#).unwrap();
-        assert_eq!(read_animation(&file), None);
+        assert!(read_animation(&file));
         for on in [false, true] {
             write_animation(&file, on).unwrap();
-            assert_eq!(read_animation(&file), Some(on));
+            assert_eq!(read_animation(&file), on);
         }
         assert_eq!(
             folder::load_saved(&dir.join("preference.json")),
@@ -617,7 +615,7 @@ mod tests {
         // "Use default", then "Choose folder": the switch stays as it was.
         for chosen in [None, Some(PathBuf::from("y"))] {
             apply(&app, chosen.clone()).unwrap();
-            assert_eq!(read_animation(&file), Some(false));
+            assert!(!read_animation(&file));
             assert_eq!(folder::load_saved(&preference), Ok(chosen));
         }
         std::fs::remove_dir_all(&dir).ok();
@@ -628,12 +626,12 @@ mod tests {
         let dir = scratch("broken");
         let (preference, file) = (dir.join("preference.json"), dir.join("animation.txt"));
         std::fs::write(&preference, "{not json").unwrap();
-        write_animation(&file, true).unwrap();
-        assert_eq!(read_animation(&file), Some(true));
+        write_animation(&file, false).unwrap();
+        assert!(!read_animation(&file));
         assert_eq!(std::fs::read_to_string(&preference).unwrap(), "{not json");
-        // A broken file of its own is no choice: the system's setting applies.
+        // A broken file of its own is no choice: animation is on.
         std::fs::write(&file, "maybe").unwrap();
-        assert_eq!(read_animation(&file), None);
+        assert!(read_animation(&file));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "maybe");
         std::fs::remove_dir_all(&dir).ok();
     }

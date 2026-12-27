@@ -28,7 +28,7 @@ export const newDraft = (): Draft =>
 export const dirty = (d: Draft) => d.text !== fromDisk(d.original) || (d.note.kind === "create" && d.note.name !== "");
 
 // What leaves the editor where it is. Anything not named here, new commands included, leaves it.
-const stays = ["set_dirty", "vault_show", "vault_tree", "show_map", "again", "cancel", "reload"];
+const stays = ["set_dirty", "vault_show", "vault_tree", "show_map", "again", "cancel", "reload", "set_animation"];
 
 export function keeps(command: string, args?: Record<string, unknown>): boolean {
   if (command === "vault_write") return ["create", "update"].includes((args?.note as { kind?: string } | undefined)?.kind ?? "");

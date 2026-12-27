@@ -115,11 +115,13 @@ would overlap are left out until a closer zoom, hover or focus. What the report 
 listed under `Report notices`, and a withheld graph proof is said as withheld, never as zero.
 
 Pointing at a dot (or picking it, or reaching it with the keyboard) fades what is not linked
-to it, grows the dot and its label, and leaves every other label where it was. With reduced
-motion the fade stays and the growing is immediate.
+to it, grows the dot and its label, and leaves every other label where it was. With animation
+off the fade stays and the growing is immediate.
 
-The layout takes the shape of the window. Motion follows the system's animation setting: with
-reduced motion nothing moves by itself. Otherwise dots spread in when the view first opens, a
+The layout takes the shape of the window. `Animation` in Settings turns motion on or off; until
+it is touched the app follows the system's animation setting. The choice is kept in
+`animation.txt` in the app's data folder, apart from the folder choice. With animation off
+nothing moves by itself. Otherwise dots spread in when the view first opens, a
 line under the pointer is drawn from the caller, the camera glides to a picked dot or a search
 hit, neighbours follow a dragged dot, and resting dots float while the window has focus. After
 10 seconds without input they stop where they are, to spare the processor, and float on from

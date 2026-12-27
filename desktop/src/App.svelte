@@ -4,6 +4,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { prefersReducedMotion } from "svelte/motion";
   import Changes from "./Changes.svelte";
   import Code from "./Code.svelte";
   import { dirty, held, keeps, newDraft, settle, startEdit, toDisk, type Draft } from "./edit";
@@ -11,7 +12,7 @@
   import { freshUi, prune } from "./graph";
   import Icon from "./Icon.svelte";
   import Knowledge from "./Knowledge.svelte";
-  import { closesSettings, crumbs, detailsShown, folderCardShown, headingWait, opens, overlays, panelAfterMove, panelShown, projectChange, screenNames, setPanel, type Crumb } from "./nav";
+  import { animates, closesSettings, crumbs, detailsShown, folderCardShown, headingWait, opens, overlays, panelAfterMove, panelShown, projectChange, screenNames, setPanel, type Crumb } from "./nav";
   import { noteError, notesEmpty } from "./notes";
   import Overview from "./Overview.svelte";
   import Palette from "./Palette.svelte";
@@ -51,6 +52,22 @@
   setSide(side);
   const detailsOpen = $derived(side.shown);
   let palette = $state<ReturnType<typeof Palette>>();
+  // The switch in the settings; `null` until touched, and the system's setting applies.
+  let animationChoice = $state<boolean | null>(null);
+  const animate = $derived(animates(animationChoice, prefersReducedMotion.current));
+  // The style sheet goes by this.
+  $effect(() => {
+    document.documentElement.dataset.motion = animate ? "on" : "off";
+  });
+  async function setAnimation() {
+    const on = !animate;
+    if (!(await call("set_animation", { on }))) return;
+    animationChoice = on;
+    // Turned on, the style sheet starts every entrance again, this dialog's too: it would
+    // blink. What is on screen is already in place.
+    await tick();
+    document.getAnimations().forEach((animation) => animation.finish());
+  }
   // The window has no native title bar: the header is it, and these are its buttons.
   const windowDo = (action: "minimize" | "toggleMaximize" | "close") =>
     getCurrentWindow()[action]().catch((e) => (problem = String(e)));
@@ -232,7 +249,11 @@
       }
     });
   });
-  listen<View>("view", (e) => show(e.payload)).then(async () => show(await invoke<View | null>("view")));
+  // The switch is read first: the first picture is drawn the way it says.
+  invoke<boolean | null>("animation")
+    .then((choice) => (animationChoice = choice), (e) => (problem = String(e)))
+    .then(() => listen<View>("view", (e) => show(e.payload)))
+    .then(async () => show(await invoke<View | null>("view")));
   listen<string>("problem", (e) => (problem = e.payload));
 
   const screen = $derived(view?.screen ?? "overview");
@@ -515,10 +536,12 @@
   {/if}
 {/snippet}
 
-<dialog bind:this={settingsDialog} id="settings-dialog" aria-labelledby="folder-title" onclose={() => (settings = false)}>
+<dialog bind:this={settingsDialog} id="settings-dialog" aria-labelledby="settings-title" onclose={() => (settings = false)}>
   {#if settings && view}
     <button id="close-settings" class="icon" title="Close (Esc)" aria-label="Close settings" onclick={() => settingsDialog?.close()}><Icon name="close" /></button>
+    <h2 id="settings-title">Settings</h2>
     {@render dataFolder(view, true)}
+    <button id="animation" role="switch" aria-checked={animate} onclick={setAnimation}>Animation</button>
     {#if problem}<p class="err" role="alert">{problem}</p>{/if}
   {/if}
 </dialog>
@@ -664,7 +687,7 @@
         {#key view.repo}<Knowledge {view} {call} {copy} {filters} {filter} {toDefinition} say={(message) => (problem = message)} />{/key}
       {:else if shownMap?.state === "done"}
         {#if listedMap(shownMap)}
-          {#key view.repo}<Overview map={shownMap.data} list={shownMap.list} chosen={view.selected_area} depth={view.depth} bind:ui={graph} {call} asking={view.last_map ? mapState : undefined} />{/key}
+          {#key view.repo}<Overview map={shownMap.data} list={shownMap.list} chosen={view.selected_area} depth={view.depth} bind:ui={graph} {call} asking={view.last_map ? mapState : undefined} still={!animate} />{/key}
         {:else}
           <p id="map-state">Map unavailable. {indexWords(shownMap.index)}</p>
         {/if}

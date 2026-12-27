@@ -12,19 +12,19 @@
   import { focusLater } from "./words";
 
   // The report's areas as dots and its relations as lines. Where a dot sits is only layout.
-  let { map, list, drawn, depth, ui = $bindable(), call }: {
+  let { map, list, drawn, depth, ui = $bindable(), call, still }: {
     map: any;
     list: number;
     drawn: Model;
     depth: number;
     ui: GraphUi;
     call: (command: string, args?: Record<string, unknown>) => void;
+    /** Animation is off: everything is where it ends up at once. */
+    still: boolean;
   } = $props();
 
   type Dot = SimulationNodeDatum & { id: string; x: number; y: number };
   type Spot = { x: number; y: number; r: number; p: number };
-  /** Asked of the system once a view: no motion means everything is where it ends up at once. */
-  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const color = (group: string) => {
     const i = drawn.groups.indexOf(group);
     return i < 8 ? i : "x";
@@ -307,6 +307,18 @@
     }
     if (part === 1) rising = 0;
   }
+
+  // Animation switched off or on while the graph is up: a frame already asked for is for the
+  // old setting.
+  $effect(() => {
+    still;
+    untrack(() => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      touched = performance.now();
+      changed();
+    });
+  });
 
   // A view set on another depth or another set of areas no longer fits.
   $effect(() => {

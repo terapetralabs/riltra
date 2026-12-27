@@ -3,7 +3,7 @@
 //! filesystem or process permission; the folder picker runs here.
 #![windows_subsystem = "windows"]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -393,6 +393,39 @@ fn use_default(app: State<'_, App>) -> Result<(), String> {
     apply(&app, None)
 }
 
+/// The switch in the settings, in a file of its own beside the folder choice: neither
+/// choice can overwrite the other. Not taken from `running`: the page may ask before the
+/// session is there.
+fn animation_file(handle: &AppHandle) -> Result<PathBuf, String> {
+    let data = handle.path().app_local_data_dir();
+    Ok(data.map_err(|e| e.to_string())?.join("animation.txt"))
+}
+
+/// `None` until the switch is touched, and for a file that cannot be read: the system's
+/// setting applies then.
+fn read_animation(file: &Path) -> Option<bool> {
+    match std::fs::read_to_string(file).ok()?.as_str() {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn write_animation(file: &Path, on: bool) -> Result<(), String> {
+    std::fs::write(file, if on { "on" } else { "off" })
+        .map_err(|e| format!("choice cannot be saved: {}", e.kind()))
+}
+
+#[tauri::command]
+fn animation(handle: AppHandle) -> Option<bool> {
+    read_animation(&animation_file(&handle).ok()?)
+}
+
+#[tauri::command]
+fn set_animation(handle: AppHandle, on: bool) -> Result<(), String> {
+    write_animation(&animation_file(&handle)?, on)
+}
+
 #[tauri::command]
 fn vault_write(app: State<'_, App>, id: u64, note: NoteWrite) -> Result<(), String> {
     send(&app, Cmd::VaultWrite { id, note })
@@ -474,7 +507,9 @@ fn main() {
             use_default,
             vault_write,
             vault_init,
-            set_dirty
+            set_dirty,
+            animation,
+            set_animation
         ])
         .setup(|app| Ok(start(app.handle())?))
         .on_window_event(|window, event| {
@@ -530,5 +565,76 @@ mod tests {
         apply(&app, Some("x".into())).unwrap();
         assert!(matches!(rx.try_recv(), Ok(Cmd::Folder(Ok(Some(_))))));
         std::fs::remove_file(&preference).unwrap();
+    }
+
+    /// An app whose preference file is in `dir`.
+    fn started(dir: &Path) -> (App, mpsc::UnboundedReceiver<Cmd>) {
+        let (cmds, rx) = mpsc::unbounded_channel();
+        let app = App::default();
+        *app.running.lock().unwrap() = Some(Running {
+            cmds,
+            task: None,
+            preference: dir.join("preference.json"),
+            instance: PathBuf::new(),
+            lock: None,
+        });
+        (app, rx)
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("riltra-main-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_animation_choice_is_none_until_made_and_outlives_the_app() {
+        let dir = scratch("animation");
+        let file = dir.join("animation.txt");
+        // A preference file from before the switch: no choice, and the folder is still read.
+        std::fs::write(dir.join("preference.json"), r#"{"data_folder":"x"}"#).unwrap();
+        assert_eq!(read_animation(&file), None);
+        for on in [false, true] {
+            write_animation(&file, on).unwrap();
+            assert_eq!(read_animation(&file), Some(on));
+        }
+        assert_eq!(
+            folder::load_saved(&dir.join("preference.json")),
+            Ok(Some("x".into()))
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_folder_choice_and_the_animation_choice_never_overwrite_each_other() {
+        let dir = scratch("both");
+        let (preference, file) = (dir.join("preference.json"), dir.join("animation.txt"));
+        let (app, _rx) = started(&dir);
+        apply(&app, Some("x".into())).unwrap();
+        write_animation(&file, false).unwrap();
+        assert_eq!(folder::load_saved(&preference), Ok(Some("x".into())));
+        // "Use default", then "Choose folder": the switch stays as it was.
+        for chosen in [None, Some(PathBuf::from("y"))] {
+            apply(&app, chosen.clone()).unwrap();
+            assert_eq!(read_animation(&file), Some(false));
+            assert_eq!(folder::load_saved(&preference), Ok(chosen));
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_switch_leaves_a_broken_preference_alone() {
+        let dir = scratch("broken");
+        let (preference, file) = (dir.join("preference.json"), dir.join("animation.txt"));
+        std::fs::write(&preference, "{not json").unwrap();
+        write_animation(&file, true).unwrap();
+        assert_eq!(read_animation(&file), Some(true));
+        assert_eq!(std::fs::read_to_string(&preference).unwrap(), "{not json");
+        // A broken file of its own is no choice: the system's setting applies.
+        std::fs::write(&file, "maybe").unwrap();
+        assert_eq!(read_animation(&file), None);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "maybe");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

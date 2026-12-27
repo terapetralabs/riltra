@@ -9,7 +9,7 @@
   import { focusLater } from "./words";
 
   // One `riltra_project_map` payload: shown as it came, in backend order.
-  let { map, list, chosen, depth, ui = $bindable(), call, asking }: {
+  let { map, list, chosen, depth, ui = $bindable(), call, asking, still }: {
     map: any;
     list: number;
     chosen: string | null;
@@ -18,6 +18,8 @@
     call: (command: string, args?: Record<string, unknown>) => void;
     /** Set while this map is the last one: how the new one is coming along. */
     asking?: Snippet;
+    /** Animation is off: the graph stands still. */
+    still: boolean;
   } = $props();
   const areas = $derived(map.areas as Area[]);
   const area = $derived(areas.find((a) => a.area === chosen) ?? null);
@@ -110,7 +112,7 @@
   {:else if drawn}
     <section aria-labelledby="areas-title" class="graph-page col middle">
       {@render title()}
-      <Graph {map} {list} {drawn} {depth} bind:ui {call} />
+      <Graph {map} {list} {drawn} {depth} bind:ui {call} {still} />
     </section>
   {:else}
     <section aria-labelledby="areas-title" class="areas results col middle">

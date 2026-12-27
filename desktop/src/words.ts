@@ -103,10 +103,11 @@ const blocking = ["no-index", "unavailable", "schema-older", "schema-newer"];
 
 /** The one warning block above the page: an index that is not fresh, a failed graph proof, or
  *  both. `guide` is the core's repair for the index; the proof's own is in `proof`. */
-export function warningBlock(status: Panel, map: Panel) {
+export function warningBlock(status: Panel, map: Panel, drawn: Panel = map) {
   const answered = status.state === "done" ? status : null;
   const index = answered && !["fresh", "not-applicable"].includes(answered.index.kind) ? answered.index : null;
-  const data = map.state === "done" ? (map.data as any) : null;
+  // The proof is of the map on screen, which can be the last one; the repair never is.
+  const data = drawn.state === "done" ? (drawn.data as any) : null;
   const incompatible = data?.graph_proof === "incompatible";
   if (!index && !incompatible) return null;
   // Without a repair of its own the map's can be the proof's, which the proof part shows.

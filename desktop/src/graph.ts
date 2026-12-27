@@ -7,7 +7,7 @@ export interface Filters { hidden: Set<string>; calls: boolean; references: bool
 /** What the window keeps of the Graph view while one project is open. */
 export interface GraphUi extends Filters {
   view: "list" | "graph"; selected: string | null; refocus: boolean;
-  /** This visit opened on a remembered map: the dots do not start out from the middle. */
+  /** This visit opened on a remembered map: nothing of the Overview animates in. */
   recalled: boolean;
   /** Where the reader left the view; `null` follows the layout. `frame` says which report it was set on. */
   camera: Camera | null; frame: string; places: Map<string, { x: number; y: number }>;

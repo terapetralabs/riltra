@@ -81,7 +81,7 @@
   </div>
 {/snippet}
 
-<div class="overview cols">
+<div class="overview cols" class:recalled={ui.recalled}>
   {#if area}
     <section id="area-view" class="col middle" aria-label="Area">
       {@render partial(true)}

@@ -418,7 +418,7 @@
   const sameHome = $derived(view && view.folder_origin !== "Default");
   // The core's own words and commands, shown as they came. A core that sends none (older
   // than the repair contract) leaves only the state label.
-  const block = $derived(view && ready && !vault && view.repo ? warningBlock(view.status, view.map) : null);
+  const block = $derived(view && ready && !vault && view.repo ? warningBlock(view.status, view.map, shownMap) : null);
   const copy = (text: string) =>
     navigator.clipboard.writeText(text).then(
       () => (problem = ""),

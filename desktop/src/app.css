@@ -281,6 +281,8 @@ dialog[open] { animation: drop 300ms cubic-bezier(.16, 1, .3, 1); }
 :is(.areas li, .hit, .v-list li):nth-of-type(10) { animation-delay: 216ms; }
 :is(.areas li, .hit, .v-list li):nth-of-type(11) { animation-delay: 240ms; }
 :is(.areas li, .hit, .v-list li):nth-of-type(n+12) { animation-delay: 264ms; }
+/* A view from memory is there at once: nothing of it comes in. */
+.cols.recalled > .middle.middle, .cols.recalled > .side, .recalled .areas li { animation: none; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 /* Overview as a graph: a heading with its two views, the filters, then the canvas takes the rest. */
 .titlebar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }

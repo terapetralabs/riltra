@@ -4202,8 +4202,12 @@ async fn the_notes_row_shows_the_list_instead_of_the_note() {
 
     // On the list already: nothing to do.
     app.send(Cmd::Navigate(Screen::Vault));
+    // The project status that going back to Code asked for can still be on its way.
     app.until("notes again", |v| {
-        v.screen == Screen::Vault && answered(&v.vault_list) && answered(&v.vault_status)
+        v.screen == Screen::Vault
+            && answered(&v.status)
+            && answered(&v.vault_list)
+            && answered(&v.vault_status)
     })
     .await;
     app.send(Cmd::Navigate(Screen::Vault));
@@ -5092,6 +5096,31 @@ async fn a_lost_move_ends_on_the_note_wherever_it_is() {
         })
         .await;
     assert_eq!(done(&v.vault_note).1["content"], NOTE);
+    app.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_given_up_on_is_not_cut_off() {
+    let fx = Fixture::new("move-given-up");
+    let root = fx.vault("empty", "notes", &[("Wiki/a.md", NOTE)]);
+    let mut app = fx.app(Some("empty"));
+    let v = app.editing("Wiki/a.md").await;
+    // Due as soon as it is sent: a core killed at the deadline has not made the move.
+    app.send(Cmd::Timeout(Duration::ZERO));
+    app.send(move_note(1, "Wiki/a.md", &hash_of(&v), "Scratch"));
+    app.until("sent", |v| {
+        !matches!(v.vault_write, Panel::Idle | Panel::Queued)
+    })
+    .await;
+    app.send(Cmd::Timeout(Duration::from_secs(30)));
+    let v = app
+        .until("the note read again", |v| {
+            answered(&v.vault_note) && !waiting(&v.vault_write)
+        })
+        .await;
+    assert_eq!(v.vault_path.as_deref(), Some("Scratch/a.md"));
+    assert_eq!(done(&v.vault_note).1["content"], NOTE);
+    assert!(!root.join("Wiki/a.md").exists());
     app.stop().await;
 }
 

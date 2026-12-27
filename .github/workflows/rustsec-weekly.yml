@@ -1,0 +1,40 @@
+name: rustsec-weekly
+
+# Keep the scheduled refresh separate from the full cross-platform CI matrix.
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Install pinned cargo-audit
+        run: cargo install cargo-audit --version 0.22.2 --locked
+      - name: Fetch and audit the advisory database
+        shell: bash
+        run: |
+          set -euo pipefail
+          db="$RUNNER_TEMP/rustsec-advisory-db"
+          git clone https://github.com/RustSec/advisory-db.git "$db"
+          cargo audit --version
+          sha256sum Cargo.lock
+          # Let cargo-audit refresh both the advisory DB and the crates.io
+          # index; --no-fetch would also disable its yanked-crate refresh.
+          result=0
+          cargo audit --file Cargo.lock --db "$db" || result=$?
+          printf 'Advisory database commit: '
+          git -C "$db" rev-parse HEAD
+          printf 'Advisory database commit date: '
+          git -C "$db" log -1 --format=%cI
+          printf 'Audit time (UTC): '
+          date -u +'%Y-%m-%dT%H:%M:%SZ'
+          exit "$result"

@@ -34,7 +34,7 @@ jobs:
     # stalled runner holds a job until GitHub's 6 h default.
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
       - name: Refuse any ref other than master
@@ -63,7 +63,7 @@ jobs:
     # Same rule as `guard`: the longest package job was macos-x64 at 405 s.
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: dtolnay/rust-toolchain@stable
       - name: Fetch locked sources for complete SBOM and notices
         run: cargo fetch --locked
@@ -103,7 +103,7 @@ jobs:
     # Ceiling for the suite on one archive; no build runs here.
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/download-artifact@v7
         with:
           name: riltra-${{ matrix.platform }}

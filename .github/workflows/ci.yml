@@ -1,5 +1,7 @@
 name: ci
 
+# Update checkout pins across workflows together after verifying the release's
+# full commit SHA against the upstream actions/checkout repository.
 on:
   push:
   pull_request:
@@ -29,7 +31,7 @@ jobs:
     outputs:
       code: ${{ steps.diff.outputs.code }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
       - id: diff
@@ -86,7 +88,7 @@ jobs:
     # 6 h default: run 41669633876 held a macos-15 job until that limit.
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
       - name: Enforce public documentation boundary
@@ -149,7 +151,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: dtolnay/rust-toolchain@stable
       - name: Install pinned protoc (Windows)
         if: runner.os == 'Windows'
@@ -414,7 +416,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: dtolnay/rust-toolchain@stable
       - name: Fetch locked sources for complete SBOM and notices
         run: cargo fetch --locked
@@ -445,7 +447,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: dtolnay/rust-toolchain@stable
       - name: Install pinned cargo-audit
         run: cargo install cargo-audit --version 0.22.2 --locked
@@ -461,7 +463,7 @@ jobs:
     env:
       GITLEAKS_BIN: ${{ github.workspace }}/bin/gitleaks
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
       - name: Install pinned gitleaks 8.30.1

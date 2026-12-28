@@ -34,8 +34,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
       - name: Fetch locked sources for dependency audit
         run: cargo fetch --locked
@@ -56,7 +57,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
       - name: Fetch locked sources for complete SBOM and notices
         run: cargo fetch --locked
       - name: Release build
@@ -69,7 +72,7 @@ jobs:
       - name: Clean-install smoke of the archive
         shell: bash
         run: bash release/smoke.sh dist/riltra-*-macos-arm64.tar.gz
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: riltra-macos-arm64
           path: dist/riltra-*

@@ -17,6 +17,9 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
       - name: Install pinned cargo-audit
         run: cargo install cargo-audit --version 0.22.2 --locked
       - name: Fetch and audit the advisory database
@@ -26,11 +29,12 @@ jobs:
           db="$RUNNER_TEMP/rustsec-advisory-db"
           git clone https://github.com/RustSec/advisory-db.git "$db"
           cargo audit --version
-          sha256sum Cargo.lock
+          sha256sum Cargo.lock desktop/src-tauri/Cargo.lock
           # Let cargo-audit refresh both the advisory DB and the crates.io
           # index; --no-fetch would also disable its yanked-crate refresh.
           result=0
           cargo audit --file Cargo.lock --db "$db" || result=$?
+          cargo audit --file desktop/src-tauri/Cargo.lock --db "$db" || result=1
           printf 'Advisory database commit: '
           git -C "$db" rev-parse HEAD
           printf 'Advisory database commit date: '
@@ -38,3 +42,11 @@ jobs:
           printf 'Audit time (UTC): '
           date -u +'%Y-%m-%dT%H:%M:%SZ'
           exit "$result"
+      - name: Audit Desktop npm dependencies
+        if: ${{ !cancelled() }}
+        working-directory: desktop
+        run: |
+          node --version
+          npm --version
+          sha256sum package-lock.json
+          npm audit --package-lock-only --include=prod --include=dev --include=optional --include=peer

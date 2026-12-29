@@ -52,9 +52,10 @@ examples.
 
 - The core makes no network calls. The opt-in providers above are outside that
   statement and run with your permissions.
-- The repository registry confines every query to canonical, registered roots;
-  moved or retargeted roots are rejected, and unreadable Git metadata is
-  reported as invalid rather than guessed.
+- Riltra uses canonical registered roots and path containment checks. These
+  checks have not established a complete containment guarantee when paths
+  change during an operation; Riltra is not an operating system sandbox.
+  Unreadable Git metadata is reported as invalid rather than guessed.
 - Retrieved source, comments, documents and notes are untrusted data. Riltra
   does not make an LLM client immune to instructions embedded in that data;
   review tool actions requested by the client before approving them.

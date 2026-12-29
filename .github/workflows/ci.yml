@@ -2,6 +2,8 @@ name: ci
 
 # Update checkout pins across workflows together after verifying the release's
 # full commit SHA against the upstream actions/checkout repository.
+# For other action pins, verify the upstream ref and update matching uses
+# together; the Rust action pin still selects the current stable toolchain.
 on:
   push:
   pull_request:
@@ -104,8 +106,9 @@ jobs:
           bash security/check-public-doc-boundary.sh "$base" "$BOUNDARY_HEAD"
           bash security/check-public-doc-boundary.test.sh
           bash security/check-public-doc-boundary-outgoing.test.sh
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
       # Cargo's offline dependency audit can need package sources for
       # platform-specific lockfile entries. Provision them here; this is CI
@@ -152,7 +155,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
       - name: Install pinned protoc (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -417,7 +422,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
       - name: Fetch locked sources for complete SBOM and notices
         run: cargo fetch --locked
       - name: Release build
@@ -448,7 +455,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
       - name: Install pinned cargo-audit
         run: cargo install cargo-audit --version 0.22.2 --locked
       - name: Audit locked dependencies against RustSec

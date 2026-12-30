@@ -4,8 +4,14 @@ name: ci
 # full commit SHA against the upstream actions/checkout repository.
 # For other action pins, verify the upstream ref and update matching uses
 # together; the Rust action pin still selects the current stable toolchain.
+#
+# Pushes to other branches do not run this workflow: their pull request already
+# runs the same matrix, and a push run next to it doubled the work for every
+# commit. Tags keep running it. push-scan.yml still scans those branch pushes.
 on:
   push:
+    branches: [master, feat/desktop]
+    tags: ['**']
   pull_request:
 
 permissions:

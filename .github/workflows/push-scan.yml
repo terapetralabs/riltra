@@ -1,0 +1,43 @@
+name: push-scan
+
+# Secret scan for pushes to branches that ci.yml does not run on. A branch with
+# a pull request is scanned again by the `security` job of ci.yml; this keeps a
+# branch without one covered. Same pinned scanner and scan.sh modes as ci.yml.
+on:
+  push:
+    branches-ignore: [master, feat/desktop]
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      GITLEAKS_BIN: ${{ github.workspace }}/bin/gitleaks
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+      - name: Install pinned gitleaks 8.30.1
+        run: |
+          mkdir -p "$PWD/bin"
+          curl -sSfL -o /tmp/gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tar.gz -C "$PWD/bin" gitleaks
+      - name: Scan pushed commits
+        if: github.event.before != '0000000000000000000000000000000000000000'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: security/scan.sh range "$BEFORE..$AFTER"
+      - name: Scan new branch commits
+        if: github.event.before == '0000000000000000000000000000000000000000'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git fetch --no-tags origin "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
+          security/scan.sh new-branch "$DEFAULT_BRANCH"

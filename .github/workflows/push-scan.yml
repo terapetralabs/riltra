@@ -29,15 +29,17 @@ jobs:
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf /tmp/gitleaks.tar.gz -C "$PWD/bin" gitleaks
       - name: Scan pushed commits
-        if: github.event.before != '0000000000000000000000000000000000000000'
         env:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
-        run: security/scan.sh range "$BEFORE..$AFTER"
-      - name: Scan new branch commits
-        if: github.event.before == '0000000000000000000000000000000000000000'
-        env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          git fetch --no-tags origin "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
-          security/scan.sh new-branch "$DEFAULT_BRANCH"
+          # A new branch (all-zero before) or a force-push (before no longer on
+          # the remote) has no usable range: scan what the branch adds to the
+          # default branch instead.
+          if [ "$BEFORE" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            security/scan.sh range "$BEFORE..$AFTER"
+          else
+            git fetch --no-tags origin "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
+            security/scan.sh new-branch "$DEFAULT_BRANCH"
+          fi

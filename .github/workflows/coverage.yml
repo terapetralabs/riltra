@@ -1,0 +1,54 @@
+name: coverage
+
+# Line coverage baseline (roadmap S2.2). Scope: the default features of the
+# `riltra` crate on Linux, unit and integration tests. It sets no threshold and
+# is not a required check.
+on:
+  push:
+    branches: [master]
+  pull_request:
+    paths: ['.github/workflows/coverage.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: llvm-tools-preview
+      - name: Install pinned cargo-llvm-cov
+        run: cargo install cargo-llvm-cov --version 0.9.4 --locked
+      - name: Fetch locked sources
+        run: cargo fetch --locked
+      - name: Test with coverage instrumentation
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: cargo llvm-cov --locked --no-report
+      - name: Report
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p coverage
+          cargo llvm-cov report --lcov --output-path coverage/lcov.info
+          {
+            echo "Coverage at \`$GITHUB_SHA\`, default features, Linux. Files under tests/ and examples/ are left out. Inline test modules in src/ and the generated scip_proto.rs are counted. Feature-gated and non-Linux code is not compiled, so it is not listed."
+            echo '```'
+            cargo llvm-cov --version
+            cargo llvm-cov report
+            echo '```'
+          } | tee coverage/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage/
+          if-no-files-found: error

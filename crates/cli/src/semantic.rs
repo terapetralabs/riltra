@@ -305,7 +305,29 @@ fn confined_read_classified_with(
     let canonical_root = root
         .canonicalize()
         .map_err(|e| ConfinedReadError::Path(format!("repository root unavailable: {e}")))?;
-    let (candidate, _) = confined_path(&canonical_root, rel).map_err(ConfinedReadError::Path)?;
+    let bound_root = crate::paths::BoundRoot::open_checked(&canonical_root)
+        .map_err(|e| ConfinedReadError::Path(format!("repository root unavailable: {e}")))?;
+    confined_read_bound_with(&canonical_root, &bound_root, rel, cap_bytes, before_open)
+}
+
+pub(crate) fn confined_read_bound(
+    canonical_root: &Path,
+    bound_root: &crate::paths::BoundRoot,
+    rel: &str,
+    cap_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    confined_read_bound_with(canonical_root, bound_root, rel, cap_bytes, || {})
+        .map_err(ConfinedReadError::into_message)
+}
+
+fn confined_read_bound_with(
+    canonical_root: &Path,
+    bound_root: &crate::paths::BoundRoot,
+    rel: &str,
+    cap_bytes: u64,
+    before_open: impl FnOnce(),
+) -> Result<Vec<u8>, ConfinedReadError> {
+    let (candidate, _) = confined_path(canonical_root, rel).map_err(ConfinedReadError::Path)?;
     let entry_meta = candidate.symlink_metadata().map_err(|e| {
         let message = format!("cannot stat '{rel}': {e}");
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -335,16 +357,19 @@ fn confined_read_classified_with(
             meta.len()
         )));
     }
-    candidate
+    let resolved_before_open = candidate
         .canonicalize()
-        .map_err(|e| ConfinedReadError::Io(format!("cannot resolve '{rel}': {e}")))?
-        .strip_prefix(&canonical_root)
+        .map_err(|e| ConfinedReadError::Io(format!("cannot resolve '{rel}': {e}")))?;
+    let relative_to_root = resolved_before_open
+        .strip_prefix(canonical_root)
         .map_err(|_| {
             ConfinedReadError::Path(format!("document path escapes repository: '{rel}'"))
         })?;
+    // Open the resolved in-root path relative to the already-open directory.
+    // Resolving first also preserves support for absolute links within root.
     // The test hook models a path swap after validation and immediately before open.
     before_open();
-    let mut file = std::fs::File::open(&candidate).map_err(|e| {
+    let mut file = bound_root.open_file(relative_to_root).map_err(|e| {
         let message = format!("cannot read '{rel}': {e}");
         if e.kind() == std::io::ErrorKind::NotFound {
             ConfinedReadError::NotFound(message)
@@ -362,7 +387,7 @@ fn confined_read_classified_with(
     let resolved = candidate
         .canonicalize()
         .map_err(|e| ConfinedReadError::Io(format!("cannot resolve '{rel}': {e}")))?;
-    resolved.strip_prefix(&canonical_root).map_err(|_| {
+    resolved.strip_prefix(canonical_root).map_err(|_| {
         ConfinedReadError::Path(format!("document path escapes repository: '{rel}'"))
     })?;
     let len = opened_meta.len();
@@ -375,7 +400,7 @@ fn confined_read_classified_with(
     let mut bytes = Vec::new();
     use std::io::Read as _;
     file.by_ref()
-        .take(cap_bytes + 1)
+        .take(cap_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| {
             let message = format!("cannot read '{rel}': {e}");
@@ -692,6 +717,78 @@ mod tests {
             confined_read_classified(&root, "README.md", 1024).unwrap(),
             b"inside target"
         );
+    }
+
+    #[test]
+    fn confined_read_keeps_absolute_internal_symlink_support() {
+        let root = tmpdir("sem-absolute-internal-link");
+        let target = root.join("target.md");
+        std::fs::write(&target, "inside target").unwrap();
+        let link = root.join("README.md");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&target, &link).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&target, &link).is_ok();
+        if !linked {
+            eprintln!("SKIP: this environment does not permit file symlink creation");
+            assert!(root
+                .canonicalize()
+                .unwrap()
+                .starts_with(std::env::temp_dir().canonicalize().unwrap()));
+            std::fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        assert_eq!(
+            confined_read_classified(&root, "README.md", 1024).unwrap(),
+            b"inside target"
+        );
+        assert!(root
+            .canonicalize()
+            .unwrap()
+            .starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn confined_read_keeps_internal_directory_link_support() {
+        let root = tmpdir("sem-internal-dir-link");
+        let target = root.join("docs");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("guide.md"), b"inside target").unwrap();
+        let link = root.join("linked");
+        assert!(
+            crate::testutil::link_dir(&target, &link),
+            "directory link fixture unavailable"
+        );
+        assert_eq!(
+            confined_read_classified(&root, "linked/guide.md", 1024).unwrap(),
+            b"inside target"
+        );
+        assert!(root
+            .canonicalize()
+            .unwrap()
+            .starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        #[cfg(windows)]
+        std::fs::remove_dir(&link).unwrap();
+        #[cfg(unix)]
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn confined_read_keeps_alternate_data_stream_support() {
+        let dir = tmpdir("sem-stream").canonicalize().unwrap();
+        std::fs::write(dir.join("entry.txt"), b"default").unwrap();
+        std::fs::write(dir.join("entry.txt:notes"), b"stream").unwrap();
+        assert_eq!(confined_read(&dir, "entry.txt", 1024).unwrap(), b"default");
+        assert_eq!(
+            confined_read(&dir, "entry.txt:notes", 1024).unwrap(),
+            b"stream"
+        );
+        assert!(confined_read(&dir, "entry.txt:notes", 2).is_err());
+        assert!(dir.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

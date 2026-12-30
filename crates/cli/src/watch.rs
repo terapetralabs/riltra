@@ -239,7 +239,7 @@ impl WatchDeps for RealDeps {
     }
 
     fn build(&mut self) -> Result<IndexSummary, String> {
-        index::build(&self.home, &self.name, &self.root, false)
+        index::build_registered(&self.home, &self.name, &self.root, false)
     }
 
     fn freshness(&mut self) -> Freshness {

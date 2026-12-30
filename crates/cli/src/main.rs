@@ -311,7 +311,7 @@ fn cmd_index(name: &str, full: bool, out: &mut String, err: &mut String) -> i32 
         Ok(paths) => paths,
         Err(code) => return code,
     };
-    match index::build(&home, name, Path::new(&root), full) {
+    match index::build_registered(&home, name, Path::new(&root), full) {
         Ok(summary) => {
             *out = response::index_summary_json(name, &root, &summary) + "\n";
             0
@@ -509,7 +509,7 @@ fn cmd_grep(options: args::GrepArgs, out: &mut String, err: &mut String) -> i32 
                 return 3;
             }
         };
-        let found = grep::grep_repo(Path::new(&root), Some(&tx), &req);
+        let found = grep::grep_registered_repo(Path::new(&root), Some(&tx), &req);
         if found.is_ok() {
             if let Err(e) = tx.commit() {
                 err.push_str(&format!("error: {e}\n"));
@@ -518,7 +518,7 @@ fn cmd_grep(options: args::GrepArgs, out: &mut String, err: &mut String) -> i32 
         }
         found
     } else {
-        grep::grep_repo(Path::new(&root), None, &req)
+        grep::grep_registered_repo(Path::new(&root), None, &req)
     };
     match outcome {
         Ok(result) => {
@@ -725,7 +725,7 @@ fn cmd_scan(
         paths: paths.to_vec(),
         symbol: symbol.map(str::to_string),
     };
-    match scan::scan_repo(name, &canon, &opts) {
+    match scan::scan_registered_repo(name, &canon, &opts) {
         Ok(json) => {
             *out = json + "\n";
             0

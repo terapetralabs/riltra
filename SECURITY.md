@@ -56,6 +56,11 @@ examples.
   checks have not established a complete containment guarantee when paths
   change during an operation; Riltra is not an operating system sandbox.
   Unreadable Git metadata is reported as invalid rather than guessed.
+- A repository is registered by its path, not by the identity of its folder.
+  If that folder is replaced by another at the same path (a fresh clone, for
+  example), Riltra reads the new one without asking you to register it again.
+- Git and repository configuration are read through the repository's path, not
+  through the directory handle used to read source files.
 - Retrieved source, comments, documents and notes are untrusted data. Riltra
   does not make an LLM client immune to instructions embedded in that data;
   review tool actions requested by the client before approving them.

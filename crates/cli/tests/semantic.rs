@@ -64,12 +64,15 @@ fn license_is_reviewed(name: &str, version: &str, expression: &str, optional: bo
         "(MIT OR Apache-2.0) AND Unicode-3.0"
             | "Apache-2.0"
             | "Apache-2.0 OR MIT"
+            | "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
             | "MIT"
             | "MIT OR Apache-2.0"
             | "Unlicense OR MIT"
             | "Zlib"
     );
-    if core {
+    if core
+        || (name == "winx" && version == "0.36.5" && expression == "Apache-2.0 WITH LLVM-exception")
+    {
         return true;
     }
     optional
@@ -150,6 +153,24 @@ fn license_audit_requires_a_reviewed_complete_expression() {
         "new-crate",
         "1.0.0",
         "MIT AND MPL-2.0",
+        false
+    ));
+    assert!(license_is_reviewed(
+        "winx",
+        "0.36.5",
+        "Apache-2.0 WITH LLVM-exception",
+        false
+    ));
+    assert!(!license_is_reviewed(
+        "other-crate",
+        "0.36.5",
+        "Apache-2.0 WITH LLVM-exception",
+        false
+    ));
+    assert!(!license_is_reviewed(
+        "winx",
+        "0.36.6",
+        "Apache-2.0 WITH LLVM-exception",
         false
     ));
     assert!(!license_is_reviewed(

@@ -361,7 +361,7 @@ fn run_with_hooks(
             Err(e) => return fail(3, e, error),
         };
         if approved {
-            if let Err(e) = index::build(&home, &name, &root, false) {
+            if let Err(e) = index::build_registered(&home, &name, &root, false) {
                 return fail(3, e, error);
             }
             report = match overview::collect(&home, &name, &root) {

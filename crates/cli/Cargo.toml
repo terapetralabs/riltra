@@ -6,6 +6,8 @@ license.workspace = true
 description = "Local code map and project notebook for developers and AI coding agents: CLI and MCP server"
 
 [dependencies]
+cap-fs-ext = "=4.0.3"
+cap-std = "=4.0.3"
 protobuf = "3.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
@@ -29,6 +31,9 @@ lancedb = { version = "=0.41.0", default-features = false, optional = true }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["api-24", "load-dynamic"], optional = true }
 sha2 = "0.10"
 tokenizers = { version = "=0.23.2", default-features = false, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 
 [features]
 default = []

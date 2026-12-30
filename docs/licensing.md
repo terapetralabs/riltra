@@ -1,5 +1,28 @@
 # Dependency & License Inventory
 
+## Capability-based filesystem reads
+
+The filesystem boundary work adds `cap-std` and its new locked transitive
+dependencies. It also directly uses the already-locked `windows-sys` 0.61.2
+(MIT OR Apache-2.0; https://github.com/microsoft/windows-rs) for Windows-only
+handle operations. Platform-specific packages are compiled only where applicable.
+For `winx` 0.36.5 the Apache-2.0 license with LLVM exception is reviewed for
+the Windows core graph; the audit exception is limited to this package/version.
+
+| Package | Version | License | Origin |
+|---|---|---|---|
+| ambient-authority | 0.0.2 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/ambient-authority |
+| cap-fs-ext | 4.0.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/cap-std |
+| cap-primitives | 4.0.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/cap-std |
+| cap-std | 4.0.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/cap-std |
+| fs-set-times | 0.20.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/fs-set-times |
+| io-extras | 0.19.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/io-extras |
+| io-lifetimes | 2.0.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/io-lifetimes |
+| io-lifetimes | 3.0.2 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/io-lifetimes |
+| maybe-owned | 0.3.4 | MIT OR Apache-2.0 | https://github.com/rustonaut/maybe-owned |
+| rustix-linux-procfs | 0.1.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/rustix-linux-procfs |
+| winx | 0.36.5 | Apache-2.0 WITH LLVM-exception | https://github.com/sunfishcode/winx |
+
 ## CI security tooling
 
 | Package | Version | License | Origin | Distribution |

@@ -277,14 +277,15 @@ fn walk_plan(
             return;
         }
     };
-    for (name, file_type) in dir_entries {
-        let name = name.to_string_lossy().replace('\\', "/");
+    for (raw, file_type) in dir_entries {
+        // `raw` opens and joins the real entry; the lossy form only labels it.
+        let name = raw.to_string_lossy().replace('\\', "/");
         let rel = if prefix.is_empty() {
             name.clone()
         } else {
             format!("{prefix}/{name}")
         };
-        let full = dir.join(&name);
+        let full = dir.join(&raw);
         if file_type.is_symlink() {
             plan.push(PlannedFile {
                 rel,
@@ -297,7 +298,7 @@ fn walk_plan(
             if name == ".git" || is_ignored(rules, &rel) {
                 continue; // default + rule skips: subtrees never entered, uncounted
             }
-            match bound.open_child_dir(std::ffi::OsStr::new(&name)) {
+            match bound.open_child_dir(&raw) {
                 Ok(child) => walk_plan(&child, &full, &rel, rules, plan, skips),
                 Err(_) => skips.unreadable += 1,
             }
@@ -550,6 +551,24 @@ mod tests {
         std::fs::remove_dir(&link).unwrap();
         #[cfg(unix)]
         std::fs::remove_file(&link).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A directory whose real name holds a backslash must still be opened by
+    /// that real name; only its label is normalized. Otherwise the walk counts
+    /// it unreadable and freshness is stuck at `content-unverifiable`.
+    #[cfg(unix)]
+    #[test]
+    fn walk_opens_directory_names_with_backslash() {
+        let dir = tmpdir("scan-backslash-dir");
+        let odd = dir.join("a\\b");
+        std::fs::create_dir(&odd).unwrap();
+        std::fs::write(odd.join("x.py"), b"def example(): pass\n").unwrap();
+        let (plan, skips) = super::plan_walk(&dir).unwrap();
+        assert!(skips.ensure_complete().is_ok(), "walk counted a skip");
+        assert!(plan
+            .iter()
+            .any(|item| item.rel == "a/b/x.py" && item.full == odd.join("x.py")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

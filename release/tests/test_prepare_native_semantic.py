@@ -100,5 +100,35 @@ class NativeBuildConfigurationTests(unittest.TestCase):
         self.assertEqual(workflow.count(marker), 3)
 
 
+class GitNetworkTests(unittest.TestCase):
+    def failure(self):
+        return native.subprocess.CalledProcessError(1, ["git"])
+
+    def test_retries_a_dropped_connection_then_succeeds(self):
+        calls = []
+
+        def flaky(args):
+            calls.append(args)
+            if len(calls) < 3:
+                raise self.failure()
+
+        cleaned = []
+        with patch.object(native.subprocess, "check_call", flaky), patch.object(
+            native.time, "sleep"
+        ) as sleep:
+            native.git_network(["git", "clone"], cleanup=lambda: cleaned.append(1))
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(cleaned), 2)
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_gives_up_after_three_attempts_and_raises(self):
+        with patch.object(
+            native.subprocess, "check_call", side_effect=self.failure()
+        ) as check_call, patch.object(native.time, "sleep"):
+            with self.assertRaises(native.subprocess.CalledProcessError):
+                native.git_network(["git", "clone"])
+        self.assertEqual(check_call.call_count, 3)
+
+
 if __name__ == "__main__":
     unittest.main()

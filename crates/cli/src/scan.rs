@@ -566,9 +566,12 @@ mod tests {
         std::fs::write(odd.join("x.py"), b"def example(): pass\n").unwrap();
         let (plan, skips) = super::plan_walk(&dir).unwrap();
         assert!(skips.ensure_complete().is_ok(), "walk counted a skip");
+        // The walk canonicalizes the root (macOS `/var` is a symlink), so compare
+        // only the tail: the real directory name must survive in the full path.
+        let real_tail = std::path::Path::new("a\\b").join("x.py");
         assert!(plan
             .iter()
-            .any(|item| item.rel == "a/b/x.py" && item.full == odd.join("x.py")));
+            .any(|item| item.rel == "a/b/x.py" && item.full.ends_with(&real_tail)));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

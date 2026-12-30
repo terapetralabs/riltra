@@ -41,7 +41,7 @@ jobs:
           mkdir -p coverage
           cargo llvm-cov report --lcov --output-path coverage/lcov.info
           {
-            echo "Coverage at \`$GITHUB_SHA\`, default features, Linux. Tests, examples and feature-gated code are not counted."
+            echo "Coverage at \`$GITHUB_SHA\`, default features, Linux. Files under tests/ and examples/ are left out. Inline test modules in src/ and the generated scip_proto.rs are counted. Feature-gated and non-Linux code is not compiled, so it is not listed."
             echo '```'
             cargo llvm-cov --version
             cargo llvm-cov report

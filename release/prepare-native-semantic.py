@@ -11,6 +11,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path, PurePosixPath
 
@@ -32,6 +33,24 @@ MODEL_REVISION = "ccc66d3bcd826f577e26b9a4072cc5fe3a7ad6a3"
 
 def fail(message):
     raise SystemExit(f"native semantic setup: {message}")
+
+
+def git_network(args, attempts=3, cleanup=None):
+    """Run a git command that needs the network; hosted runners drop connections.
+
+    Only the network steps use this. The pinned commit and every hash check
+    stay as they are, so a retry cannot change what gets built.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            subprocess.check_call(args)
+            return
+        except subprocess.CalledProcessError:
+            if attempt == attempts:
+                raise
+            if cleanup:
+                cleanup()
+            time.sleep(10 * attempt)
 
 
 def sha256(path):
@@ -230,11 +249,13 @@ def main():
     )
     if ort_source.exists():
         fail("temporary ONNX Runtime source path already exists")
-    subprocess.check_call(
-        ["git", "clone", "--filter=blob:none", "--no-checkout", FETCH_REPOSITORY_URL, str(ort_source)]
+    git_network(
+        ["git", "clone", "--filter=blob:none", "--no-checkout", FETCH_REPOSITORY_URL, str(ort_source)],
+        # A failed clone can leave a partial directory under RUNNER_TEMP.
+        cleanup=lambda: shutil.rmtree(ort_source, ignore_errors=True),
     )
-    subprocess.check_call(["git", "-C", str(ort_source), "checkout", "--detach", source_commit])
-    subprocess.check_call(
+    git_network(["git", "-C", str(ort_source), "checkout", "--detach", source_commit])
+    git_network(
         ["git", "-C", str(ort_source), "submodule", "update", "--init", "--recursive"]
     )
     subprocess.check_call(ort_build_args(), cwd=ort_source, env=ort_build_env())

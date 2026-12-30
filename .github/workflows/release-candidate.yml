@@ -5,8 +5,12 @@ name: release-candidate
 # as a workflow artifact. It is started by hand or by a `v*-rc*` tag, and only
 # from master: the guard job refuses a manual start from any other branch and a
 # tag whose commit is not on master. It never creates a release, a tag, a
-# signature or an installer: the v0.1.0 release itself is a separate owner
+# code signature or an installer: the v0.1.0 release itself is a separate owner
 # decision (design gate D-M9-6).
+#
+# After installer acceptance, the archives get a GitHub build provenance
+# attestation and a separate job verifies it. A published release is covered
+# only if it uploads these same bytes, without a rebuild.
 #
 # macOS runs on the x64 pool for the reason recorded in ci.yml; macOS ARM64 is
 # not covered by this workflow either. It has its own non-required workflow,
@@ -131,3 +135,71 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: bash release/test-install.sh --archive dist/riltra-*-${{ matrix.platform }}.${{ matrix.ext }}
+
+  # Write access for signing lives here only: this job builds and runs no code
+  # from the repository, it signs the archives that passed acceptance.
+  attest:
+    needs: acceptance
+    name: attest archives
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: riltra-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/riltra-*.zip
+            dist/riltra-*.tar.gz
+
+  # A fresh runner downloads the same artifacts and checks checksum and
+  # provenance. The altered copy must be refused, so a pass means something.
+  verify:
+    needs: attest
+    name: verify attestation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: riltra-*
+          merge-multiple: true
+          path: dist
+      - name: Verify checksums and attestations
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist
+          shopt -s nullglob
+          archives=(riltra-*.zip riltra-*.tar.gz)
+          [ "${#archives[@]}" -eq 3 ] || { echo "expected 3 archives, found ${#archives[@]}" >&2; exit 1; }
+          verify() {
+            gh attestation verify "$1" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-candidate.yml" \
+              --source-ref "$GITHUB_REF" \
+              --source-digest "$GITHUB_SHA" \
+              --deny-self-hosted-runners
+          }
+          for archive in "${archives[@]}"; do
+            sha256sum -c "$archive.sha256"
+            verify "$archive"
+          done
+          cp "${archives[0]}" "$RUNNER_TEMP/altered"
+          printf 'x' >> "$RUNNER_TEMP/altered"
+          if verify "$RUNNER_TEMP/altered"; then
+            echo "an altered archive passed verification" >&2
+            exit 1
+          fi

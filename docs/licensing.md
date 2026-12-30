@@ -233,7 +233,7 @@ Used by the CI `security` job and the optional local hooks (`security/scan.sh`,
 `petgraph` supplies Dijkstra over the bounded subgraph selected from the
 existing code index. It has default features disabled; the CLI remains local
 and read-only for context queries. The package is permissively licensed and
-is included in the generated locked-graph SBOM.
+is included in the committed locked-graph SBOM.
 
 ## Pilot tooling: clangd and CMake (clangd semantic provider pilot, 2026-10-21)
 
@@ -391,7 +391,7 @@ benchmark plan on 2026-11-12. It adds no other package to the lock.
 | zmij | 1.0.23 | MIT | https://github.com/dtolnay/zmij |
 ## Optional semantic graph package additions (2026-11-07)
 
-Cargo metadata with `--all-features` resolves the complete locked graph. The rows below add every package absent from the preceding historical inventory; together, both sections cover the current lockfile. The generated SBOM is a superset of components linked by the feature-off core build.
+Cargo metadata with `--all-features` resolves the complete locked graph. The rows below add every package absent from the preceding historical inventory; together, both sections cover the current lockfile. The committed SBOM is a superset of components linked by the feature-off core build; each release archive carries an SBOM of its own target (`release/README.md`).
 
 | Package | Version | License | Origin |
 |---|---|---|---|

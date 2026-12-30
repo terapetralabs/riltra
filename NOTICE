@@ -8,9 +8,10 @@ carries two documents generated from the locked dependency graph (Cargo.lock):
 
   THIRD_PARTY_LICENSES.txt   the license and notice files that each bundled
                              package carries, package by package
-  sbom.cdx.json              a CycloneDX bill of materials: every package with
-                             its version, license expression, crate checksum
-                             and dependency edges
+  sbom.cdx.json              a CycloneDX bill of materials of the archive's
+                             target: each package of its normal dependency
+                             tree with version, license expression, crate
+                             checksum and dependency edges
 
 Notable bundled components, all under permissive licenses:
 

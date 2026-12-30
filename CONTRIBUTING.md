@@ -22,6 +22,8 @@ Apache-2.0.
 - SPDX header `SPDX-License-Identifier: Apache-2.0` on new source files.
 - `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`
   must pass before pushing.
+- New functionality, and every bug fix where it is practical, comes with tests
+  in the automated suite.
 - On a fresh checkout, run `cargo fetch --locked` before `cargo test`. The
   dependency-audit tests invoke nested `cargo tree --offline` commands and need
   the locked registry sources cached, including platform-specific packages.

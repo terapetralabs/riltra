@@ -28,6 +28,7 @@ the Windows core graph; the audit exception is limited to this package/version.
 | Package | Version | License | Origin | Distribution |
 |---|---|---|---|---|
 | cargo-audit | 0.22.2 | Apache-2.0 OR MIT | https://github.com/rustsec/rustsec/tree/main/cargo-audit (crates.io) | CI/local audit tool only; not shipped with Riltra |
+| cargo-llvm-cov | 0.9.4 | Apache-2.0 OR MIT | https://github.com/taiki-e/cargo-llvm-cov (crates.io) | CI coverage tool only; not shipped with Riltra |
 
 Re-check sources at pin time before any release.
 Policy: every bundled grammar, indexer binary, or vendored source needs an

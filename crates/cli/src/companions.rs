@@ -109,6 +109,7 @@ pub(crate) fn name_pairs(path: &str, walk: &[String]) -> Vec<Companion> {
 pub(crate) fn importers(
     inputs: &index::CallerInputs,
     canon: &Path,
+    bound: &crate::paths::BoundRoot,
     walk: &[String],
     path: &str,
 ) -> Result<Vec<Companion>, String> {
@@ -135,7 +136,7 @@ pub(crate) fn importers(
             found.insert(importer.to_string(), via);
         }
     }
-    for (importer, via) in mod_declarations(canon, walk, path) {
+    for (importer, via) in mod_declarations(canon, bound, walk, path) {
         found.entry(importer).or_insert(via);
     }
     Ok(found
@@ -445,7 +446,12 @@ fn split_top_level(text: &str) -> Vec<&str> {
 /// parent of `a/b` is `a.rs` or `a/mod.rs`; the parent of `a` is `lib.rs` or
 /// `main.rs`. Only files of the walk are read; a comment line is not a
 /// declaration.
-fn mod_declarations(canon: &Path, walk: &[String], path: &str) -> Vec<(String, String)> {
+fn mod_declarations(
+    canon: &Path,
+    bound: &crate::paths::BoundRoot,
+    walk: &[String],
+    path: &str,
+) -> Vec<(String, String)> {
     let (Some(root), Some(segments)) = (index::rust_crate_src_root(path), rust_module(path)) else {
         return Vec::new();
     };
@@ -465,12 +471,9 @@ fn mod_declarations(canon: &Path, walk: &[String], path: &str) -> Vec<(String, S
         }
         // A parent over the size limit, or one that cannot be read, is skipped as
         // grep skips such files: it is not evidence, and the search goes on.
-        let oversize = std::fs::metadata(canon.join(&parent_file))
-            .is_ok_and(|meta| meta.len() > scan::MAX_FILE_BYTES);
-        if oversize {
-            continue;
-        }
-        let Ok(bytes) = semantic::confined_read(canon, &parent_file, scan::MAX_FILE_BYTES) else {
+        let Ok(bytes) =
+            semantic::confined_read_bound(canon, bound, &parent_file, scan::MAX_FILE_BYTES)
+        else {
             continue;
         };
         if declares_mod(&String::from_utf8_lossy(&bytes), last) {
@@ -550,6 +553,7 @@ pub(crate) fn callers(
     inputs: &index::CallerInputs,
     tx: &rusqlite::Connection,
     canon: &Path,
+    bound: &crate::paths::BoundRoot,
     snapshot_id: i64,
     path: &str,
     defs: &[store::SymbolSpan],
@@ -573,7 +577,7 @@ pub(crate) fn callers(
         return Ok(finds);
     }
     let validated = semantic::validate_doc_path(canon, path)?;
-    let source = semantic::confined_read(canon, &validated, scan::MAX_FILE_BYTES)?;
+    let source = semantic::confined_read_bound(canon, bound, &validated, scan::MAX_FILE_BYTES)?;
     let facts = store::semantic_facts_at(tx, snapshot_id, &validated)?;
     // Caller path → (0 for CALLS or 1 for POTENTIAL_CALL, the definition's name).
     let mut found: BTreeMap<String, (u8, String)> = BTreeMap::new();
@@ -886,7 +890,28 @@ mod tests {
         let inputs = index::CallerInputs::load(&tx, snap.id).unwrap();
         let canon = root.canonicalize().unwrap();
         let all: Vec<String> = files.iter().map(|(rel, _)| rel.to_string()).collect();
-        importers(&inputs, &canon, &all, target).unwrap()
+        let bound = crate::paths::BoundRoot::open_checked(&canon).unwrap();
+        importers(&inputs, &canon, &bound, &all, target).unwrap()
+    }
+
+    #[test]
+    fn module_declarations_use_the_supplied_directory_handle() {
+        let first = repo_with(&[
+            ("src/lib.rs", b"mod item;\n"),
+            ("src/item.rs", b"pub fn a() {}\n"),
+        ]);
+        let second = repo_with(&[
+            ("src/lib.rs", b"// no declaration\n"),
+            ("src/item.rs", b"pub fn a() {}\n"),
+        ]);
+        let first_root = first.canonicalize().unwrap();
+        let second_root = second.canonicalize().unwrap();
+        let bound = crate::paths::BoundRoot::open_checked(&first_root).unwrap();
+        let paths = walk(&["src/lib.rs", "src/item.rs"]);
+        assert_eq!(
+            mod_declarations(&second_root, &bound, &paths, "src/item.rs"),
+            vec![("src/lib.rs".to_string(), "mod item".to_string())]
+        );
     }
 
     #[test]
@@ -1118,7 +1143,8 @@ mod tests {
             .collect();
         let canon = root.canonicalize().unwrap();
         let inputs = index::CallerInputs::load(&tx, snap.id).unwrap();
-        let finds = callers(&inputs, &tx, &canon, snap.id, "lib.py", &defs).unwrap();
+        let bound = crate::paths::BoundRoot::open_checked(&canon).unwrap();
+        let finds = callers(&inputs, &tx, &canon, &bound, snap.id, "lib.py", &defs).unwrap();
         assert!(finds.gaps.is_empty(), "{:?}", finds.gaps);
         let companion_files: BTreeSet<String> =
             finds.companions.iter().map(|c| c.path.clone()).collect();
@@ -1150,7 +1176,8 @@ mod tests {
         }];
         let canon = root.canonicalize().unwrap();
         let inputs = index::CallerInputs::load(&tx, snap.id).unwrap();
-        let finds = callers(&inputs, &tx, &canon, snap.id, "lib.py", &defs).unwrap();
+        let bound = crate::paths::BoundRoot::open_checked(&canon).unwrap();
+        let finds = callers(&inputs, &tx, &canon, &bound, snap.id, "lib.py", &defs).unwrap();
         assert!(finds.companions.is_empty());
         assert_eq!(finds.gaps, [GAP_NOT_RESOLVED]);
     }

@@ -103,7 +103,19 @@ struct Matched {
 /// Search `root`. `tx` is a read transaction on the repository's index, or
 /// `None` when there is no index. An error that starts with `invalid_input: `
 /// refuses the request; any other error is a walk or storage failure.
+#[cfg(test)]
 pub(crate) fn grep_repo(
+    root: &Path,
+    tx: Option<&rusqlite::Transaction<'_>>,
+    req: &GrepRequest<'_>,
+) -> Result<GrepResult, String> {
+    let canonical = root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve root: {e}"))?;
+    grep_repo_with_budget(&canonical, tx, req, MAX_BYTES_READ)
+}
+
+pub(crate) fn grep_registered_repo(
     root: &Path,
     tx: Option<&rusqlite::Transaction<'_>>,
     req: &GrepRequest<'_>,
@@ -119,10 +131,20 @@ fn grep_repo_with_budget(
     req: &GrepRequest<'_>,
     max_bytes_read: u64,
 ) -> Result<GrepResult, String> {
+    use std::io::{Read, Seek, SeekFrom};
+
     let pattern = compile(req)?;
     let prefix = normalize_prefix(req.path_prefix)?;
-    let (plan, skips) = scan::plan_walk(root)?;
-    let (snapshot, digests, freshness, reasons) = snapshot_state(root, tx)?;
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve root: {e}"))?;
+    if canonical_root != root {
+        return Err("registered root moved or retargeted".to_string());
+    }
+    let bound = crate::paths::BoundRoot::open_checked(&canonical_root)
+        .map_err(|e| format!("cannot open root: {e}"))?;
+    let (plan, skips) = scan::plan_walk_bound(&canonical_root, &bound)?;
+    let (snapshot, digests, freshness, reasons) = snapshot_state(root, &bound, tx)?;
     // The walk's candidate files, reused for name pairs (no second walk).
     let walk: Vec<String> = plan
         .iter()
@@ -152,7 +174,15 @@ fn grep_repo_with_budget(
         {
             continue;
         }
-        let len = match std::fs::metadata(&planned.full) {
+        let mut file = match bound.open_walk_file(Path::new(&planned.rel)) {
+            Ok(file) => file,
+            Err(_) => {
+                totals.files_scanned += 1;
+                totals.files_skipped_unreadable += 1;
+                continue;
+            }
+        };
+        let len = match file.metadata() {
             Ok(meta) => meta.len(),
             Err(_) => {
                 totals.files_scanned += 1;
@@ -167,14 +197,17 @@ fn grep_repo_with_budget(
         }
         // A binary file costs its probe only: it is neither read in full nor
         // charged to the read budget.
-        let probe = match read_probe(&planned.full) {
-            Ok(probe) => probe,
-            Err(_) => {
-                totals.files_scanned += 1;
-                totals.files_skipped_unreadable += 1;
-                continue;
-            }
-        };
+        let mut probe = Vec::with_capacity(BINARY_PROBE_BYTES);
+        if file
+            .by_ref()
+            .take(BINARY_PROBE_BYTES as u64)
+            .read_to_end(&mut probe)
+            .is_err()
+        {
+            totals.files_scanned += 1;
+            totals.files_skipped_unreadable += 1;
+            continue;
+        }
         if probe.contains(&0) {
             totals.files_scanned += 1;
             totals.files_skipped_binary += 1;
@@ -184,14 +217,18 @@ fn grep_repo_with_budget(
             truncated = Some("bytes-read");
             break;
         }
-        let bytes = match std::fs::read(&planned.full) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                totals.files_scanned += 1;
-                totals.files_skipped_unreadable += 1;
-                continue;
-            }
-        };
+        let mut bytes = Vec::new();
+        if file.seek(SeekFrom::Start(0)).is_err()
+            || file
+                .by_ref()
+                .take(scan::MAX_FILE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .is_err()
+        {
+            totals.files_scanned += 1;
+            totals.files_skipped_unreadable += 1;
+            continue;
+        }
         totals.files_scanned += 1;
         totals.bytes_read += bytes.len() as u64;
         if bytes.len() as u64 > scan::MAX_FILE_BYTES {
@@ -267,7 +304,14 @@ fn grep_repo_with_budget(
             companions: Vec::new(),
         });
     }
-    let caller_gaps = attach_companions(root, tx, snapshot.as_ref(), &walk, &mut files)?;
+    let caller_gaps = attach_companions(
+        &canonical_root,
+        &bound,
+        tx,
+        snapshot.as_ref(),
+        &walk,
+        &mut files,
+    )?;
     Ok(GrepResult {
         files,
         totals,
@@ -285,6 +329,7 @@ fn grep_repo_with_budget(
 /// storage failure is an `Err`: a failed query is never an empty list.
 fn attach_companions(
     root: &Path,
+    bound: &crate::paths::BoundRoot,
     tx: Option<&rusqlite::Transaction<'_>>,
     snapshot: Option<&store::Snapshot>,
     walk: &[String],
@@ -294,18 +339,17 @@ fn attach_companions(
     // One snapshot input load per request, shared by every file.
     let indexed = match (tx, snapshot) {
         (Some(tx), Some(snap)) => {
-            let canon = root
-                .canonicalize()
-                .map_err(|e| format!("cannot resolve root: {e}"))?;
             let inputs = index::CallerInputs::load(tx, snap.id)?;
-            Some((tx, snap.id, inputs, canon))
+            Some((tx, snap.id, inputs, root))
         }
         _ => None,
     };
     for file in files.iter_mut().take(COMPANION_FILES) {
         let mut found = companions::name_pairs(&file.path, walk);
         if let Some((tx, snapshot_id, inputs, canon)) = &indexed {
-            found.extend(companions::importers(inputs, canon, walk, &file.path)?);
+            found.extend(companions::importers(
+                inputs, canon, bound, walk, &file.path,
+            )?);
             if file.fresh {
                 let mut defs: Vec<store::SymbolSpan> = Vec::new();
                 for span in file.hits.iter().filter_map(|h| h.enclosing.as_ref()) {
@@ -314,7 +358,7 @@ fn attach_companions(
                     }
                 }
                 let finds =
-                    companions::callers(inputs, tx, canon, *snapshot_id, &file.path, &defs)?;
+                    companions::callers(inputs, tx, canon, bound, *snapshot_id, &file.path, &defs)?;
                 found.extend(finds.companions);
                 gaps.extend(finds.gaps);
             }
@@ -413,6 +457,7 @@ fn is_dependency_path(rel: &str) -> bool {
 #[allow(clippy::type_complexity)]
 fn snapshot_state(
     root: &Path,
+    bound: &crate::paths::BoundRoot,
     tx: Option<&rusqlite::Transaction<'_>>,
 ) -> Result<
     (
@@ -432,22 +477,20 @@ fn snapshot_state(
         let (freshness, reasons) = no_index();
         return Ok((None, None, freshness, reasons));
     };
+    let canon = root
+        .canonicalize()
+        .map_err(|e| format!("root identity unavailable: {e}"))?;
+    if canon != Path::new(&snapshot.root) {
+        return Err("root identity does not match snapshot".to_string());
+    }
+    let current = crate::paths::BoundRoot::open_checked(&canon)
+        .map_err(|e| format!("root identity unavailable: {e}"))?;
+    if !bound.same_directory(&current).map_err(|e| e.to_string())? {
+        return Err("root identity changed during search".to_string());
+    }
     let digests = store::indexed_file_digests(tx, snapshot.id)?;
-    let (freshness, reasons) = match root.canonicalize() {
-        Ok(canon) => index::evaluate_snapshot(tx, "", &canon, &snapshot),
-        Err(_) => ("unknown".to_string(), vec!["root-unreadable".to_string()]),
-    };
+    let (freshness, reasons) = index::evaluate_snapshot_bound(tx, "", &canon, &snapshot, bound);
     Ok((Some(snapshot), Some(digests), freshness, reasons))
-}
-
-/// The first `BINARY_PROBE_BYTES` of a file, enough to tell a binary file.
-fn read_probe(path: &Path) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-    let mut probe = Vec::with_capacity(BINARY_PROBE_BYTES);
-    std::fs::File::open(path)?
-        .take(BINARY_PROBE_BYTES as u64)
-        .read_to_end(&mut probe)?;
-    Ok(probe)
 }
 
 /// `(in_reason, fresh)` for one file's bytes against the indexed digests.
@@ -584,6 +627,54 @@ mod tests {
     }
 
     #[test]
+    fn grep_freshness_requires_the_search_directory_handle() {
+        let first = repo_with(&[("same.py", b"def hello(): pass\n")]);
+        let second = repo_with(&[("same.py", b"def hello(): pass\n")]);
+        let home = indexed(&first);
+        let first_root = first.canonicalize().unwrap();
+        let second_root = second.canonicalize().unwrap();
+        let first_bound = crate::paths::BoundRoot::open_checked(&first_root).unwrap();
+        let second_bound = crate::paths::BoundRoot::open_checked(&second_root).unwrap();
+        let mut conn = store::open_live(&store::db_path(&home, "r")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let (_, _, good, _) = snapshot_state(&first_root, &first_bound, Some(&tx)).unwrap();
+        assert_eq!(good, "fresh");
+        let error = snapshot_state(&first_root, &second_bound, Some(&tx)).unwrap_err();
+        assert!(error.contains("root identity"), "{error}");
+    }
+
+    #[test]
+    fn registered_grep_requires_the_recorded_canonical_root() {
+        let parent = tmpdir("grep-registered-root");
+        let root = parent.join("real");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("file.txt"), b"needle\n").unwrap();
+        let alias = parent.join("alias");
+        assert!(
+            crate::testutil::link_dir(&root, &alias),
+            "directory link fixture unavailable"
+        );
+        let canonical = root.canonicalize().unwrap();
+        assert_eq!(
+            grep_registered_repo(&canonical, None, &request("needle"))
+                .unwrap()
+                .files
+                .len(),
+            1
+        );
+        assert!(grep_registered_repo(&alias, None, &request("needle")).is_err());
+        #[cfg(windows)]
+        std::fs::remove_dir(&alias).unwrap();
+        #[cfg(unix)]
+        std::fs::remove_file(&alias).unwrap();
+        assert!(parent
+            .canonicalize()
+            .unwrap()
+            .starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
     fn grep_maps_hit_to_innermost_definition() {
         let root = repo_with(&[(
             "box.py",
@@ -676,7 +767,9 @@ mod tests {
             ("node_modules/pkg/index.js", big.as_slice()),
             ("src/app.js", b"needle\n"),
         ]);
-        let result = grep_repo_with_budget(&root, None, &request("needle"), 100).expect("grep");
+        let canonical = root.canonicalize().unwrap();
+        let result =
+            grep_repo_with_budget(&canonical, None, &request("needle"), 100).expect("grep");
         let paths: Vec<&str> = result.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["src/app.js"]);
         assert_eq!(result.truncated, Some("bytes-read"));
@@ -853,7 +946,9 @@ mod tests {
         assert_eq!(shown, MAX_TOTAL_HITS);
 
         let root = repo_with(&[("g0.txt", b"needle\n"), ("g1.txt", b"needle\n")]);
-        let result = grep_repo_with_budget(&root, None, &request("needle"), 10).expect("grep");
+        let result =
+            grep_repo_with_budget(&root.canonicalize().unwrap(), None, &request("needle"), 10)
+                .expect("grep");
         assert_eq!(result.truncated, Some("bytes-read"));
         assert_eq!(result.totals.files_scanned, 1);
     }
@@ -965,7 +1060,9 @@ mod tests {
         let mut blob = b"needle\0".to_vec();
         blob.resize(1000, b'a');
         let root = repo_with(&[("a.bin", &blob), ("b.txt", b"needle\n")]);
-        let result = grep_repo_with_budget(&root, None, &request("needle"), 100).expect("grep");
+        let result =
+            grep_repo_with_budget(&root.canonicalize().unwrap(), None, &request("needle"), 100)
+                .expect("grep");
         assert_eq!(result.truncated, None);
         assert_eq!(result.totals.files_skipped_binary, 1);
         assert_eq!(result.totals.bytes_read, 7, "only b.txt is read");
@@ -976,7 +1073,8 @@ mod tests {
     fn grep_truncated_without_hits_says_the_search_was_incomplete() {
         let root = repo_with(&[("a.txt", b"x\n"), ("b.txt", b"needle\n")]);
         let req = request("needle");
-        let result = grep_repo_with_budget(&root, None, &req, 1).expect("grep");
+        let result =
+            grep_repo_with_budget(&root.canonicalize().unwrap(), None, &req, 1).expect("grep");
         assert_eq!(result.truncated, Some("bytes-read"));
         let json = crate::response::grep_response_json("r", &req, &result);
         assert!(

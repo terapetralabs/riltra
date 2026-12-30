@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use crate::paths::contains;
+use crate::paths::{contains, BoundRoot};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IgnoreInfo {
@@ -13,15 +13,29 @@ pub struct IgnoreInfo {
 }
 
 pub fn load_rules(root: &Path) -> (Vec<String>, IgnoreInfo) {
-    let absent = || {
-        (
-            Vec::new(),
-            IgnoreInfo {
-                file_present: false,
-                rules: 0,
-            },
-        )
+    let canonical_root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(_) => return absent(),
     };
+    match BoundRoot::open_checked(&canonical_root) {
+        Ok(bound) => load_rules_bound(&canonical_root, &bound),
+        Err(_) => absent(),
+    }
+}
+
+fn absent() -> (Vec<String>, IgnoreInfo) {
+    (
+        Vec::new(),
+        IgnoreInfo {
+            file_present: false,
+            rules: 0,
+        },
+    )
+}
+
+pub(crate) fn load_rules_bound(root: &Path, bound: &BoundRoot) -> (Vec<String>, IgnoreInfo) {
+    use std::io::Read;
+
     // Never follow the ignore file outside the root it belongs to: resolve it
     // once and require containment (symlink/junction retarget). An escaped
     // ignore file reads as absent — conservative, no ignores applied.
@@ -33,10 +47,18 @@ pub fn load_rules(root: &Path) -> (Vec<String>, IgnoreInfo) {
         Ok(c) if contains(&canon_root, &c) => c,
         _ => return absent(),
     };
-    let text = match std::fs::read_to_string(&canon_file) {
-        Ok(t) => t,
+    let relative = match canon_file.strip_prefix(&canon_root) {
+        Ok(path) => path,
         Err(_) => return absent(),
     };
+    let mut file = match bound.open_file(relative) {
+        Ok(file) => file,
+        Err(_) => return absent(),
+    };
+    let mut text = String::new();
+    if file.read_to_string(&mut text).is_err() {
+        return absent();
+    }
     let mut rules = Vec::new();
     for line in text.lines() {
         let rule = line.trim();

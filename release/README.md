@@ -22,6 +22,11 @@ The macOS runner is the x64 pool (see the comment in `ci.yml`); macOS ARM64 is
 not covered here. `macos-arm64.yml` tests and packages it as a workflow artifact
 only; it is not released.
 
+For macOS x64 the workflow builds with `MACOSX_DEPLOYMENT_TARGET=10.12` and
+packaging checks the binary architecture and encoded minimum OS with `lipo`
+and `otool`. This metadata check does not establish that the binary runs on
+macOS 10.12; that requires runtime testing on that OS.
+
 Only `master` may start the workflow. A `guard` job (2026-10-26) refuses a
 `workflow_dispatch` from any other branch, and a `v*-rc*` tag whose commit is not
 an ancestor of `master`. `workflow_dispatch` also needs the workflow file on

@@ -102,6 +102,7 @@ pub fn input_fingerprint(root: &Path) -> String {
 /// `Connection`).
 struct StagingMeta {
     canon_root: PathBuf,
+    bound_root: crate::paths::BoundRoot,
     git_state: git::GitInfo,
     cfg: String,
     pre: String,
@@ -176,11 +177,24 @@ const LOCK_RETRY_ATTEMPTS: u32 = 10;
 /// Pause between `try_lock` attempts; worst-case added latency is about 100 ms.
 const LOCK_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
 
+fn checked_registered_root(root: &Path) -> Result<PathBuf, String> {
+    let canonical = root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve root: {e}"))?;
+    if canonical != root {
+        return Err("registered root moved or retargeted".to_string());
+    }
+    Ok(canonical)
+}
+
 fn prepare_staging(
     home: &Path,
     name: &str,
     root: &Path,
 ) -> Result<(rusqlite::Connection, PathBuf, PathBuf, StagingMeta), String> {
+    let canon_root = checked_registered_root(root)?;
+    let bound_root = crate::paths::BoundRoot::open_checked(&canon_root)
+        .map_err(|e| format!("cannot open root: {e}"))?;
     let db = store::db_path(home, name);
     let staging = store::staging_path(home, name);
     if let Some(parent) = db.parent() {
@@ -189,9 +203,6 @@ fn prepare_staging(
         }
     }
     store::remove_staging(&staging)?;
-    let canon_root = root
-        .canonicalize()
-        .map_err(|e| format!("cannot resolve root: {e}"))?;
     let git_state = git::fingerprint(&canon_root);
     let cfg = config_fingerprint(&canon_root);
     let pre = input_fingerprint(&canon_root);
@@ -225,6 +236,7 @@ fn prepare_staging(
         staging,
         StagingMeta {
             canon_root,
+            bound_root,
             git_state,
             cfg,
             pre,
@@ -241,15 +253,17 @@ fn finish_snapshot_tx(
     snapshot_id: i64,
     summary: &mut IndexSummary,
     meta: &StagingMeta,
+    walk_complete: bool,
 ) -> Result<(), String> {
     let t_verify = Instant::now();
-    let post = input_fingerprint(&meta.canon_root);
+    let post = checked_input_fingerprint(&meta.canon_root, &meta.bound_root, &input_fingerprint)?;
     // Content evidence at write time: re-verify every stored digest against
     // current source before claiming fresh. A mid-build content flip that git
     // cannot see still fails here. `fresh` requires all three agreements.
     let content_verified =
-        verify_snapshot_content(&tx, snapshot_id, &meta.canon_root).unwrap_or(false);
-    let status = if summary.pre_fingerprint == post && content_verified {
+        verify_snapshot_content_bound(&tx, snapshot_id, &meta.canon_root, &meta.bound_root)
+            .unwrap_or(false);
+    let status = if walk_complete && summary.pre_fingerprint == post && content_verified {
         "fresh"
     } else {
         "stale"
@@ -261,6 +275,15 @@ fn finish_snapshot_tx(
     summary.status_at_write = status.to_string();
     summary.post_fingerprint = post;
     Ok(())
+}
+
+fn checked_input_fingerprint(
+    root: &Path,
+    bound: &crate::paths::BoundRoot,
+    fingerprint: &dyn Fn(&Path) -> String,
+) -> Result<String, String> {
+    check_bound_root(root, root, bound)?;
+    Ok(fingerprint(root))
 }
 
 /// Shared build epilogue, second half: atomic promotion plus staging
@@ -349,11 +372,7 @@ fn carry_semantic(
         old_id,
         &crate::semantic::revision_string(&live),
         &|rel| {
-            let mut disk_path = meta.canon_root.clone();
-            for part in rel.split('/') {
-                disk_path.push(part);
-            }
-            std::fs::read(&disk_path)
+            crate::semantic::confined_read_bound(&meta.canon_root, &meta.bound_root, rel, u64::MAX)
                 .ok()
                 .map(|bytes| store::content_digest(&bytes))
         },
@@ -366,8 +385,11 @@ fn carry_semantic(
 /// point and the test oracle for parity.
 #[allow(dead_code)]
 pub fn build_full(home: &Path, name: &str, root: &Path) -> Result<IndexSummary, String> {
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve root: {e}"))?;
     let _writer = FileLock::try_acquire(&store::lock_path(home, name), "index-busy:")?;
-    build_full_inner(home, name, root, "full", "none")
+    build_full_inner(home, name, &root, "full", "none")
 }
 
 /// Shared full-rebuild body; `build` sets mode/reason for cold, forced, and
@@ -398,7 +420,7 @@ fn build_full_inner(
     let nonce = store::new_nonce();
     let snapshot_id = store::insert_snapshot(&tx, &new_snapshot_row(name, &meta, &nonce))?;
     let t_diff = Instant::now();
-    let (plan, _) = scan::plan_walk(&meta.canon_root)?;
+    let (plan, skips) = scan::plan_walk_bound(&meta.canon_root, &meta.bound_root)?;
     let diff_ms = t_diff.elapsed().as_millis() as u64;
     let mut summary = IndexSummary {
         snapshot_id,
@@ -432,8 +454,10 @@ fn build_full_inner(
         },
     };
     let t_ingest = Instant::now();
+    summary.skipped_escape += skips.escape;
+    summary.skipped_unreadable += skips.unreadable;
     for item in &plan {
-        ingest_file(&tx, snapshot_id, item, &mut summary)?;
+        ingest_file(&tx, snapshot_id, item, &meta.bound_root, &mut summary)?;
     }
     summary.timings_ms.ingest = t_ingest.elapsed().as_millis() as u64;
     summary.reparsed = summary.processed;
@@ -443,7 +467,13 @@ fn build_full_inner(
     // Graph lifecycle: re-derive from this snapshot's own facts after the
     // semantic carry-over rebound every import. Edges are never copied.
     crate::edges::rederive_after_carry(&tx, snapshot_id)?;
-    finish_snapshot_tx(tx, snapshot_id, &mut summary, &meta)?;
+    finish_snapshot_tx(
+        tx,
+        snapshot_id,
+        &mut summary,
+        &meta,
+        skips.ensure_complete().is_ok(),
+    )?;
     if carried {
         store::detach_src(&conn)?;
     }
@@ -460,6 +490,7 @@ fn ingest_file(
     conn: &rusqlite::Connection,
     snapshot_id: i64,
     item: &scan::PlannedFile,
+    bound_root: &crate::paths::BoundRoot,
     summary: &mut IndexSummary,
 ) -> Result<bool, String> {
     summary.files_discovered += 1;
@@ -473,7 +504,7 @@ fn ingest_file(
     }
     // Content gates before the extension verdict, mirroring scan render:
     // a huge or binary `.xyz` counts as skipped, not unsupported.
-    let bytes = match std::fs::read(&item.full) {
+    let bytes = match bound_root.read_walk_limited(Path::new(&item.rel), scan::MAX_FILE_BYTES) {
         Ok(b) => b,
         Err(_) => {
             summary.skipped_unreadable += 1;
@@ -706,7 +737,7 @@ struct FileDiff {
 fn diff_files(
     stored: &BTreeMap<String, (i64, String)>,
     plan: &[scan::PlannedFile],
-    _canon_root: &Path,
+    bound_root: &crate::paths::BoundRoot,
 ) -> FileDiff {
     let mut unchanged = Vec::new();
     let mut ingest_rels = Vec::new();
@@ -718,7 +749,7 @@ fn diff_files(
             continue;
         }
         seen_parse.insert(item.rel.clone());
-        let bytes = match std::fs::read(&item.full) {
+        let bytes = match bound_root.read_walk_limited(Path::new(&item.rel), scan::MAX_FILE_BYTES) {
             Ok(b) => b,
             Err(_) => {
                 ingest_rels.push(item.rel.clone());
@@ -775,8 +806,8 @@ fn build_incremental(
 ) -> Result<IndexSummary, String> {
     let (mut conn, db, staging, meta) = prepare_staging(home, name, root)?;
     let t_diff = Instant::now();
-    let (plan, _) = scan::plan_walk(&meta.canon_root)?;
-    let diff = diff_files(stored, &plan, &meta.canon_root);
+    let (plan, skips) = scan::plan_walk_bound(&meta.canon_root, &meta.bound_root)?;
+    let diff = diff_files(stored, &plan, &meta.bound_root);
     let diff_ms = t_diff.elapsed().as_millis() as u64;
     // ATTACH on the staging connection before its write transaction starts:
     // attaching inside an active write transaction reports the source as
@@ -842,6 +873,8 @@ fn build_incremental(
         },
     };
     let t_ingest = Instant::now();
+    summary.skipped_escape += skips.escape;
+    summary.skipped_unreadable += skips.unreadable;
     for item in &plan {
         if matches!(item.action, scan::PlanAction::Parse(_))
             && unchanged.contains(item.rel.as_str())
@@ -862,7 +895,7 @@ fn build_incremental(
                         // Source row vanished or mismatched under us: ingest
                         // from current source (ingest counts the file; undo
                         // our increment).
-                        if ingest_file(&tx, snapshot_id, item, &mut summary)? {
+                        if ingest_file(&tx, snapshot_id, item, &meta.bound_root, &mut summary)? {
                             summary.reparsed += 1;
                         }
                         summary.files_discovered -= 1;
@@ -872,7 +905,7 @@ fn build_incremental(
             }
         }
         let was_stored = stored.contains_key(&item.rel);
-        if ingest_file(&tx, snapshot_id, item, &mut summary)? {
+        if ingest_file(&tx, snapshot_id, item, &meta.bound_root, &mut summary)? {
             summary.reparsed += 1;
             if !was_stored {
                 summary.added += 1;
@@ -892,7 +925,13 @@ fn build_incremental(
     carry_semantic(&tx, snapshot_id, &meta, &nonce)?;
     // Same graph rule as the full path: re-derive, never copy edges.
     crate::edges::rederive_after_carry(&tx, snapshot_id)?;
-    finish_snapshot_tx(tx, snapshot_id, &mut summary, &meta)?;
+    finish_snapshot_tx(
+        tx,
+        snapshot_id,
+        &mut summary,
+        &meta,
+        skips.ensure_complete().is_ok(),
+    )?;
     store::detach_src(&conn)?;
     drop(conn);
     summary.timings_ms.promote = promote_live(&db, &staging, &meta.base)?;
@@ -4565,7 +4604,21 @@ pub fn semantic_query_lsp(
 /// staging was in flight) retries the whole build exactly once from a fresh
 /// base, which then includes the import. A second advance errors out rather
 /// than looping.
+#[cfg(test)]
 pub fn build(home: &Path, name: &str, root: &Path, full: bool) -> Result<IndexSummary, String> {
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve root: {e}"))?;
+    build_registered(home, name, &root, full)
+}
+
+pub(crate) fn build_registered(
+    home: &Path,
+    name: &str,
+    root: &Path,
+    full: bool,
+) -> Result<IndexSummary, String> {
+    checked_registered_root(root)?;
     let _writer = FileLock::try_acquire(&store::lock_path(home, name), "index-busy:")?;
     match build_once(home, name, root, full) {
         Err(e) if e.contains("semantic-changed") => {
@@ -4576,6 +4629,7 @@ pub fn build(home: &Path, name: &str, root: &Path, full: bool) -> Result<IndexSu
 }
 
 fn build_once(home: &Path, name: &str, root: &Path, full: bool) -> Result<IndexSummary, String> {
+    let canon_root = checked_registered_root(root)?;
     if full {
         return build_full_inner(home, name, root, "full", "forced-full");
     }
@@ -4601,9 +4655,6 @@ fn build_once(home: &Path, name: &str, root: &Path, full: bool) -> Result<IndexS
     // Classification inputs are owned from here on; drop the live handle so
     // the staging transaction below is the only reader of the live file.
     drop(live);
-    let canon_root = root
-        .canonicalize()
-        .map_err(|e| format!("cannot resolve root: {e}"))?;
     if canon_root.to_string_lossy() != old.root {
         return fallback_full(home, name, root, "root-moved");
     }
@@ -4633,12 +4684,53 @@ fn build_once(home: &Path, name: &str, root: &Path, full: bool) -> Result<IndexS
 /// nothing, while added, removed, changed, or newly ineligible files fail.
 /// There is no vacuous `true` for empty snapshots: a source appearing
 /// afterwards reports `file-added`.
-pub fn verify_snapshot_content(
+#[cfg(test)]
+fn verify_snapshot_content(
     conn: &rusqlite::Connection,
     snapshot_id: i64,
     canon_root: &Path,
 ) -> Result<bool, String> {
-    Ok(content_diff(conn, snapshot_id, canon_root)?.is_empty())
+    let expected = canon_root.canonicalize().map_err(|e| e.to_string())?;
+    Ok(content_diff(conn, snapshot_id, canon_root, &expected)?.is_empty())
+}
+
+fn verify_snapshot_content_bound(
+    conn: &rusqlite::Connection,
+    snapshot_id: i64,
+    canon_root: &Path,
+    bound: &crate::paths::BoundRoot,
+) -> Result<bool, String> {
+    Ok(content_diff_checked_bound(conn, snapshot_id, canon_root, canon_root, bound)?.is_empty())
+}
+
+fn content_diff_checked_bound(
+    conn: &rusqlite::Connection,
+    snapshot_id: i64,
+    root: &Path,
+    expected_root: &Path,
+    bound: &crate::paths::BoundRoot,
+) -> Result<Vec<String>, String> {
+    check_bound_root(root, expected_root, bound)?;
+    content_diff_using_bound(conn, snapshot_id, expected_root, bound)
+}
+
+fn check_bound_root(
+    root: &Path,
+    expected_root: &Path,
+    bound: &crate::paths::BoundRoot,
+) -> Result<(), String> {
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve root: {e}"))?;
+    if canonical_root != expected_root {
+        return Err("root does not match snapshot".to_string());
+    }
+    let current = crate::paths::BoundRoot::open_checked(expected_root)
+        .map_err(|e| format!("cannot open root: {e}"))?;
+    if !bound.same_directory(&current).map_err(|e| e.to_string())? {
+        return Err("root identity changed".to_string());
+    }
+    Ok(())
 }
 
 // Keep the number of live file buffers bounded, even on very large repositories.
@@ -4658,13 +4750,37 @@ fn content_diff(
     conn: &rusqlite::Connection,
     snapshot_id: i64,
     canon_root: &Path,
+    expected_root: &Path,
+) -> Result<Vec<String>, String> {
+    let canonical_root = canon_root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve root: {e}"))?;
+    if canonical_root != expected_root {
+        return Err("root does not match snapshot".to_string());
+    }
+    let bound_root = crate::paths::BoundRoot::open_checked(expected_root)
+        .map_err(|e| format!("cannot open root: {e}"))?;
+    content_diff_using_bound(conn, snapshot_id, expected_root, &bound_root)
+}
+
+fn content_diff_using_bound(
+    conn: &rusqlite::Connection,
+    snapshot_id: i64,
+    canon_root: &Path,
+    bound_root: &crate::paths::BoundRoot,
 ) -> Result<Vec<String>, String> {
     content_diff_with_workers(
         conn,
         snapshot_id,
         canon_root,
+        bound_root,
         CONTENT_READ_WORKERS,
-        &|path| std::fs::read(path),
+        &|path| {
+            let relative = path.strip_prefix(canon_root).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "path outside root")
+            })?;
+            bound_root.read_walk_limited(relative, scan::MAX_FILE_BYTES)
+        },
     )
 }
 
@@ -4672,6 +4788,7 @@ fn content_diff_with_workers(
     conn: &rusqlite::Connection,
     snapshot_id: i64,
     canon_root: &Path,
+    bound_root: &crate::paths::BoundRoot,
     workers: usize,
     read: &(dyn Fn(&Path) -> std::io::Result<Vec<u8>> + Sync),
 ) -> Result<Vec<String>, String> {
@@ -4679,7 +4796,8 @@ fn content_diff_with_workers(
         .into_iter()
         .map(|f| (f.path, f.digest))
         .collect();
-    let (plan, _) = scan::plan_walk(canon_root)?;
+    let (plan, skips) = scan::plan_walk_bound(canon_root, bound_root)?;
+    skips.ensure_complete()?;
     let parse: Vec<_> = plan
         .iter()
         .filter(|item| matches!(item.action, scan::PlanAction::Parse(_)))
@@ -4694,7 +4812,8 @@ fn content_diff_with_workers(
                 items
                     .iter()
                     .map(|item| {
-                        if std::fs::metadata(&item.full)
+                        if bound_root
+                            .walk_metadata(Path::new(&item.rel))
                             .map(|m| m.len() > scan::MAX_FILE_BYTES)
                             .unwrap_or(false)
                         {
@@ -4704,7 +4823,8 @@ fn content_diff_with_workers(
                             Ok(bytes) => bytes,
                             Err(_) => {
                                 return CheckedContent::ReadFailed {
-                                    exists: stored.contains_key(&item.rel) && item.full.exists(),
+                                    exists: stored.contains_key(&item.rel)
+                                        && bound_root.walk_may_exist(Path::new(&item.rel)),
                                 }
                             }
                         };
@@ -4864,7 +4984,43 @@ pub fn evaluate_snapshot_with(
     snapshot: &store::Snapshot,
     fingerprint: &dyn Fn(&Path) -> git::GitInfo,
 ) -> (String, Vec<String>) {
+    evaluate_snapshot_inner(conn, name, canon_root, snapshot, fingerprint, None)
+}
+
+pub(crate) fn evaluate_snapshot_bound(
+    conn: &rusqlite::Connection,
+    name: &str,
+    canon_root: &Path,
+    snapshot: &store::Snapshot,
+    bound: &crate::paths::BoundRoot,
+) -> (String, Vec<String>) {
+    evaluate_snapshot_inner(
+        conn,
+        name,
+        canon_root,
+        snapshot,
+        &git::fingerprint,
+        Some(bound),
+    )
+}
+
+fn evaluate_snapshot_inner(
+    conn: &rusqlite::Connection,
+    name: &str,
+    canon_root: &Path,
+    snapshot: &store::Snapshot,
+    fingerprint: &dyn Fn(&Path) -> git::GitInfo,
+    bound: Option<&crate::paths::BoundRoot>,
+) -> (String, Vec<String>) {
     let _ = name;
+    if let Some(bound) = bound {
+        if check_bound_root(canon_root, Path::new(&snapshot.root), bound).is_err() {
+            return (
+                "unknown".to_string(),
+                vec!["content-unverifiable".to_string()],
+            );
+        }
+    }
     let mut reasons = Vec::new();
     if canon_root.to_string_lossy() != snapshot.root {
         reasons.push("root-moved".to_string());
@@ -4902,7 +5058,17 @@ pub fn evaluate_snapshot_with(
     if snapshot.config_fingerprint != config_fingerprint(canon_root) {
         reasons.push("config-changed".to_string());
     }
-    match content_diff(conn, snapshot.id, canon_root) {
+    let content = match bound {
+        Some(bound) => content_diff_checked_bound(
+            conn,
+            snapshot.id,
+            canon_root,
+            Path::new(&snapshot.root),
+            bound,
+        ),
+        None => content_diff(conn, snapshot.id, canon_root, Path::new(&snapshot.root)),
+    };
+    match content {
         Ok(mut diff) => reasons.append(&mut diff),
         Err(_) => reasons.push("content-unverifiable".to_string()),
     }
@@ -5287,6 +5453,36 @@ mod tests {
     use crate::testutil::{git_repo, tmpdir};
 
     #[test]
+    fn registered_index_rejects_a_noncanonical_root_before_writing() {
+        let parent = tmpdir("index-registered-root");
+        let root = parent.join("real");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("file.py"), b"def example(): pass\n").unwrap();
+        let alias = parent.join("alias");
+        assert!(
+            crate::testutil::link_dir(&root, &alias),
+            "directory link fixture unavailable"
+        );
+        let home = parent.join("home");
+        assert!(super::build_registered(&home, "r", &alias, true).is_err());
+        assert!(!home.exists());
+        assert!(super::prepare_staging(&home, "r", &alias).is_err());
+        assert!(!home.exists());
+        let canonical = root.canonicalize().unwrap();
+        assert!(super::build_registered(&home, "r", &canonical, true).is_ok());
+        assert!(store::db_path(&home, "r").is_file());
+        #[cfg(windows)]
+        std::fs::remove_dir(&alias).unwrap();
+        #[cfg(unix)]
+        std::fs::remove_file(&alias).unwrap();
+        assert!(parent
+            .canonicalize()
+            .unwrap()
+            .starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
     fn import_source_verification_preserves_order_and_stops_on_drift() {
         let conn = store::open_memory().unwrap();
         let root = tmpdir("semantic-source-order");
@@ -5622,8 +5818,10 @@ mod tests {
                     }
                     serial_read(p)
                 };
+                let bound = crate::paths::BoundRoot::open(&root).unwrap();
                 let actual =
-                    super::content_diff_with_workers(&conn, id, &root, workers, &read).unwrap();
+                    super::content_diff_with_workers(&conn, id, &root, &bound, workers, &read)
+                        .unwrap();
                 assert_eq!(actual, expected, "scenario {scenario}, workers {workers}");
                 assert_eq!(
                     *visited.lock().unwrap(),
@@ -7063,7 +7261,15 @@ mod tests {
         std::fs::write(repo.join("b.py"), b"def g():\n    pass\n").unwrap();
         build(&home, "r", &repo, false).unwrap();
         // Now replay classification inputs from revision A against live B.
-        let summary = build_incremental(&home, "r", &repo, &old_a, &map_a, &db).unwrap();
+        let summary = build_incremental(
+            &home,
+            "r",
+            &repo.canonicalize().unwrap(),
+            &old_a,
+            &map_a,
+            &db,
+        )
+        .unwrap();
         assert_eq!(summary.mode, "fallback-full");
         assert_eq!(summary.fallback_reason, "revision-changed");
         assert_eq!(summary.status_at_write, "fresh");
@@ -7083,9 +7289,10 @@ mod tests {
         let conn = store::open_live(&db).unwrap();
         let snap = store::latest_snapshot(&conn).unwrap().unwrap();
         let canon = repo.canonicalize().unwrap();
+        let bound = crate::paths::BoundRoot::open(&canon).unwrap();
         let stored = store::file_id_map(&conn, snap.id).unwrap();
         let (plan, _) = crate::scan::plan_walk(&canon).unwrap();
-        let diff = diff_files(&stored, &plan, &canon);
+        let diff = diff_files(&stored, &plan, &bound);
         assert_eq!(diff.unchanged.len(), 1);
         assert!(
             diff.ingest_rels.is_empty(),
@@ -7095,7 +7302,7 @@ mod tests {
         std::fs::write(repo.join("a.py"), b"def f():\n    return h()\n").unwrap();
         assert!(!verify_snapshot_content(&conn, snap.id, &canon).unwrap());
         let (plan2, _) = crate::scan::plan_walk(&canon).unwrap();
-        let diff2 = diff_files(&stored, &plan2, &canon);
+        let diff2 = diff_files(&stored, &plan2, &bound);
         assert_eq!(diff2.ingest_rels, vec!["a.py".to_string()]);
     }
 
@@ -7200,6 +7407,122 @@ mod tests {
         assert_eq!(fresh.status, "fresh");
         assert!(fresh.reasons.is_empty());
         assert!(fresh.snapshot.is_some());
+    }
+
+    #[test]
+    fn snapshot_verification_requires_the_expected_open_root() {
+        let home = tmpdir("idx-bound-verify-home");
+        let first = plain_repo("idx-bound-verify-a").canonicalize().unwrap();
+        let second = plain_repo("idx-bound-verify-b").canonicalize().unwrap();
+        build_full(&home, "r", &first).unwrap();
+        let conn = store::open_live(&store::db_path(&home, "r")).unwrap();
+        let snapshot = store::latest_snapshot(&conn).unwrap().unwrap();
+        let first_bound = crate::paths::BoundRoot::open_checked(&first).unwrap();
+        let second_bound = crate::paths::BoundRoot::open_checked(&second).unwrap();
+        assert!(
+            super::verify_snapshot_content_bound(&conn, snapshot.id, &first, &first_bound).unwrap()
+        );
+        assert!(
+            super::verify_snapshot_content_bound(&conn, snapshot.id, &first, &second_bound)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn bound_freshness_refuses_mismatched_root_before_fingerprinting() {
+        let home = tmpdir("idx-bound-fingerprint-home");
+        let first = plain_repo("idx-bound-fingerprint-a")
+            .canonicalize()
+            .unwrap();
+        let second = plain_repo("idx-bound-fingerprint-b")
+            .canonicalize()
+            .unwrap();
+        build_full(&home, "r", &first).unwrap();
+        let conn = store::open_live(&store::db_path(&home, "r")).unwrap();
+        let snapshot = store::latest_snapshot(&conn).unwrap().unwrap();
+        let second_bound = crate::paths::BoundRoot::open_checked(&second).unwrap();
+        let fingerprint = |_: &Path| -> crate::git::GitInfo {
+            panic!("mismatched root must be refused before fingerprinting")
+        };
+        let (status, reasons) = super::evaluate_snapshot_inner(
+            &conn,
+            "r",
+            &first,
+            &snapshot,
+            &fingerprint,
+            Some(&second_bound),
+        );
+        assert_ne!(status, "fresh");
+        assert!(reasons
+            .iter()
+            .any(|reason| reason == "content-unverifiable"));
+    }
+
+    #[test]
+    fn input_fingerprint_requires_the_expected_open_root() {
+        let first = plain_repo("idx-input-bound-a").canonicalize().unwrap();
+        let second = plain_repo("idx-input-bound-b").canonicalize().unwrap();
+        let first_bound = crate::paths::BoundRoot::open_checked(&first).unwrap();
+        let second_bound = crate::paths::BoundRoot::open_checked(&second).unwrap();
+        assert_eq!(
+            super::checked_input_fingerprint(&first, &first_bound, &|_| "ok".to_string()).unwrap(),
+            "ok"
+        );
+        let never = |_: &Path| -> String { panic!("mismatched root must not be fingerprinted") };
+        assert!(super::checked_input_fingerprint(&first, &second_bound, &never).is_err());
+    }
+
+    #[test]
+    fn content_verification_requires_the_snapshot_root() {
+        let home = tmpdir("idx-expected-root-home");
+        let first = plain_repo("idx-expected-root-a");
+        let second = plain_repo("idx-expected-root-b");
+        let expected = first.canonicalize().unwrap();
+        build_full(&home, "r", &first).unwrap();
+        let conn = store::open_live(&store::db_path(&home, "r")).unwrap();
+        let snapshot = store::latest_snapshot(&conn).unwrap().unwrap();
+        assert!(super::content_diff(&conn, snapshot.id, &first, &expected)
+            .unwrap()
+            .is_empty());
+        assert!(super::content_diff(&conn, snapshot.id, &second, &expected).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unreadable_directory_never_yields_fresh_index() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let home = tmpdir("idx-incomplete-home");
+        let repo = plain_repo("idx-incomplete");
+        let child = repo.join("sources");
+        std::fs::create_dir(&child).unwrap();
+        assert_eq!(
+            build_full(&home, "r", &repo).unwrap().status_at_write,
+            "fresh"
+        );
+        assert_eq!(evaluate(&home, "r", &repo).status, "fresh");
+        std::fs::write(child.join("extra.py"), b"def extra():\n    pass\n").unwrap();
+
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(0x02000000) // FILE_FLAG_BACKUP_SEMANTICS
+            .open(&child)
+            .unwrap();
+        let result = evaluate(&home, "r", &repo);
+        assert_ne!(result.status, "fresh");
+        assert!(result.reasons.iter().any(|r| r == "content-unverifiable"));
+        let partial = build_full(&home, "r", &repo).unwrap();
+        assert_eq!(partial.status_at_write, "stale");
+        assert!(partial.skipped_unreadable > 0);
+        drop(held);
+
+        assert_ne!(evaluate(&home, "r", &repo).status, "fresh");
+        assert_eq!(
+            build_full(&home, "r", &repo).unwrap().status_at_write,
+            "fresh"
+        );
+        assert_eq!(evaluate(&home, "r", &repo).status, "fresh");
     }
 
     #[test]

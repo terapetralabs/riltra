@@ -1934,7 +1934,7 @@ fn grep_doc(input: &GrepInput, compact: bool) -> CallToolResult {
         limit,
     };
     let outcome = match store::open_read(&store::db_path(&home, &input.repo)) {
-        store::IndexRead::Missing => grep::grep_repo(&root, None, &req),
+        store::IndexRead::Missing => grep::grep_registered_repo(&root, None, &req),
         store::IndexRead::Outdated(version) => return outdated_error(&input.repo, version),
         store::IndexRead::Ahead(version) => return ahead_error(version),
         store::IndexRead::Error(message) => return tool_error("store_error", &message),
@@ -1943,7 +1943,7 @@ fn grep_doc(input: &GrepInput, compact: bool) -> CallToolResult {
                 Ok(tx) => tx,
                 Err(e) => return tool_error("store_error", &e.to_string()),
             };
-            let found = grep::grep_repo(&root, Some(&tx), &req);
+            let found = grep::grep_registered_repo(&root, Some(&tx), &req);
             if found.is_ok() {
                 if let Err(e) = tx.commit() {
                     return tool_error("store_error", &e.to_string());

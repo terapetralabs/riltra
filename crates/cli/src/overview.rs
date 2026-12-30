@@ -1507,11 +1507,15 @@ mod tests {
         fs::write(root.join("src/main.rs"), "fn main() { changed(); }\n").unwrap();
         let changed = collect(&home, "demo", &root).unwrap();
         assert_eq!(changed.snapshot.status, SnapshotState::Stale);
-        assert!(changed
-            .snapshot
-            .reasons
-            .iter()
-            .any(|reason| reason == "content-changed"));
+        assert!(
+            changed
+                .snapshot
+                .reasons
+                .iter()
+                .any(|reason| reason == "content-changed"),
+            "{:?}",
+            changed.snapshot.reasons
+        );
         let main = changed
             .definitions
             .iter()

@@ -98,6 +98,30 @@
       "version": "0.2.21"
     },
     {
+      "bom-ref": "pkg:cargo/ambient-authority@0.0.2",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/sunfishcode/ambient-authority"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "e9d4ee0d472d1cd2e28c97dfa124b3d8d992e10eb0a035f33f5d12e3a177ba3b"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+        }
+      ],
+      "name": "ambient-authority",
+      "purl": "pkg:cargo/ambient-authority@0.0.2",
+      "type": "library",
+      "version": "0.0.2"
+    },
+    {
       "bom-ref": "pkg:cargo/android_system_properties@0.1.6",
       "externalReferences": [
         {
@@ -1272,6 +1296,78 @@
       "purl": "pkg:cargo/bytes@1.12.1",
       "type": "library",
       "version": "1.12.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/cap-fs-ext@4.0.3",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/bytecodealliance/cap-std"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "56ff379b70af8e08307a8f65e7040c7301cb4a572538ade16b4984f0da77847f"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+        }
+      ],
+      "name": "cap-fs-ext",
+      "purl": "pkg:cargo/cap-fs-ext@4.0.3",
+      "type": "library",
+      "version": "4.0.3"
+    },
+    {
+      "bom-ref": "pkg:cargo/cap-primitives@4.0.3",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/bytecodealliance/cap-std"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "8b5f74729fd2f44701d1a8eb47e906cdb3ccd9ec0f02baad85a744b791940b18"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+        }
+      ],
+      "name": "cap-primitives",
+      "purl": "pkg:cargo/cap-primitives@4.0.3",
+      "type": "library",
+      "version": "4.0.3"
+    },
+    {
+      "bom-ref": "pkg:cargo/cap-std@4.0.3",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/bytecodealliance/cap-std"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "c1ec78e242cfa2cfe276807ac2ecc00315a6c97786977414bcd1c3963b6c91b8"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+        }
+      ],
+      "name": "cap-std",
+      "purl": "pkg:cargo/cap-std@4.0.3",
+      "type": "library",
+      "version": "4.0.3"
     },
     {
       "bom-ref": "pkg:cargo/castaway@0.2.4",
@@ -3914,6 +4010,30 @@
       "version": "1.20260821.8"
     },
     {
+      "bom-ref": "pkg:cargo/fs-set-times@0.20.4",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/bytecodealliance/fs-set-times"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7faf4684e58845f735514afb09ff7404ab7c26faf9f4d84dbc783a691256ee07"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+        }
+      ],
+      "name": "fs-set-times",
+      "purl": "pkg:cargo/fs-set-times@0.20.4",
+      "type": "library",
+      "version": "0.20.4"
+    },
+    {
       "bom-ref": "pkg:cargo/fsst@14.0.2",
       "externalReferences": [
         {
@@ -5280,6 +5400,78 @@
       "purl": "pkg:cargo/indexmap@2.14.2",
       "type": "library",
       "version": "2.14.2"
+    },
+    {
+      "bom-ref": "pkg:cargo/io-extras@0.19.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/sunfishcode/io-extras"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "174362052ac8354d7e0c8be593872c476f204f83e6c4987d9ba760a3d801de26"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+        }
+      ],
+      "name": "io-extras",
+      "purl": "pkg:cargo/io-extras@0.19.1",
+      "type": "library",
+      "version": "0.19.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/io-lifetimes@2.0.4",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/sunfishcode/io-lifetimes"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "06432fb54d3be7964ecd3649233cddf80db2832f47fec34c01f65b3d9d774983"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+        }
+      ],
+      "name": "io-lifetimes",
+      "purl": "pkg:cargo/io-lifetimes@2.0.4",
+      "type": "library",
+      "version": "2.0.4"
+    },
+    {
+      "bom-ref": "pkg:cargo/io-lifetimes@3.0.2",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/sunfishcode/io-lifetimes"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "b28156deaa5fb6c0f06c23351eefb194a4bc8e3a0e934c3cb13ff8496aa30481"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+        }
+      ],
+      "name": "io-lifetimes",
+      "purl": "pkg:cargo/io-lifetimes@3.0.2",
+      "type": "library",
+      "version": "3.0.2"
     },
     {
       "bom-ref": "pkg:cargo/io-uring@0.7.15",
@@ -6858,6 +7050,30 @@
       "purl": "pkg:cargo/matrixmultiply@0.3.11",
       "type": "library",
       "version": "0.3.11"
+    },
+    {
+      "bom-ref": "pkg:cargo/maybe-owned@0.3.4",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rustonaut/maybe-owned"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ],
+      "name": "maybe-owned",
+      "purl": "pkg:cargo/maybe-owned@0.3.4",
+      "type": "library",
+      "version": "0.3.4"
     },
     {
       "bom-ref": "pkg:cargo/md-5@0.11.0",
@@ -9612,6 +9828,30 @@
       "purl": "pkg:cargo/rustix@1.1.6",
       "type": "library",
       "version": "1.1.6"
+    },
+    {
+      "bom-ref": "pkg:cargo/rustix-linux-procfs@0.1.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/sunfishcode/rustix-linux-procfs"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "2fc84bf7e9aa16c4f2c758f27412dc9841341e16aa682d9c7ac308fe3ee12056"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+        }
+      ],
+      "name": "rustix-linux-procfs",
+      "purl": "pkg:cargo/rustix-linux-procfs@0.1.1",
+      "type": "library",
+      "version": "0.1.1"
     },
     {
       "bom-ref": "pkg:cargo/rustls@0.23.46",
@@ -13496,6 +13736,30 @@
       "version": "0.52.6"
     },
     {
+      "bom-ref": "pkg:cargo/winx@0.36.5",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/sunfishcode/winx"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "18e241e21bf0690cf99541caedf959c02c24f36f0bafec8f142ed4e6505ba774"
+        }
+      ],
+      "licenses": [
+        {
+          "expression": "Apache-2.0 WITH LLVM-exception"
+        }
+      ],
+      "name": "winx",
+      "purl": "pkg:cargo/winx@0.36.5",
+      "type": "library",
+      "version": "0.36.5"
+    },
+    {
       "bom-ref": "pkg:cargo/wit-bindgen@0.57.1",
       "externalReferences": [
         {
@@ -14028,6 +14292,10 @@
       "ref": "pkg:cargo/allocator-api2@0.2.21"
     },
     {
+      "dependsOn": [],
+      "ref": "pkg:cargo/ambient-authority@0.0.2"
+    },
+    {
       "dependsOn": [
         "pkg:cargo/libc@0.2.191"
       ],
@@ -14421,6 +14689,39 @@
     {
       "dependsOn": [],
       "ref": "pkg:cargo/bytes@1.12.1"
+    },
+    {
+      "dependsOn": [
+        "pkg:cargo/cap-primitives@4.0.3",
+        "pkg:cargo/cap-std@4.0.3",
+        "pkg:cargo/io-lifetimes@3.0.2",
+        "pkg:cargo/windows-sys@0.61.2"
+      ],
+      "ref": "pkg:cargo/cap-fs-ext@4.0.3"
+    },
+    {
+      "dependsOn": [
+        "pkg:cargo/ambient-authority@0.0.2",
+        "pkg:cargo/fs-set-times@0.20.4",
+        "pkg:cargo/io-extras@0.19.1",
+        "pkg:cargo/io-lifetimes@3.0.2",
+        "pkg:cargo/ipnet@2.12.2",
+        "pkg:cargo/maybe-owned@0.3.4",
+        "pkg:cargo/rustix-linux-procfs@0.1.1",
+        "pkg:cargo/rustix@1.1.6",
+        "pkg:cargo/windows-sys@0.61.2",
+        "pkg:cargo/winx@0.36.5"
+      ],
+      "ref": "pkg:cargo/cap-primitives@4.0.3"
+    },
+    {
+      "dependsOn": [
+        "pkg:cargo/cap-primitives@4.0.3",
+        "pkg:cargo/io-extras@0.19.1",
+        "pkg:cargo/io-lifetimes@3.0.2",
+        "pkg:cargo/rustix@1.1.6"
+      ],
+      "ref": "pkg:cargo/cap-std@4.0.3"
     },
     {
       "dependsOn": [
@@ -15451,6 +15752,14 @@
     },
     {
       "dependsOn": [
+        "pkg:cargo/io-lifetimes@2.0.4",
+        "pkg:cargo/rustix@1.1.6",
+        "pkg:cargo/windows-sys@0.61.2"
+      ],
+      "ref": "pkg:cargo/fs-set-times@0.20.4"
+    },
+    {
+      "dependsOn": [
         "pkg:cargo/arrow-array@58.4.1",
         "pkg:cargo/rand@0.9.5"
       ],
@@ -15908,6 +16217,21 @@
         "pkg:cargo/serde_core@1.0.230"
       ],
       "ref": "pkg:cargo/indexmap@2.14.2"
+    },
+    {
+      "dependsOn": [
+        "pkg:cargo/io-lifetimes@3.0.2",
+        "pkg:cargo/windows-sys@0.61.2"
+      ],
+      "ref": "pkg:cargo/io-extras@0.19.1"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:cargo/io-lifetimes@2.0.4"
+    },
+    {
+      "dependsOn": [],
+      "ref": "pkg:cargo/io-lifetimes@3.0.2"
     },
     {
       "dependsOn": [
@@ -16820,6 +17144,10 @@
       "ref": "pkg:cargo/matrixmultiply@0.3.11"
     },
     {
+      "dependsOn": [],
+      "ref": "pkg:cargo/maybe-owned@0.3.4"
+    },
+    {
       "dependsOn": [
         "pkg:cargo/cfg-if@1.0.5",
         "pkg:cargo/digest@0.11.3"
@@ -17609,6 +17937,8 @@
     },
     {
       "dependsOn": [
+        "pkg:cargo/cap-fs-ext@4.0.3",
+        "pkg:cargo/cap-std@4.0.3",
         "pkg:cargo/fastembed@7.6.0",
         "pkg:cargo/futures-util@0.3.34",
         "pkg:cargo/lancedb@0.41.0",
@@ -17631,7 +17961,8 @@
         "pkg:cargo/tree-sitter-python@0.25.0",
         "pkg:cargo/tree-sitter-rust@0.24.2",
         "pkg:cargo/tree-sitter-typescript@0.23.2",
-        "pkg:cargo/tree-sitter@0.25.10"
+        "pkg:cargo/tree-sitter@0.25.10",
+        "pkg:cargo/windows-sys@0.61.2"
       ],
       "ref": "pkg:cargo/riltra@0.7.0"
     },
@@ -17736,6 +18067,13 @@
         "pkg:cargo/semver@1.0.28"
       ],
       "ref": "pkg:cargo/rustc_version@0.4.1"
+    },
+    {
+      "dependsOn": [
+        "pkg:cargo/once_cell@1.21.4",
+        "pkg:cargo/rustix@1.1.6"
+      ],
+      "ref": "pkg:cargo/rustix-linux-procfs@0.1.1"
     },
     {
       "dependsOn": [
@@ -18869,6 +19207,13 @@
     {
       "dependsOn": [],
       "ref": "pkg:cargo/windows_x86_64_msvc@0.52.6"
+    },
+    {
+      "dependsOn": [
+        "pkg:cargo/bitflags@2.13.2",
+        "pkg:cargo/windows-sys@0.61.2"
+      ],
+      "ref": "pkg:cargo/winx@0.36.5"
     },
     {
       "dependsOn": [],

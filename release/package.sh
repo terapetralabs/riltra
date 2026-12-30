@@ -24,9 +24,14 @@ bin="${3:-${CARGO_TARGET_DIR:-$root/target}/release/riltra}"
 [ -x "$bin" ] || bin="$bin.exe"
 [ -x "$bin" ] || { echo "package: no release binary (run cargo build --release --locked)" >&2; exit 2; }
 
+# Check the architecture and encoded minimum for the macOS Intel package.
+# The deployment-target check does not establish runtime compatibility.
+if [ "$platform" = macos-x64 ]; then
+  bash "$root/release/check-macos-x64.sh" "$bin"
+fi
+
 # The macOS ARM64 archive must carry an arm64 binary; a build from another
-# architecture would ship under the wrong platform name. Other platforms are
-# not checked here.
+# architecture would ship under the wrong platform name.
 if [ "$platform" = macos-arm64 ]; then
   command -v lipo >/dev/null 2>&1 || { echo "package: lipo is required for macos-arm64" >&2; exit 2; }
   archs="$(lipo -archs "$bin")" || { echo "package: lipo could not read $bin" >&2; exit 2; }

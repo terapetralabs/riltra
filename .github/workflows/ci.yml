@@ -108,6 +108,13 @@ jobs:
           bash security/check-public-doc-boundary.sh "$base" "$BOUNDARY_HEAD"
           bash security/check-public-doc-boundary.test.sh
           bash security/check-public-doc-boundary-outgoing.test.sh
+      - name: Test macOS Intel deployment guard
+        if: matrix.name == 'ubuntu-latest'
+        run: bash release/check-macos-x64.test.sh
+      - name: Set macOS Intel deployment target
+        if: matrix.name == 'macos-15'
+        shell: bash
+        run: echo 'MACOSX_DEPLOYMENT_TARGET=10.12' >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
@@ -428,6 +435,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      - name: Set macOS Intel deployment target
+        if: matrix.platform == 'macos-x64'
+        shell: bash
+        run: echo 'MACOSX_DEPLOYMENT_TARGET=10.12' >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable

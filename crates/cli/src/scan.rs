@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::ignore::{is_ignored, load_rules};
+use crate::ignore::{is_ignored, load_rules_bound};
 use crate::json::escape;
-use crate::paths::contains;
+use crate::paths::{contains, BoundRoot};
 use crate::syntax::{classify, file_facts_json, language_name, parse_source, FileKind, Language};
 
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -57,10 +57,19 @@ pub fn plan_walk(root: &Path) -> Result<(Vec<PlannedFile>, DirSkips), String> {
     let canon_root = root
         .canonicalize()
         .map_err(|e| format!("cannot resolve root: {e}"))?;
-    let (rules, _) = load_rules(root);
+    let bound =
+        BoundRoot::open_checked(&canon_root).map_err(|e| format!("cannot open root: {e}"))?;
+    plan_walk_bound(&canon_root, &bound)
+}
+
+pub(crate) fn plan_walk_bound(
+    canon_root: &Path,
+    bound: &BoundRoot,
+) -> Result<(Vec<PlannedFile>, DirSkips), String> {
+    let (rules, _) = load_rules_bound(canon_root, bound);
     let mut plan = Vec::new();
     let mut skips = DirSkips::default();
-    walk_plan(&canon_root, &canon_root, "", &rules, &mut plan, &mut skips);
+    walk_plan(bound, canon_root, "", &rules, &mut plan, &mut skips);
     Ok((plan, skips))
 }
 
@@ -68,6 +77,16 @@ pub fn plan_walk(root: &Path) -> Result<(Vec<PlannedFile>, DirSkips), String> {
 pub struct DirSkips {
     pub escape: usize,
     pub unreadable: usize,
+}
+
+impl DirSkips {
+    pub(crate) fn ensure_complete(&self) -> Result<(), String> {
+        if self.escape == 0 && self.unreadable == 0 {
+            Ok(())
+        } else {
+            Err("repository walk incomplete".to_string())
+        }
+    }
 }
 
 #[derive(Default)]
@@ -114,7 +133,7 @@ pub(crate) fn unsupported_reason(kind: &FileKind) -> &'static str {
 /// Render one planned file into JSON, enforcing content checks at read time
 /// (size cap, binary refusal) as a TOCTOU guard behind the walk decision.
 fn render_planned(
-    full: &Path,
+    source: (&BoundRoot, &Path),
     rel: &str,
     action: &PlanAction,
     entries: &mut Vec<Entry>,
@@ -122,6 +141,7 @@ fn render_planned(
     unsupported: &mut Vec<(String, String)>,
     languages: &mut BTreeMap<String, u32>,
 ) {
+    let (bound, read_path) = source;
     counters.discovered += 1;
     if let PlanAction::Skip(reason) = action {
         match *reason {
@@ -138,7 +158,19 @@ fn render_planned(
     // Content gates run before the extension verdict, exactly like the
     // original scan order: a huge or binary `.xyz` reports skipped, not
     // unsupported.
-    let too_large = std::fs::metadata(full)
+    let mut file = match bound.open_walk_file(read_path) {
+        Ok(file) => file,
+        Err(_) => {
+            counters.skipped_unreadable += 1;
+            entries.push(Entry {
+                json: skipped_json(rel, "unreadable"),
+                def_names: Vec::new(),
+            });
+            return;
+        }
+    };
+    let too_large = file
+        .metadata()
         .map(|m| m.len() > MAX_FILE_BYTES)
         .unwrap_or(false);
     if too_large {
@@ -149,17 +181,21 @@ fn render_planned(
         });
         return;
     }
-    let bytes = match std::fs::read(full) {
-        Ok(b) => b,
-        Err(_) => {
-            counters.skipped_unreadable += 1;
-            entries.push(Entry {
-                json: skipped_json(rel, "unreadable"),
-                def_names: Vec::new(),
-            });
-            return;
-        }
-    };
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    if file
+        .by_ref()
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        counters.skipped_unreadable += 1;
+        entries.push(Entry {
+            json: skipped_json(rel, "unreadable"),
+            def_names: Vec::new(),
+        });
+        return;
+    }
     if bytes.len() as u64 > MAX_FILE_BYTES {
         counters.skipped_large += 1;
         entries.push(Entry {
@@ -211,25 +247,31 @@ fn render_planned(
     }
 }
 
-fn sorted_entries(rd: std::fs::ReadDir) -> Vec<(OsString, std::fs::FileType)> {
-    let mut entries: Vec<(OsString, std::fs::FileType)> = rd
-        .filter_map(|e| e.ok())
-        .filter_map(|e| e.file_type().ok().map(|t| (e.file_name(), t)))
-        .collect();
+fn sorted_entries(
+    rd: cap_std::fs::ReadDir,
+    skips: &mut DirSkips,
+) -> Vec<(OsString, cap_std::fs::FileType)> {
+    let mut entries = Vec::new();
+    for entry in rd {
+        match entry.and_then(|entry| entry.file_type().map(|kind| (entry.file_name(), kind))) {
+            Ok(entry) => entries.push(entry),
+            Err(_) => skips.unreadable += 1,
+        }
+    }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     entries
 }
 
 fn walk_plan(
-    canon_root: &Path,
+    bound: &BoundRoot,
     dir: &Path,
     prefix: &str,
     rules: &[String],
     plan: &mut Vec<PlannedFile>,
     skips: &mut DirSkips,
 ) {
-    let dir_entries = match std::fs::read_dir(dir) {
-        Ok(rd) => sorted_entries(rd),
+    let dir_entries = match bound.entries() {
+        Ok(rd) => sorted_entries(rd, skips),
         Err(_) => {
             skips.unreadable += 1;
             return;
@@ -255,13 +297,9 @@ fn walk_plan(
             if name == ".git" || is_ignored(rules, &rel) {
                 continue; // default + rule skips: subtrees never entered, uncounted
             }
-            match full.canonicalize() {
-                Ok(c) if contains(canon_root, &c) => {
-                    walk_plan(canon_root, &full, &rel, rules, plan, skips)
-                }
-                _ => {
-                    skips.escape += 1;
-                }
+            match bound.open_child_dir(std::ffi::OsStr::new(&name)) {
+                Ok(child) => walk_plan(&child, &full, &rel, rules, plan, skips),
+                Err(_) => skips.unreadable += 1,
             }
             continue;
         }
@@ -298,22 +336,39 @@ fn normalize_rel(raw: &str) -> Result<String, String> {
 
 /// Scan `root` (already canonical). `name` labels the envelope. Errors only
 /// for unusable explicit `--path` values; per-file problems are data.
-pub fn scan_repo(name: &str, root: &Path, opts: &ScanOptions) -> Result<String, String> {
+#[cfg(test)]
+fn scan_repo(name: &str, root: &Path, opts: &ScanOptions) -> Result<String, String> {
+    let canonical = root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve root: {e}"))?;
+    scan_registered_repo(name, &canonical, opts)
+}
+
+pub(crate) fn scan_registered_repo(
+    name: &str,
+    root: &Path,
+    opts: &ScanOptions,
+) -> Result<String, String> {
     let canon_root = root
         .canonicalize()
         .map_err(|e| format!("cannot resolve root: {e}"))?;
+    if canon_root != root {
+        return Err("registered root moved or retargeted".to_string());
+    }
+    let bound =
+        BoundRoot::open_checked(&canon_root).map_err(|e| format!("cannot open root: {e}"))?;
     let mut entries: Vec<Entry> = Vec::new();
     let mut counters = Counters::default();
     let mut unsupported: Vec<(String, String)> = Vec::new();
     let mut languages: BTreeMap<String, u32> = BTreeMap::new();
 
     if opts.paths.is_empty() {
-        let (plan, skips) = plan_walk(&canon_root)?;
+        let (plan, skips) = plan_walk_bound(&canon_root, &bound)?;
         counters.skipped_escape += skips.escape;
         counters.skipped_unreadable += skips.unreadable;
         for item in &plan {
             render_planned(
-                &item.full,
+                (&bound, Path::new(&item.rel)),
                 &item.rel,
                 &item.action,
                 &mut entries,
@@ -335,12 +390,15 @@ pub fn scan_repo(name: &str, root: &Path, opts: &ScanOptions) -> Result<String, 
             if !canon.is_file() {
                 return Err(format!("--path must be a file: '{raw}'"));
             }
+            let read_path = canon
+                .strip_prefix(&canon_root)
+                .map_err(|_| format!("--path escapes repository root: '{raw}'"))?;
             let action = match classify(Path::new(&rel)) {
                 FileKind::Supported(lang) => PlanAction::Parse(lang),
                 kind => PlanAction::Unsupported(unsupported_reason(&kind)),
             };
             render_planned(
-                &canon,
+                (&bound, read_path),
                 &rel,
                 &action,
                 &mut entries,
@@ -401,7 +459,23 @@ pub fn scan_repo(name: &str, root: &Path, opts: &ScanOptions) -> Result<String, 
 
 #[cfg(test)]
 mod tests {
-    use super::{scan_repo, ScanOptions};
+    use super::{scan_registered_repo, scan_repo, ScanOptions};
+
+    #[test]
+    fn incomplete_walk_is_not_complete_evidence() {
+        let complete = super::DirSkips::default();
+        assert!(complete.ensure_complete().is_ok());
+        let unreadable = super::DirSkips {
+            escape: 0,
+            unreadable: 1,
+        };
+        assert!(unreadable.ensure_complete().is_err());
+        let escaped = super::DirSkips {
+            escape: 1,
+            unreadable: 0,
+        };
+        assert!(escaped.ensure_complete().is_err());
+    }
     use crate::testutil::tmpdir;
 
     fn no_filter() -> ScanOptions {
@@ -409,6 +483,74 @@ mod tests {
             paths: Vec::new(),
             symbol: None,
         }
+    }
+
+    #[test]
+    fn registered_scan_requires_the_recorded_canonical_root() {
+        let parent = tmpdir("scan-registered-root");
+        let root = parent.join("real");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("file.py"), b"def example(): pass\n").unwrap();
+        let alias = parent.join("alias");
+        assert!(
+            crate::testutil::link_dir(&root, &alias),
+            "directory link fixture unavailable"
+        );
+        let canonical = root.canonicalize().unwrap();
+        assert!(scan_registered_repo("r", &canonical, &no_filter())
+            .unwrap()
+            .contains("\"processed\":1"));
+        assert!(scan_registered_repo("r", &alias, &no_filter()).is_err());
+        #[cfg(windows)]
+        std::fs::remove_dir(&alias).unwrap();
+        #[cfg(unix)]
+        std::fs::remove_file(&alias).unwrap();
+        assert!(parent
+            .canonicalize()
+            .unwrap()
+            .starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scan_handles_existing_reserved_windows_names() {
+        let dir = tmpdir("scan-reserved").canonicalize().unwrap();
+        std::fs::create_dir(dir.join("con")).unwrap();
+        std::fs::write(dir.join("con/nul.py"), b"def example(): pass\n").unwrap();
+        let result = scan_repo("t", &dir, &no_filter()).unwrap();
+        assert!(result.contains("\"path\":\"con/nul.py\""), "{result}");
+        assert!(result.contains("\"processed\":1"), "{result}");
+        assert!(dir.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn walk_skips_internal_directory_link() {
+        let dir = tmpdir("scan-internal-dir-link");
+        let target = dir.join("actual");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("entry.py"), b"def example(): pass\n").unwrap();
+        let link = dir.join("linked");
+        assert!(
+            crate::testutil::link_dir(&target, &link),
+            "directory link fixture unavailable"
+        );
+        let (plan, _) = super::plan_walk(&dir).unwrap();
+        assert!(plan.iter().any(|item| item.rel == "actual/entry.py"
+            && matches!(item.action, super::PlanAction::Parse(_))));
+        assert!(plan.iter().any(|item| item.rel == "linked"
+            && item.action == super::PlanAction::Skip("symlink-not-followed")));
+        assert!(!plan.iter().any(|item| item.rel.starts_with("linked/")));
+        assert!(dir
+            .canonicalize()
+            .unwrap()
+            .starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        #[cfg(windows)]
+        std::fs::remove_dir(&link).unwrap();
+        #[cfg(unix)]
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn write_tree() -> std::path::PathBuf {

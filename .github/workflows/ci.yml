@@ -217,10 +217,13 @@ jobs:
         with:
           prefix-key: riltra-semantic-v1
           # Put lockfile and build configuration in the restore prefix as well.
+          # This workflow file is not hashed: every edit to it would save a new
+          # ~2.6 GB cache set and fill the 10 GB repository limit. If a change
+          # here alters what gets built (features, commands), bump prefix-key.
           key: >-
             ${{ matrix.runner }}-${{ steps.cache-image.outputs.id }}-${{
             hashFiles('Cargo.lock', '**/Cargo.toml', '**/.cargo/config',
-            '**/.cargo/config.toml', '.github/workflows/ci.yml') }}
+            '**/.cargo/config.toml') }}
           env-vars: PROTOC SDKROOT DEVELOPER_DIR MACOSX_DEPLOYMENT_TARGET VCTools WindowsSDK INCLUDE LIB AR LD PKG_CONFIG ORT
           cache-targets: "true"
           cache-all-crates: "false"

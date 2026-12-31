@@ -139,14 +139,21 @@ fn link_target(path: &Path) -> std::path::PathBuf {
         .unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Windows can deny an open for a moment while a save renames over the file.
-/// Readers take no lock, so they retry; a real denial is still reported.
+/// While a save renames over the file, Windows can briefly deny an open or not
+/// find the file at all, which `load` would report as an empty registry.
+/// Readers take no lock, so they retry. A missing file is only retried once a
+/// save has happened, so first use is not delayed.
 fn read_past_a_replace(
+    saved_before: bool,
     mut read: impl FnMut() -> std::io::Result<String>,
 ) -> std::io::Result<String> {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
     for _ in 0..100 {
         match read() {
-            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {
+            Err(e)
+                if cfg!(windows)
+                    && (e.kind() == PermissionDenied || saved_before && e.kind() == NotFound) =>
+            {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             done => return done,
@@ -157,7 +164,9 @@ fn read_past_a_replace(
 
 /// Missing file → empty registry. Unparseable file → error (user data at stake).
 pub fn load(path: &Path) -> Result<Registry, String> {
-    let text = match read_past_a_replace(|| std::fs::read_to_string(path)) {
+    let text = match read_past_a_replace(path.with_extension("json.lock").exists(), || {
+        std::fs::read_to_string(path)
+    }) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Registry {
@@ -445,7 +454,7 @@ mod tests {
     #[test]
     fn a_read_denied_during_a_replace_is_retried() {
         let mut calls = 0;
-        let text = super::read_past_a_replace(|| {
+        let text = super::read_past_a_replace(false, || {
             calls += 1;
             match calls {
                 1 | 2 => Err(std::io::ErrorKind::PermissionDenied.into()),
@@ -453,6 +462,23 @@ mod tests {
             }
         });
         assert_eq!(text.unwrap(), "text");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_registry_missing_during_a_replace_is_retried() {
+        let mut calls = 0;
+        let mut read = || {
+            calls += 1;
+            match calls {
+                1 | 2 => Err(std::io::ErrorKind::NotFound.into()),
+                _ => Ok("text".to_string()),
+            }
+        };
+        // Never saved: missing means missing, at once.
+        assert!(super::read_past_a_replace(false, &mut read).is_err());
+        assert_eq!(super::read_past_a_replace(true, &mut read).unwrap(), "text");
+        assert_eq!(calls, 3);
     }
 
     #[cfg(unix)]

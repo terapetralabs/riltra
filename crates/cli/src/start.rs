@@ -894,6 +894,51 @@ mod tests {
         assert!(overview.snapshot.nonce.is_some());
     }
 
+    // Another process registers while `start` is about to: `start` must wait for
+    // the lock and reload, not save over it (or be saved over).
+    #[test]
+    fn registration_waits_for_the_registry_lock() {
+        let root = paths::canonical_root(&crate::testutil::tmpdir("start-lock-root")).unwrap();
+        let home = crate::testutil::tmpdir("start-lock-home");
+        let registry_path = home.join("registry.json");
+        let lock = registry::lock(&registry_path).unwrap();
+        let mut held = registry::load(&registry_path).unwrap();
+        let start = {
+            let (home, root) = (home.clone(), root.clone());
+            std::thread::spawn(move || {
+                let args = vec![
+                    "--path".into(),
+                    root.display().to_string(),
+                    "--name".into(),
+                    "mine".into(),
+                ];
+                let mut input = Cursor::new(b"y\nn\n".to_vec());
+                let mut output = Vec::new();
+                let mut error = String::new();
+                let code = run_with(
+                    &args,
+                    true,
+                    true,
+                    &home,
+                    &root,
+                    &mut input,
+                    &mut output,
+                    &mut error,
+                );
+                (code, error)
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        registry::add(&mut held, "other", "/other", 1).unwrap();
+        registry::save(&registry_path, &held).unwrap();
+        drop(lock);
+        let (code, error) = start.join().unwrap();
+        assert_eq!(code, 0, "{error}");
+        let reg = registry::load(&registry_path).unwrap();
+        assert!(registry::find(&reg, "mine").is_some(), "{reg:?}");
+        assert!(registry::find(&reg, "other").is_some(), "{reg:?}");
+    }
+
     #[test]
     fn project_name_conflict_is_invalid_without_overwrite() {
         let first = crate::testutil::tmpdir("start-name-first");

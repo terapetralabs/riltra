@@ -87,7 +87,7 @@ pub(crate) fn usage() -> String {
   {NAME} semantic setup --repo <name> [--lsp-server <abs-path>]
   {NAME} callers --repo <name> (--path <rel> --line <n> --col <n> | --target <text> [--in <rel>] [--kind <kind>]) [--symbol <uri>] [--limit <n>] [--offset <n>]
   {NAME} callees --repo <name> (--path <rel> --line <n> --col <n> | --target <text> [--in <rel>] [--kind <kind>]) [--symbol <uri>] [--limit <n>] [--offset <n>]
-  {NAME} trace --repo <name> (--path <rel> --line <n> --col <n> | --target <text> [--in <rel>] [--kind <kind>]) [--symbol <uri>] [--to <path:line:col>] [--depth <n>] [--limit <n>] [--offset <n>]\n  {NAME} start [--path <directory>] [--name <name>] [--client codex|claude|opencode] [--json]\n  {NAME} overview --repo <name>\n  {NAME} map --repo <name> [--depth <n>] [--format json|markdown]\n  {NAME} impact --repo <name> (--path <rel> --line <n> --col <n> | --target <text> [--in <rel>] [--kind <kind>]) [--symbol <uri>] [--depth <n>] [--limit <n>] [--offset <n>]\n  {NAME} context --repo <name> (--path <rel> --line <n> --col <n> | --target <text> [--in <rel>] [--kind <kind>]) [--symbol <uri>] [--query <text>] [--semantic] [--depth <n>] [--limit <n>] [--max-bytes <n>]\n  {NAME} packet --repo <name> --anchors <json> [--depth <n>] [--limit <n>] [--max-bytes <n>]\n  {NAME} changes --repo <name> [--scope unstaged|staged|all|compare] [--base <ref>] [--limit <n>]\n  {NAME} checks --repo <name> [--scope unstaged|staged|all|compare] [--base <ref>] [--limit <n>]\n  {NAME} docs scan --repo <name> [--path <rel.md>]...\n  {NAME} docs ingest --repo <name> --input -\n  {NAME} knowledge create --repo <name> --input -\n  {NAME} knowledge show --repo <name> --id <id> [--revision <n>]\n  {NAME} knowledge update --repo <name> --id <id> --expected-revision <n> --input -\n  {NAME} knowledge history --repo <name> --id <id> [--limit <n>] [--offset <n>] [--generation <n>]\n  {NAME} knowledge search --repo <name> [--query <text>] [--path <rel>] [--kind <kind>] [--semantic] [--include-archived] [--include-superseded] [--include-retracted] [--limit <n>] [--offset <n>] [--generation <n>]\n  {NAME} knowledge link --repo <name> --input -\n  {NAME} knowledge unlink --repo <name> --relation <id> --input -\n  {NAME} knowledge bind --repo <name> --path <rel> --line <n> --col <n> [--symbol <uri>] --input -\n  {NAME} knowledge unbind --repo <name> --binding <id> --input -\n  {NAME} knowledge at --repo <name> --path <rel> --line <n> --col <n> [--symbol <uri>] [--limit <n>] [--offset <n>] [--generation <n>]\n  {NAME} knowledge related --repo <name> --id <id> [--revision <n>] [--direction inbound|outbound] [--include-retracted] [--limit <n>] [--offset <n>] [--generation <n>]\n  {NAME} knowledge export --repo <name> [--format jsonl|md] [--out <path>]\n  {NAME} knowledge import --repo <name> --file <path>\n  {NAME} knowledge backup --repo <name> --out <path>\n  {NAME} knowledge restore --repo <name> --file <path> [--overwrite]\n  {NAME} knowledge verify --repo <name>\n  {NAME} knowledge vector build --repo <name> --model-dir <path>\n  {NAME} knowledge vector status --repo <name>\n  {NAME} knowledge vector clear --repo <name>\n  {NAME} vault init --path <dir>\n  {NAME} vault status | list [--zone Scratch|Workspace|Wiki] [--project <name>] [--limit <n>] [--offset <n>]\n  {NAME} vault read|links|backlinks <note>  |  vault history <note> [--limit <n>]  |  vault search <text> [--limit <n>] [--offset <n>]\n  {NAME} vault create --zone <zone> --name <name> --file <path>\n  {NAME} vault update <note> --expected-hash <sha256> --file <path>\n  {NAME} vault move <note> --to <zone>  |  vault delete <note>\n  {NAME} vault backup --out <dir> | verify --from <dir> | restore --from <dir> --path <dir>\n  {NAME} mcp [--all-tools] [--compact] [--vault-write | --vault-ui]\n  {NAME} agent-block\n\nCommands:\n  status       Print deterministic bootstrap status as JSON\n  init         Register a local repository root\n  repo list    List registered repositories as JSON\n  repo status  Git/worktree fingerprint of a registered repository\n  doctor       Path-security and repository health checks as JSON\n  scan         Syntax facts (definitions/imports/calls) as JSON\n  index        Build the durable code index for a repository\n  index status Report index freshness (fresh/stale/unknown) as JSON\n  watch        Rebuild the index after source changes; one JSON event per line\n  search       Search indexed symbols as JSON\n  query        Rank indexed symbols by the words of a text (lexical) as JSON\n  start        Guide project orientation and a selected-definition packet\n  overview     Summarize a registered project from bounded evidence as JSON\n  map          Area map with proven links and bounded static flows\n  semantic import Import a SCIP index against the live snapshot as JSON\n  semantic status Per-provider binding verification as JSON\n  semantic query Single-hop definition/reference lookup as JSON\n  semantic setup Read-only provider setup report as JSON\n  callers Direct callers of the anchored identity as JSON\n  callees Direct callees of the anchored identity as JSON\n  trace Bounded plausible static paths with per-hop evidence\n  impact Conservative inbound impact with evidence and UNKNOWN default\n  context Bounded graph context with caller-to-anchor distances\n  packet Bounded context for selected code anchors\n  changes Structure of a git change: definitions touched, with caller counts\n  checks Test candidates and coverage limits for a git change, as JSON (no test is run)\n  mcp Serve the MCP stdio interface (core tools; --all-tools lists every tool; --compact answers code_grep in plain text; --vault-write lets the agent write notes in Scratch; --vault-ui is the desktop app's write tools)\n  vault Markdown notes in Scratch, Workspace and Wiki zones; init, move, delete, backup, restore and writes outside Scratch need a terminal\n  agent-block Print the agent instruction block as Markdown text (not JSON)\n"
+  {NAME} trace --repo <name> (--path <rel> --line <n> --col <n> | --target <text> [--in <rel>] [--kind <kind>]) [--symbol <uri>] [--to <path:line:col>] [--depth <n>] [--limit <n>] [--offset <n>]\n  {NAME} start [--path <directory>] [--name <name>] [--client codex|claude|opencode] [--json]\n  {NAME} overview --repo <name>\n  {NAME} map --repo <name> [--depth <n>] [--format json|markdown]\n  {NAME} impact --repo <name> (--path <rel> --line <n> --col <n> | --target <text> [--in <rel>] [--kind <kind>]) [--symbol <uri>] [--depth <n>] [--limit <n>] [--offset <n>]\n  {NAME} context --repo <name> (--path <rel> --line <n> --col <n> | --target <text> [--in <rel>] [--kind <kind>]) [--symbol <uri>] [--query <text>] [--semantic] [--depth <n>] [--limit <n>] [--max-bytes <n>]\n  {NAME} packet --repo <name> --anchors <json> [--depth <n>] [--limit <n>] [--max-bytes <n>]\n  {NAME} changes --repo <name> [--scope unstaged|staged|all|compare] [--base <ref>] [--limit <n>]\n  {NAME} checks --repo <name> [--scope unstaged|staged|all|compare] [--base <ref>] [--limit <n>]\n  {NAME} docs scan --repo <name> [--path <rel.md>]...\n  {NAME} docs ingest --repo <name> --input -\n  {NAME} knowledge create --repo <name> --input -\n  {NAME} knowledge show --repo <name> --id <id> [--revision <n>]\n  {NAME} knowledge update --repo <name> --id <id> --expected-revision <n> --input -\n  {NAME} knowledge history --repo <name> --id <id> [--limit <n>] [--offset <n>] [--generation <n>]\n  {NAME} knowledge search --repo <name> [--query <text>] [--path <rel>] [--kind <kind>] [--semantic] [--include-archived] [--include-superseded] [--include-retracted] [--limit <n>] [--offset <n>] [--generation <n>]\n  {NAME} knowledge link --repo <name> --input -\n  {NAME} knowledge unlink --repo <name> --relation <id> --input -\n  {NAME} knowledge bind --repo <name> --path <rel> --line <n> --col <n> [--symbol <uri>] --input -\n  {NAME} knowledge unbind --repo <name> --binding <id> --input -\n  {NAME} knowledge at --repo <name> --path <rel> --line <n> --col <n> [--symbol <uri>] [--limit <n>] [--offset <n>] [--generation <n>]\n  {NAME} knowledge related --repo <name> --id <id> [--revision <n>] [--direction inbound|outbound] [--include-retracted] [--limit <n>] [--offset <n>] [--generation <n>]\n  {NAME} knowledge export --repo <name> [--format jsonl|md] [--out <new-path>]\n  {NAME} knowledge import --repo <name> --file <path>\n  {NAME} knowledge backup --repo <name> --out <path>\n  {NAME} knowledge restore --repo <name> --file <path> [--overwrite]\n  {NAME} knowledge verify --repo <name>\n  {NAME} knowledge vector build --repo <name> --model-dir <path>\n  {NAME} knowledge vector status --repo <name>\n  {NAME} knowledge vector clear --repo <name>\n  {NAME} vault init --path <dir>\n  {NAME} vault status | list [--zone Scratch|Workspace|Wiki] [--project <name>] [--limit <n>] [--offset <n>]\n  {NAME} vault read|links|backlinks <note>  |  vault history <note> [--limit <n>]  |  vault search <text> [--limit <n>] [--offset <n>]\n  {NAME} vault create --zone <zone> --name <name> --file <path>\n  {NAME} vault update <note> --expected-hash <sha256> --file <path>\n  {NAME} vault move <note> --to <zone>  |  vault delete <note>\n  {NAME} vault backup --out <dir> | verify --from <dir> | restore --from <dir> --path <dir>\n  {NAME} mcp [--all-tools] [--compact] [--vault-write | --vault-ui]\n  {NAME} agent-block\n\nCommands:\n  status       Print deterministic bootstrap status as JSON\n  init         Register a local repository root\n  repo list    List registered repositories as JSON\n  repo status  Git/worktree fingerprint of a registered repository\n  doctor       Path-security and repository health checks as JSON\n  scan         Syntax facts (definitions/imports/calls) as JSON\n  index        Build the durable code index for a repository\n  index status Report index freshness (fresh/stale/unknown) as JSON\n  watch        Rebuild the index after source changes; one JSON event per line\n  search       Search indexed symbols as JSON\n  query        Rank indexed symbols by the words of a text (lexical) as JSON\n  start        Guide project orientation and a selected-definition packet\n  overview     Summarize a registered project from bounded evidence as JSON\n  map          Area map with proven links and bounded static flows\n  semantic import Import a SCIP index against the live snapshot as JSON\n  semantic status Per-provider binding verification as JSON\n  semantic query Single-hop definition/reference lookup as JSON\n  semantic setup Read-only provider setup report as JSON\n  callers Direct callers of the anchored identity as JSON\n  callees Direct callees of the anchored identity as JSON\n  trace Bounded plausible static paths with per-hop evidence\n  impact Conservative inbound impact with evidence and UNKNOWN default\n  context Bounded graph context with caller-to-anchor distances\n  packet Bounded context for selected code anchors\n  changes Structure of a git change: definitions touched, with caller counts\n  checks Test candidates and coverage limits for a git change, as JSON (no test is run)\n  mcp Serve the MCP stdio interface (core tools; --all-tools lists every tool; --compact answers code_grep in plain text; --vault-write lets the agent write notes in Scratch; --vault-ui is the desktop app's write tools)\n  vault Markdown notes in Scratch, Workspace and Wiki zones; init, move, delete, backup, restore and writes outside Scratch need a terminal\n  agent-block Print the agent instruction block as Markdown text (not JSON)\n"
     )
 }
 
@@ -110,14 +110,6 @@ fn now_unix() -> u64 {
 }
 
 fn cmd_init(repo: &str, name: Option<&str>, out: &mut String, err: &mut String) -> i32 {
-    let reg_path = paths::registry_path();
-    let mut reg = match registry::load(&reg_path) {
-        Ok(r) => r,
-        Err(e) => {
-            err.push_str(&format!("error: {e}\n"));
-            return 3;
-        }
-    };
     let canon = match paths::canonical_root(Path::new(repo)) {
         Ok(c) => c,
         Err(e) => {
@@ -140,6 +132,16 @@ fn cmd_init(repo: &str, name: Option<&str>, out: &mut String, err: &mut String) 
         err.push_str(&format!("error: invalid repository name: '{name}'\n"));
         return 2;
     }
+    let reg_path = paths::registry_path();
+    // The lock is held until this function returns, past the save.
+    let (_lock, mut reg) =
+        match registry::lock(&reg_path).and_then(|lock| Ok((lock, registry::load(&reg_path)?))) {
+            Ok(v) => v,
+            Err(e) => {
+                err.push_str(&format!("error: {e}\n"));
+                return 3;
+            }
+        };
     let is_new = match registry::add(&mut reg, &name, &root, now_unix()) {
         Ok(is_new) => is_new,
         Err(e) => {
@@ -2302,9 +2304,10 @@ fn parse_unlink_input(bytes: &[u8]) -> Result<UnlinkInput, String> {
 }
 
 /// `knowledge export`: canonical JSONL straight to stdout, or a Markdown
-/// wrapper; with `--out` the file is written and the envelope reports it. A
-/// genuinely absent store exports an empty metadata-only payload and creates
-/// nothing, exactly like the other read commands.
+/// wrapper; with `--out` a new file is written (an existing path is refused) and
+/// the envelope reports it. A genuinely absent store exports an empty
+/// metadata-only payload and creates nothing, exactly like the other read
+/// commands.
 fn knowledge_export(
     repo: &str,
     format: Option<&str>,
@@ -2360,8 +2363,38 @@ fn knowledge_export(
         *out = doc.text;
         return 0;
     };
-    if let Err(e) = std::fs::write(path, &doc.text) {
-        err.push_str(&format!("error: cannot write export file '{path}': {e}\n"));
+    // A file created among the stores would later be opened as a database.
+    let parent = match Path::new(path).parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let stores = paths::config_dir().join("knowledge");
+    if let (Ok(parent), Ok(stores)) = (parent.canonicalize(), stores.canonicalize()) {
+        if parent.starts_with(&stores) {
+            err.push_str(&format!(
+                "error: export output path is inside the knowledge store folder: '{path}'\n"
+            ));
+            return 3;
+        }
+    }
+    // create_new: an existing file (a source file, the store itself) is never
+    // overwritten. A failed write removes only the file this call created.
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, doc.text.as_bytes()).inspect_err(|_| {
+                let _ = std::fs::remove_file(path);
+            })
+        });
+    if let Err(e) = written {
+        err.push_str(&match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                format!("error: export output path already exists: '{path}'\n")
+            }
+            _ => format!("error: cannot write export file '{path}': {e}\n"),
+        });
         return 3;
     }
     let format_name = match format {

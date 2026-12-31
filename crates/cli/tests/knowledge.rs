@@ -5884,3 +5884,46 @@ fn code_binding_v2_migration_pagination_and_path_guards() {
     assert_eq!(code, 2, "path escape must be rejected: {err}");
     assert!(err.contains("non-canonical document path"), "{err}");
 }
+
+#[test]
+fn export_refuses_an_existing_out_path() {
+    let h = home("export-exists");
+    let dir = mkrepo(&h, "krepo");
+    init(&h, &dir, "krepo");
+    let target = dir.join("source.py");
+    write_text(&target, "keep me");
+    let args = ["--out", target.to_str().unwrap()];
+
+    // No store yet.
+    let (code, _, err) = export(&h, "krepo", &args);
+    assert_eq!(code, 3, "absent store: {err}");
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(read_text(&target), "keep me");
+
+    assert_eq!(create(&h, "krepo", "d1", "First", "body").0, 0);
+    let (code, _, err) = export(&h, "krepo", &args);
+    assert_eq!(code, 3, "present store: {err}");
+    assert_eq!(read_text(&target), "keep me");
+
+    // The store itself is an existing path too.
+    let db = h.join("knowledge").join("krepo.db");
+    assert!(db.is_file());
+    assert_eq!(export(&h, "krepo", &["--out", db.to_str().unwrap()]).0, 3);
+    assert_eq!(run(&h, &["knowledge", "verify", "--repo", "krepo"]).0, 0);
+}
+
+#[test]
+fn export_refuses_a_path_among_the_knowledge_stores() {
+    let h = home("export-into-store");
+    for name in ["krepo", "other"] {
+        let dir = mkrepo(&h, name);
+        init(&h, &dir, name);
+    }
+    // Another project's store makes the folder exist; krepo has none yet.
+    assert_eq!(create(&h, "other", "d1", "First", "body").0, 0);
+    let db = h.join("knowledge").join("krepo.db");
+    let (code, _, err) = export(&h, "krepo", &["--out", db.to_str().unwrap()]);
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains("knowledge store folder"), "{err}");
+    assert!(!db.exists());
+}

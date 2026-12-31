@@ -2812,7 +2812,13 @@ fn default_reads_preserve_repository_and_external_files() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        without(after_init.clone(), &[PathBuf::from("registry.json")]),
+        without(
+            after_init.clone(),
+            &[
+                PathBuf::from("registry.json"),
+                PathBuf::from("registry.json.lock")
+            ]
+        ),
         before_init
     );
     assert_eq!(files_snapshot(&root), before_repo);

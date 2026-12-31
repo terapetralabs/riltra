@@ -3,6 +3,7 @@
 //! idempotent re-registration of the same root. Corrupt files are reported,
 //! never silently dropped.
 
+use std::io::Write;
 use std::path::Path;
 
 use crate::json::escape;
@@ -66,13 +67,34 @@ pub fn list_json(reg: &Registry) -> String {
     format!("{{\"repos\":[{}]}}", inner.join(","))
 }
 
-pub fn save(path: &Path, reg: &Registry) -> Result<(), String> {
+/// Exclusive inter-process lock for a load, add, save sequence; released when
+/// the returned file is dropped. Waits for the current holder, which only ever
+/// holds it for that sequence.
+pub fn lock(path: &Path) -> Result<std::fs::File, String> {
+    create_parent(path)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path.with_extension("json.lock"))
+        .map_err(|e| format!("cannot lock registry: {e}"))?;
+    file.lock()
+        .map_err(|e| format!("cannot lock registry: {e}"))?;
+    Ok(file)
+}
+
+fn create_parent(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("cannot create registry dir: {e}"))?;
         }
     }
+    Ok(())
+}
+
+pub fn save(path: &Path, reg: &Registry) -> Result<(), String> {
+    create_parent(path)?;
     let sorted = Registry {
         version: reg.version,
         repos: {
@@ -87,13 +109,64 @@ pub fn save(path: &Path, reg: &Registry) -> Result<(), String> {
         sorted.version,
         inner.join(",")
     );
-    std::fs::write(path, text).map_err(|e| format!("cannot write registry: {e}"))?;
-    Ok(())
+    // Temp file then rename, so an interrupted save leaves the old registry.
+    let target = link_target(path);
+    let mut temp = target.clone().into_os_string();
+    temp.push(".tmp");
+    // A leftover from an interrupted save may carry read-only permissions.
+    let _ = std::fs::remove_file(&temp);
+    std::fs::File::create(&temp)
+        .and_then(|mut file| {
+            // Unix only: on Windows the one copied bit would be "read only".
+            #[cfg(unix)]
+            if let Ok(old) = std::fs::metadata(&target) {
+                file.set_permissions(old.permissions())?;
+            }
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp, &target))
+        .map_err(|e| format!("cannot write registry: {e}"))
+}
+
+/// The file to replace: the target of a symlinked registry, so the link stays.
+fn link_target(path: &Path) -> std::path::PathBuf {
+    std::fs::canonicalize(path)
+        .or_else(|_| {
+            // A dangling link: the old in-place write created its target.
+            std::fs::read_link(path).map(|link| path.parent().unwrap_or(Path::new("")).join(link))
+        })
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// While a save renames over the file, Windows can briefly deny an open or not
+/// find the file at all, which `load` would report as an empty registry.
+/// Readers take no lock, so they retry. A missing file is only retried once a
+/// save has happened, so first use is not delayed.
+fn read_past_a_replace(
+    saved_before: bool,
+    mut read: impl FnMut() -> std::io::Result<String>,
+) -> std::io::Result<String> {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    for _ in 0..100 {
+        match read() {
+            Err(e)
+                if cfg!(windows)
+                    && (e.kind() == PermissionDenied || saved_before && e.kind() == NotFound) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done => return done,
+        }
+    }
+    read()
 }
 
 /// Missing file → empty registry. Unparseable file → error (user data at stake).
 pub fn load(path: &Path) -> Result<Registry, String> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match read_past_a_replace(path.with_extension("json.lock").exists(), || {
+        std::fs::read_to_string(path)
+    }) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Registry {
@@ -335,6 +408,106 @@ mod tests {
 
     fn reg_path() -> std::path::PathBuf {
         tmpdir("registry").join("registry.json")
+    }
+
+    // A second name for the old file must keep the old bytes: proof that save
+    // replaces the file instead of truncating it in place.
+    #[test]
+    fn save_replaces_the_file_instead_of_writing_into_it() {
+        let path = reg_path();
+        std::fs::write(&path, "{\"version\":1,\"repos\":[]}").unwrap();
+        let old = path.with_file_name("old.json");
+        std::fs::hard_link(&path, &old).unwrap();
+        let mut reg = load(&path).unwrap();
+        add(&mut reg, "a", "/a", 1).unwrap();
+        save(&path, &reg).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&old).unwrap(),
+            "{\"version\":1,\"repos\":[]}"
+        );
+        assert_eq!(load(&path).unwrap(), reg);
+    }
+
+    // Readers take no lock: a save must neither fail nor show them a torn file.
+    #[test]
+    fn save_succeeds_while_others_keep_reading() {
+        let path = reg_path();
+        let mut reg = load(&path).unwrap();
+        add(&mut reg, "a", "/a", 1).unwrap();
+        save(&path, &reg).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        assert_eq!(load(&path).unwrap(), reg);
+                    }
+                });
+            }
+            let saved = (0..300).try_for_each(|_| save(&path, &reg));
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            saved.unwrap();
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_read_denied_during_a_replace_is_retried() {
+        let mut calls = 0;
+        let text = super::read_past_a_replace(false, || {
+            calls += 1;
+            match calls {
+                1 | 2 => Err(std::io::ErrorKind::PermissionDenied.into()),
+                _ => Ok("text".to_string()),
+            }
+        });
+        assert_eq!(text.unwrap(), "text");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_registry_missing_during_a_replace_is_retried() {
+        let mut calls = 0;
+        let mut read = || {
+            calls += 1;
+            match calls {
+                1 | 2 => Err(std::io::ErrorKind::NotFound.into()),
+                _ => Ok("text".to_string()),
+            }
+        };
+        // Never saved: missing means missing, at once.
+        assert!(super::read_past_a_replace(false, &mut read).is_err());
+        assert_eq!(super::read_past_a_replace(true, &mut read).unwrap(), "text");
+        assert_eq!(calls, 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_writes_through_a_symlink() {
+        let path = reg_path();
+        let real = path.with_file_name("real.json");
+        std::os::unix::fs::symlink("real.json", &path).unwrap();
+        let mut reg = load(&path).unwrap();
+        // First while the link dangles, then over the file it created.
+        for name in ["a", "b"] {
+            add(&mut reg, name, "/x", 1).unwrap();
+            save(&path, &reg).unwrap();
+            assert!(path.symlink_metadata().unwrap().file_type().is_symlink());
+            assert_eq!(load(&real).unwrap(), reg);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_keeps_the_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = reg_path();
+        let reg = load(&path).unwrap();
+        save(&path, &reg).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        save(&path, &reg).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

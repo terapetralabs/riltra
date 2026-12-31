@@ -4,6 +4,21 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- `knowledge export --out` refuses a path that already exists, as `knowledge
+  backup` does. Remove the old file or choose a new name to export again.
+  It also refuses a path inside the knowledge store folder.
+
+### Fixed
+
+- `knowledge export --out` could overwrite any file, including a source file or
+  the knowledge store itself.
+- Simultaneous `init` or `start` runs could each report success while some
+  registrations were lost. They now take turns on `registry.json.lock`.
+- An interrupted save could leave a corrupt `registry.json`. The registry is now
+  written to a temporary file and renamed into place.
+
 ## [0.7.0] - 2026-12-25
 
 The date is the publication target.

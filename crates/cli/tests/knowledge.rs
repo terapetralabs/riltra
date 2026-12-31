@@ -5911,3 +5911,19 @@ fn export_refuses_an_existing_out_path() {
     assert_eq!(export(&h, "krepo", &["--out", db.to_str().unwrap()]).0, 3);
     assert_eq!(run(&h, &["knowledge", "verify", "--repo", "krepo"]).0, 0);
 }
+
+#[test]
+fn export_refuses_a_path_among_the_knowledge_stores() {
+    let h = home("export-into-store");
+    for name in ["krepo", "other"] {
+        let dir = mkrepo(&h, name);
+        init(&h, &dir, name);
+    }
+    // Another project's store makes the folder exist; krepo has none yet.
+    assert_eq!(create(&h, "other", "d1", "First", "body").0, 0);
+    let db = h.join("knowledge").join("krepo.db");
+    let (code, _, err) = export(&h, "krepo", &["--out", db.to_str().unwrap()]);
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains("knowledge store folder"), "{err}");
+    assert!(!db.exists());
+}

@@ -8,6 +8,7 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 - `knowledge export --out` refuses a path that already exists, as `knowledge
   backup` does. Remove the old file or choose a new name to export again.
+  It also refuses a path inside the knowledge store folder.
 
 ### Fixed
 

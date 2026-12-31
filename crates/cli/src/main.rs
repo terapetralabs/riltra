@@ -2363,6 +2363,20 @@ fn knowledge_export(
         *out = doc.text;
         return 0;
     };
+    // A file created among the stores would later be opened as a database.
+    let parent = match Path::new(path).parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let stores = paths::config_dir().join("knowledge");
+    if let (Ok(parent), Ok(stores)) = (parent.canonicalize(), stores.canonicalize()) {
+        if parent.starts_with(&stores) {
+            err.push_str(&format!(
+                "error: export output path is inside the knowledge store folder: '{path}'\n"
+            ));
+            return 3;
+        }
+    }
     // create_new: an existing file (a source file, the store itself) is never
     // overwritten. A failed write removes only the file this call created.
     let written = std::fs::OpenOptions::new()

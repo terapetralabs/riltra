@@ -110,19 +110,54 @@ pub fn save(path: &Path, reg: &Registry) -> Result<(), String> {
         inner.join(",")
     );
     // Temp file then rename, so an interrupted save leaves the old registry.
-    let temp = path.with_extension("json.tmp");
+    let target = link_target(path);
+    let mut temp = target.clone().into_os_string();
+    temp.push(".tmp");
+    // A leftover from an interrupted save may carry read-only permissions.
+    let _ = std::fs::remove_file(&temp);
     std::fs::File::create(&temp)
         .and_then(|mut file| {
+            // Unix only: on Windows the one copied bit would be "read only".
+            #[cfg(unix)]
+            if let Ok(old) = std::fs::metadata(&target) {
+                file.set_permissions(old.permissions())?;
+            }
             file.write_all(text.as_bytes())?;
             file.sync_all()
         })
-        .and_then(|()| std::fs::rename(&temp, path))
+        .and_then(|()| std::fs::rename(&temp, &target))
         .map_err(|e| format!("cannot write registry: {e}"))
+}
+
+/// The file to replace: the target of a symlinked registry, so the link stays.
+fn link_target(path: &Path) -> std::path::PathBuf {
+    std::fs::canonicalize(path)
+        .or_else(|_| {
+            // A dangling link: the old in-place write created its target.
+            std::fs::read_link(path).map(|link| path.parent().unwrap_or(Path::new("")).join(link))
+        })
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Windows can deny an open for a moment while a save renames over the file.
+/// Readers take no lock, so they retry; a real denial is still reported.
+fn read_past_a_replace(
+    mut read: impl FnMut() -> std::io::Result<String>,
+) -> std::io::Result<String> {
+    for _ in 0..100 {
+        match read() {
+            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done => return done,
+        }
+    }
+    read()
 }
 
 /// Missing file → empty registry. Unparseable file → error (user data at stake).
 pub fn load(path: &Path) -> Result<Registry, String> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match read_past_a_replace(|| std::fs::read_to_string(path)) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Registry {
@@ -404,6 +439,49 @@ mod tests {
             done.store(true, std::sync::atomic::Ordering::Relaxed);
             saved.unwrap();
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_read_denied_during_a_replace_is_retried() {
+        let mut calls = 0;
+        let text = super::read_past_a_replace(|| {
+            calls += 1;
+            match calls {
+                1 | 2 => Err(std::io::ErrorKind::PermissionDenied.into()),
+                _ => Ok("text".to_string()),
+            }
+        });
+        assert_eq!(text.unwrap(), "text");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_writes_through_a_symlink() {
+        let path = reg_path();
+        let real = path.with_file_name("real.json");
+        std::os::unix::fs::symlink("real.json", &path).unwrap();
+        let mut reg = load(&path).unwrap();
+        // First while the link dangles, then over the file it created.
+        for name in ["a", "b"] {
+            add(&mut reg, name, "/x", 1).unwrap();
+            save(&path, &reg).unwrap();
+            assert!(path.symlink_metadata().unwrap().file_type().is_symlink());
+            assert_eq!(load(&real).unwrap(), reg);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_keeps_the_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = reg_path();
+        let reg = load(&path).unwrap();
+        save(&path, &reg).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        save(&path, &reg).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

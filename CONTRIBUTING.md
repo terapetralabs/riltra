@@ -36,6 +36,29 @@ Apache-2.0.
   content, so manually inspect every added, changed or renamed document for
   internal material moved under a public path.
 
+## Version numbers
+
+Versions are `MAJOR.MINOR.PATCH`, following
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html) and, before `1.0.0`,
+the [Cargo convention](https://doc.rust-lang.org/cargo/reference/semver.html)
+for `0.y.z`. A number says whether an upgrade can change something a user
+already relies on; it does not measure progress on plans. `0.10.0` follows
+`0.9.0`.
+
+While the major version is `0`:
+
+- Raise `MINOR` when existing behavior changes or is removed, for example a
+  command that used to succeed now refuses, or a JSON key changes.
+- Raise `PATCH` for everything else, including bug fixes and additions that
+  leave existing behavior alone.
+
+Changes collect under `Unreleased` in [CHANGELOG.md](CHANGELOG.md) and are
+released together, normally at most once every two weeks. A fix for data loss
+or a data leak does not wait.
+
+Plans are named by what they deliver, not by a future version number. `1.0.0`
+is not released until its conditions are written down here and met.
+
 ## Pull request checklist
 
 Use the [pull request checklist](.github/pull_request_template.md) when preparing

@@ -1,7 +1,7 @@
 # Release candidate packaging
 
 How a Riltra release candidate is built, checked and verified. Nothing here
-publishes a release, creates a tag or signs anything: publishing a release
+publishes a release, creates a tag or code-signs a binary: publishing a release
 (for example `v0.3.0`, `v0.2.1`, `v0.2.0` and the `v0.1.0` pre-release), is a separate maintainer action.
 
 ## What the workflow does
@@ -16,7 +16,12 @@ for a `v*-rc*` tag, only from `master`, on Windows, Linux and macOS x64, and for
    `.sha256` file (`release/package.sh`);
 4. unpacks the archive in a scratch directory and runs the clean-install smoke
    on the shipped binary alone (`release/smoke.sh`);
-5. keeps the archive and its checksum as a workflow artifact.
+5. keeps the archive, its checksum and its SBOM as a workflow artifact.
+
+After installer acceptance, each archive gets a build provenance attestation and
+an SBOM attestation, and a separate job verifies both. To check a downloaded
+archive: `gh attestation verify <archive> -R terapetralabs/riltra`, and add
+`--predicate-type https://cyclonedx.org/bom` for the SBOM.
 
 The macOS runner is the x64 pool (see the comment in `ci.yml`); macOS ARM64 is
 not covered here. `macos-arm64.yml` tests and packages it as a workflow artifact
@@ -45,7 +50,17 @@ sha256sum -c dist/riltra-*.sha256                # shasum -a 256 -c on macOS
 
 ## The generated documents
 
-`sbom.cdx.json` is a CycloneDX 1.5 document of the locked dependency graph
+The `sbom.cdx.json` inside an archive, also written beside it as
+`riltra-<version>-<platform>.cdx.json`, lists the normal dependency tree of the
+default build for that target (`cargo tree -e normal`) and names the target.
+Its limits: build and dev dependencies are left out; proc-macro crates are
+listed although their code is not in the binary; the Rust standard library and
+system libraries (the C runtime and other OS libraries) are linked but not
+listed; a dependency edge between two listed crates may belong to a feature the
+default build does not enable. Native code that a crate bundles is covered by
+that crate's entry.
+
+The committed `release/sbom.cdx.json` is a CycloneDX 1.5 document of the whole locked graph
 (every package in `Cargo.lock`, for every platform and workspace feature, with
 its license expression, crate checksum and dependency edges). For the two
 optional crates that bundle separately licensed native code, it combines the

@@ -14,6 +14,8 @@
 # archive holds one directory with the binary, LICENSE, NOTICE,
 # THIRD_PARTY_LICENSES.txt, sbom.cdx.json and INSTALL.md. The two generated
 # documents come from the locked dependency graph (see release/README.md).
+# sbom.cdx.json covers this host's target only, and is also written next to the
+# archive as riltra-<version>-<platform>.cdx.json.
 set -euo pipefail
 
 platform="${1:?usage: release/package.sh <platform> <zip|tar.gz> [binary]}"
@@ -49,11 +51,13 @@ name="riltra-$version-$platform"
 dist="$root/dist"
 stage="$dist/stage/$name"
 
-rm -rf "$dist/stage" "$dist/$name.$ext" "$dist/$name.$ext.sha256"
+rm -rf "$dist/stage" "$dist/$name.$ext" "$dist/$name.$ext.sha256" "$dist/$name.cdx.json"
 mkdir -p "$stage"
 cp "$bin" "$stage/"
 cp "$root/LICENSE" "$root/NOTICE" "$root/release/INSTALL.md" "$stage/"
-(cd "$root" && cargo run --locked -q --example release_docs -- --out "$stage")
+target="$(rustc -vV | sed -n 's/^host: //p')"
+(cd "$root" && cargo run --locked -q --example release_docs -- --out "$stage" --target "$target")
+cp "$stage/sbom.cdx.json" "$dist/$name.cdx.json"
 
 case "$ext" in
   tar.gz) tar -czf "$dist/$name.tar.gz" -C "$dist/stage" "$name" ;;

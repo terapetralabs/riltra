@@ -4,6 +4,9 @@
 //! ```text
 //! cargo run --locked --example release_docs -- --out <dir>
 //!     writes sbom.cdx.json (CycloneDX 1.5) and THIRD_PARTY_LICENSES.txt
+//! cargo run --locked --example release_docs -- --out <dir> --target <triple>
+//!     the same, but sbom.cdx.json lists the normal dependency tree of the
+//!     default build for that target (`cargo tree -e normal`)
 //! cargo run --locked --example release_docs -- --check
 //!     exits 1 on drift: the packages of `cargo metadata` must equal the ones
 //!     of Cargo.lock, every package must declare a license, and the committed
@@ -71,6 +74,91 @@ fn metadata(root: &Path) -> Value {
         String::from_utf8_lossy(&out.stderr)
     );
     serde_json::from_slice(&out.stdout).expect("cargo metadata is JSON")
+}
+
+/// (name, version) of every line of `cargo tree --prefix none --format {p}`.
+fn tree_packages(text: &str) -> BTreeSet<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let name = words.next()?;
+            let version = words.next()?.strip_prefix('v')?;
+            Some((name.to_string(), version.to_string()))
+        })
+        .collect()
+}
+
+/// The normal dependency tree of the default-feature `riltra` for `target`:
+/// no build or dev dependencies, proc-macros included.
+fn shipped(root: &Path, target: &str) -> BTreeSet<(String, String)> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let out = Command::new(cargo)
+        .args(["tree", "--locked", "-p", "riltra", "-e", "normal"])
+        .args(["--prefix", "none", "--format", "{p}", "--target", target])
+        .current_dir(root)
+        .output()
+        .expect("cargo tree must run");
+    assert!(
+        out.status.success(),
+        "cargo tree failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    tree_packages(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The SBOM of one target: `keep` components, normal edges only, the triple as
+/// a property, and the `serialNumber` that GitHub's SBOM attestation requires, derived from the
+/// content so that the same input gives the same file.
+fn target_sbom(
+    target: &str,
+    mut meta: Value,
+    packages: Vec<Package>,
+    keep: &BTreeSet<(String, String)>,
+) -> String {
+    if let Some(nodes) = meta["resolve"]["nodes"].as_array_mut() {
+        for node in nodes {
+            if let Some(deps) = node["deps"].as_array_mut() {
+                deps.retain(|d| {
+                    d["dep_kinds"]
+                        .as_array()
+                        .is_some_and(|kinds| kinds.iter().any(|k| k["kind"].is_null()))
+                });
+            }
+        }
+    }
+    let kept: Vec<Package> = packages
+        .into_iter()
+        .filter(|p| keep.contains(&(p.name.clone(), p.version.clone())))
+        .collect();
+    assert_eq!(
+        kept.len(),
+        keep.len(),
+        "cargo tree names a package metadata lacks"
+    );
+    let mut document: Value = serde_json::from_str(&sbom(&meta, &kept)).expect("SBOM is JSON");
+    document["metadata"]["properties"] = json!([{ "name": "riltra:target", "value": target }]);
+    sort_json_keys(&mut document);
+    let text = document.to_string();
+    let fnv = |seed: u64| {
+        text.bytes().fold(seed, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    };
+    let hex = format!(
+        "{:016x}{:016x}",
+        fnv(0xcbf2_9ce4_8422_2325),
+        fnv(0x8422_2325_cbf2_9ce4)
+    );
+    document["serialNumber"] = json!(format!(
+        "urn:uuid:{}-{}-8{}-8{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[13..16],
+        &hex[17..20],
+        &hex[20..]
+    ));
+    sort_json_keys(&mut document);
+    serde_json::to_string_pretty(&document).expect("serialize SBOM") + "\n"
 }
 
 /// (name, version) -> checksum of every `[[package]]` block of Cargo.lock.
@@ -550,7 +638,15 @@ fn main() {
         Some("--out") => {
             let dir = PathBuf::from(args.get(1).expect("--out needs a directory"));
             std::fs::create_dir_all(&dir).expect("create output directory");
-            std::fs::write(dir.join("sbom.cdx.json"), &sbom_text).expect("write SBOM");
+            let document = match args.get(2).map(String::as_str) {
+                None => sbom_text,
+                Some("--target") => {
+                    let target = args.get(3).expect("--target needs a triple");
+                    target_sbom(target, meta, packages, &shipped(&root, target))
+                }
+                Some(other) => panic!("unknown argument {other}"),
+            };
+            std::fs::write(dir.join("sbom.cdx.json"), document).expect("write SBOM");
             std::fs::write(dir.join("THIRD_PARTY_LICENSES.txt"), &bundle.text)
                 .expect("write licenses");
             if !problems.is_empty() {
@@ -590,7 +686,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: release_docs --out <dir> | --check");
+            eprintln!("usage: release_docs --out <dir> [--target <triple>] | --check");
             std::process::exit(2);
         }
     }
@@ -601,7 +697,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{sbom, third_party_licenses, Package};
+    use super::{sbom, target_sbom, third_party_licenses, tree_packages, Package};
 
     static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -680,6 +776,44 @@ mod tests {
         let document = sbom(&metadata, &[root, dependency]);
         let parsed: serde_json::Value = serde_json::from_str(&document).unwrap();
         assert_json_keys_sorted(&parsed);
+    }
+
+    #[test]
+    fn target_sbom_lists_only_what_the_target_compiles() {
+        let keep = tree_packages(
+            "riltra v1.0.0 (/w/crates/cli)\nshipped v1.0.0 (proc-macro)\nshipped v1.0.0 (*)\n\n",
+        );
+        assert_eq!(keep.len(), 2);
+        let mut root = package("riltra", PathBuf::new());
+        root.workspace = true;
+        let shipped = package("shipped", PathBuf::new());
+        let other = package("other-platform", PathBuf::new());
+        let dev = serde_json::json!([{ "kind": "dev" }]);
+        let normal = serde_json::json!([{ "kind": null }]);
+        let metadata = serde_json::json!({ "resolve": { "nodes": [
+            { "id": root.id, "deps": [{ "pkg": shipped.id, "dep_kinds": normal }] },
+            { "id": shipped.id, "deps": [{ "pkg": root.id, "dep_kinds": dev }] },
+        ] } });
+
+        let text = target_sbom("some-triple", metadata, vec![root, shipped, other], &keep);
+        let document: serde_json::Value = serde_json::from_str(&text).unwrap();
+
+        assert_json_keys_sorted(&document);
+        assert!(!text.contains("other-platform"));
+        assert_eq!(
+            document["metadata"]["properties"][0]["value"],
+            "some-triple"
+        );
+        assert_eq!(document["components"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            document["dependencies"][1]["dependsOn"],
+            serde_json::json!([])
+        );
+        let serial = document["serialNumber"].as_str().unwrap();
+        assert!(
+            serial.starts_with("urn:uuid:") && serial.len() == 45,
+            "{serial}"
+        );
     }
 
     #[test]

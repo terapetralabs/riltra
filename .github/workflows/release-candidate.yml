@@ -9,8 +9,9 @@ name: release-candidate
 # decision (design gate D-M9-6).
 #
 # After installer acceptance, the archives get a GitHub build provenance
-# attestation and a separate job verifies it. A published release is covered
-# only if it uploads these same bytes, without a rebuild.
+# attestation and an SBOM attestation, and a separate job verifies both. A
+# published release is covered only if it uploads these same bytes, without a
+# rebuild.
 #
 # macOS runs on the x64 pool for the reason recorded in ci.yml; macOS ARM64 is
 # not covered by this workflow either. It has its own non-required workflow,
@@ -136,8 +137,8 @@ jobs:
         shell: bash
         run: bash release/test-install.sh --archive dist/riltra-*-${{ matrix.platform }}.${{ matrix.ext }}
 
-  # Write access for signing lives here only: this job builds and runs no code
-  # from the repository, it signs the archives that passed acceptance.
+  # Write access for signing lives in the two attest jobs only: they build and
+  # run no code from the repository, they sign archives that passed acceptance.
   attest:
     needs: acceptance
     name: attest archives
@@ -159,10 +160,45 @@ jobs:
             dist/riltra-*.zip
             dist/riltra-*.tar.gz
 
-  # A fresh runner downloads the same artifacts and checks checksum and
-  # provenance. The altered copy must be refused, so a pass means something.
+  # One job per platform, because each archive has its own SBOM.
+  attest-sbom:
+    needs: acceptance
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: windows-x64, ext: zip }
+          - { platform: linux-x64, ext: tar.gz }
+          - { platform: macos-x64, ext: tar.gz }
+    name: attest SBOM (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: riltra-${{ matrix.platform }}
+          path: dist
+      - name: Find the SBOM
+        id: sbom
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=(dist/riltra-*.cdx.json)
+          [ "${#files[@]}" -eq 1 ] && [ -f "${files[0]}" ] || { echo "expected one SBOM in dist" >&2; exit 1; }
+          echo "path=${files[0]}" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/riltra-*.${{ matrix.ext }}
+          sbom-path: ${{ steps.sbom.outputs.path }}
+
+  # A fresh runner downloads the same artifacts and checks checksum, provenance
+  # and SBOM. The altered copy must be refused, so a pass means something.
   verify:
-    needs: attest
+    needs: [attest, attest-sbom]
     name: verify attestation
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -186,7 +222,7 @@ jobs:
           archives=(riltra-*.zip riltra-*.tar.gz)
           [ "${#archives[@]}" -eq 3 ] || { echo "expected 3 archives, found ${#archives[@]}" >&2; exit 1; }
           verify() {
-            gh attestation verify "$1" \
+            gh attestation verify "$@" \
               --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-candidate.yml" \
               --source-ref "$GITHUB_REF" \
@@ -196,6 +232,22 @@ jobs:
           for archive in "${archives[@]}"; do
             sha256sum -c "$archive.sha256"
             verify "$archive"
+            verify "$archive" --predicate-type https://cyclonedx.org/bom
+            stem="${archive%.zip}"
+            stem="${stem%.tar.gz}"
+            # The SBOM published beside the archive is the one inside it.
+            python3 -I - "$archive" "$stem.cdx.json" <<'PY'
+          import sys, tarfile, zipfile
+          archive, beside = sys.argv[1:]
+          if archive.endswith(".zip"):
+              z = zipfile.ZipFile(archive)
+              found = [z.read(n) for n in z.namelist() if n.endswith("sbom.cdx.json")]
+          else:
+              t = tarfile.open(archive)
+              found = [t.extractfile(n).read() for n in t.getnames() if n.endswith("sbom.cdx.json")]
+          if found != [open(beside, "rb").read()]:
+              sys.exit(f"{beside} differs from the SBOM inside {archive}")
+          PY
           done
           cp "${archives[0]}" "$RUNNER_TEMP/altered"
           printf 'x' >> "$RUNNER_TEMP/altered"

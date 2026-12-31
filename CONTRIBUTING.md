@@ -56,8 +56,9 @@ Changes collect under `Unreleased` in [CHANGELOG.md](CHANGELOG.md) and are
 released together, normally at most once every two weeks. A fix for data loss
 or a data leak does not wait.
 
-Plans are named by what they deliver, not by a future version number. `1.0.0`
-is not released until its conditions are written down here and met.
+Plans are named by what they deliver, not by a future version number. There is
+no target for `1.0.0`: Riltra stays on `0.y.z` until the owner decides to promise
+long-term compatibility.
 
 ## Pull request checklist
 

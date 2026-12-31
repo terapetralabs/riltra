@@ -48,13 +48,15 @@ already relies on; it does not measure progress on plans. `0.10.0` follows
 While the major version is `0`:
 
 - Raise `MINOR` when existing behavior changes or is removed, for example a
-  command that used to succeed now refuses, or a JSON key changes.
-- Raise `PATCH` for everything else, including bug fixes and additions that
-  leave existing behavior alone.
+  command that used to succeed now refuses, a JSON key changes, or a stored
+  format changes so that an older version cannot read it. This includes bug
+  fixes that do so.
+- Raise `PATCH` for everything else, including other bug fixes and additions
+  that leave existing behavior alone.
 
 Changes collect under `Unreleased` in [CHANGELOG.md](CHANGELOG.md) and are
 released together, normally at most once every two weeks. A fix for data loss
-or a data leak does not wait.
+or a security problem does not wait.
 
 Plans are named by what they deliver, not by a future version number. There is
 no target for `1.0.0`: Riltra stays on `0.y.z` until the owner decides to promise

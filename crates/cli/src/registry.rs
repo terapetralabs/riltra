@@ -3,6 +3,7 @@
 //! idempotent re-registration of the same root. Corrupt files are reported,
 //! never silently dropped.
 
+use std::io::Write;
 use std::path::Path;
 
 use crate::json::escape;
@@ -66,13 +67,34 @@ pub fn list_json(reg: &Registry) -> String {
     format!("{{\"repos\":[{}]}}", inner.join(","))
 }
 
-pub fn save(path: &Path, reg: &Registry) -> Result<(), String> {
+/// Exclusive inter-process lock for a load, add, save sequence; released when
+/// the returned file is dropped. Waits for the current holder, which only ever
+/// holds it for that sequence.
+pub fn lock(path: &Path) -> Result<std::fs::File, String> {
+    create_parent(path)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path.with_extension("json.lock"))
+        .map_err(|e| format!("cannot lock registry: {e}"))?;
+    file.lock()
+        .map_err(|e| format!("cannot lock registry: {e}"))?;
+    Ok(file)
+}
+
+fn create_parent(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("cannot create registry dir: {e}"))?;
         }
     }
+    Ok(())
+}
+
+pub fn save(path: &Path, reg: &Registry) -> Result<(), String> {
+    create_parent(path)?;
     let sorted = Registry {
         version: reg.version,
         repos: {
@@ -87,8 +109,15 @@ pub fn save(path: &Path, reg: &Registry) -> Result<(), String> {
         sorted.version,
         inner.join(",")
     );
-    std::fs::write(path, text).map_err(|e| format!("cannot write registry: {e}"))?;
-    Ok(())
+    // Temp file then rename, so an interrupted save leaves the old registry.
+    let temp = path.with_extension("json.tmp");
+    std::fs::File::create(&temp)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp, path))
+        .map_err(|e| format!("cannot write registry: {e}"))
 }
 
 /// Missing file → empty registry. Unparseable file → error (user data at stake).
@@ -335,6 +364,46 @@ mod tests {
 
     fn reg_path() -> std::path::PathBuf {
         tmpdir("registry").join("registry.json")
+    }
+
+    // A second name for the old file must keep the old bytes: proof that save
+    // replaces the file instead of truncating it in place.
+    #[test]
+    fn save_replaces_the_file_instead_of_writing_into_it() {
+        let path = reg_path();
+        std::fs::write(&path, "{\"version\":1,\"repos\":[]}").unwrap();
+        let old = path.with_file_name("old.json");
+        std::fs::hard_link(&path, &old).unwrap();
+        let mut reg = load(&path).unwrap();
+        add(&mut reg, "a", "/a", 1).unwrap();
+        save(&path, &reg).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&old).unwrap(),
+            "{\"version\":1,\"repos\":[]}"
+        );
+        assert_eq!(load(&path).unwrap(), reg);
+    }
+
+    // Readers take no lock: a save must neither fail nor show them a torn file.
+    #[test]
+    fn save_succeeds_while_others_keep_reading() {
+        let path = reg_path();
+        let mut reg = load(&path).unwrap();
+        add(&mut reg, "a", "/a", 1).unwrap();
+        save(&path, &reg).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        assert_eq!(load(&path).unwrap(), reg);
+                    }
+                });
+            }
+            let saved = (0..300).try_for_each(|_| save(&path, &reg));
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            saved.unwrap();
+        });
     }
 
     #[test]

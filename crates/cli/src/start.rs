@@ -316,6 +316,11 @@ fn run_with_hooks(
             );
             return 0;
         }
+        // Held until the end of this block, past the save.
+        let _lock = match registry::lock(&registry_path) {
+            Ok(lock) => lock,
+            Err(e) => return fail(3, e, error),
+        };
         reg = match registry::load(&registry_path) {
             Ok(reg) => reg,
             Err(e) => return fail(3, e, error),

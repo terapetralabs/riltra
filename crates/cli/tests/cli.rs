@@ -810,3 +810,39 @@ fn grep_cli_without_index_searches_and_creates_nothing() {
         "grep must not create an index"
     );
 }
+
+#[test]
+fn parallel_init_keeps_every_registration() {
+    for round in 0..3 {
+        let h = home(&format!("parallel-init-{round}"));
+        let children: Vec<_> = (0..12)
+            .map(|i| {
+                let dir = h.join(format!("p{i}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                std::process::Command::new(env!("CARGO_BIN_EXE_riltra"))
+                    .args(["init", "--repo", dir.to_str().unwrap(), "--name"])
+                    .arg(format!("p{i}"))
+                    .env("RILTRA_HOME", &h)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for child in children {
+            let done = child.wait_with_output().unwrap();
+            assert!(
+                done.status.success(),
+                "{}",
+                String::from_utf8_lossy(&done.stderr)
+            );
+        }
+        let (code, list, err) = run(&h, &["repo", "list"]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(
+            list.matches("\"name\":").count(),
+            12,
+            "round {round}: {list}"
+        );
+    }
+}

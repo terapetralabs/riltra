@@ -1,11 +1,29 @@
 # Changelog
 
-All notable changes to Riltra are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, the [stability notes](README.md#stability-pre-10) say what stays fixed within `0.7.x`.
+All notable changes to Riltra are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, the [stability notes](README.md#stability-pre-10) say what stays fixed within `0.8.x`.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-31
+
+The date is the publication target.
+
+### Added
+
+- Each release archive carries a CycloneDX SBOM of its own target instead of one
+  list for the whole lock file, and the same file is published beside the archive.
+- Release archives and their SBOMs get GitHub attestations. Check a download with
+  `gh attestation verify <archive> -R terapetralabs/riltra`, and add
+  `--predicate-type https://cyclonedx.org/bom` for the SBOM.
+
 ### Changed
 
+- Source files are read through a handle of the registered root, one path
+  component at a time, so a link or junction met on the way is not followed.
+- On Windows, a file system that gives no file identity is refused, except FAT,
+  FAT32 and exFAT.
+- Reading can be slower, because each open now walks its parent directories.
+- An index built while a directory could not be listed is no longer `fresh`.
 - `knowledge export --out` refuses a path that already exists, as `knowledge
   backup` does. Remove the old file or choose a new name to export again.
   It also refuses a path inside the knowledge store folder.
@@ -18,6 +36,16 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
   registrations were lost. They now take turns on `registry.json.lock`.
 - An interrupted save could leave a corrupt `registry.json`. The registry is now
   written to a temporary file and renamed into place.
+
+### Known limitations
+
+- A repository is registered by its path, not by the identity of its folder. A
+  folder replaced by another at the same path is read without registering again.
+- Git and repository configuration are read through the repository's path, not
+  through the directory handle used to read source files. See
+  [SECURITY.md](SECURITY.md#scope-notes).
+- The macOS archive declares macOS 10.12 as its minimum; it has not been run on
+  10.12.
 
 ## [0.7.0] - 2026-12-25
 
@@ -649,7 +677,8 @@ First pre-release. The version number is already in the build. Native archives f
 - This release makes no general performance, accuracy, product-comparison or agent-benefit claim. Supported scope and known limitations are listed in the [README](README.md).
 - C++ results remain candidates, and macOS CI coverage is x64 only ([Known limitations](README.md#known-limitations)).
 
-[Unreleased]: https://github.com/terapetralabs/riltra/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/terapetralabs/riltra/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/terapetralabs/riltra/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/terapetralabs/riltra/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/terapetralabs/riltra/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/terapetralabs/riltra/compare/v0.4.7...v0.5.0

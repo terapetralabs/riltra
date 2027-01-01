@@ -148,6 +148,7 @@ jobs:
             sudo apt-get update
             sudo apt-get install --yes strace
           fi
+          bash security/check-core-offline.test.sh
           bash security/check-core-offline.sh "${CARGO_TARGET_DIR:-target}/debug"
 
   # Source-build preflight for the default-off semantic-knowledge graph.
@@ -473,6 +474,15 @@ jobs:
           archive=
           for candidate in dist/riltra-*.tar.gz; do archive=$candidate; break; done
           bash release/test-install.sh --archive "$archive"
+      - name: Observe the packaged binary offline (B15)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes strace
+          fi
+          bash security/check-core-offline.sh --archive dist/riltra-*.tar.gz
 
   dependency-audit:
     runs-on: ubuntu-latest

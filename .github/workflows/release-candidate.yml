@@ -136,6 +136,15 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: bash release/test-install.sh --archive dist/riltra-*-${{ matrix.platform }}.${{ matrix.ext }}
+      - name: Observe the packaged binary offline (B15)
+        if: matrix.runner == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes strace
+          fi
+          bash security/check-core-offline.sh --archive dist/riltra-*-${{ matrix.platform }}.${{ matrix.ext }}
 
   # Write access for signing lives in the two attest jobs only: they build and
   # run no code from the repository, they sign archives that passed acceptance.

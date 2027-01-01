@@ -1,10 +1,21 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Linux runtime check. Run after building the default core and provisioning strace.
+# With --archive it checks a packaged release archive instead: the same controls
+# and traced smoke, without cargo and without the source-built B09 fixture.
 set -euo pipefail
 
-bin_dir="${1:?usage: check-core-offline.sh <directory with the default riltra binary>}"
-test -x "$bin_dir/riltra"
+usage() {
+  echo 'usage: check-core-offline.sh <directory with the default riltra binary> | --archive <release archive>' >&2
+  exit 2
+}
+archive=
+case "$#:${1:-}" in
+  2:--archive) archive="$2" target="$2"; [ -f "$archive" ] || usage ;;
+  1:-*) usage ;;
+  1:?*) target="$1"; test -x "$target/riltra" ;;
+  *) usage ;;
+esac
 tracer="$(command -v strace)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -88,7 +99,7 @@ else
   fi
 fi
 
-trace_offline "$work/smoke" bash release/smoke.sh "$bin_dir"
+trace_offline "$work/smoke" bash release/smoke.sh "$target"
 if ! grep -Eq 'execve\("[^"]*/riltra", \[[^]]*, "mcp"' "$work/smoke"; then
   echo 'offline check: MCP binary execution was not observed' >&2
   exit 1
@@ -96,6 +107,10 @@ fi
 if ! reject_network_attempts "$work/smoke"; then
   echo 'offline check: CLI/MCP smoke network check failed' >&2
   exit 1
+fi
+if [ -n "$archive" ]; then
+  echo 'offline check: release archive smoke passed with no IPv4, IPv6 or known resolver socket attempts observed'
+  exit 0
 fi
 echo 'offline check: CLI/MCP smoke passed with no IPv4, IPv6 or known resolver socket attempts observed'
 

@@ -4,6 +4,15 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Security
+
+- A `.riltraignore` saved as UTF-16, or with a byte-order mark, was ignored
+  without a message (with a byte-order mark only its first rule), so paths it
+  excludes were indexed. Such files now apply. An ignore file that cannot be
+  applied for any other reason now stops `index`, `scan`, `grep` and `docs scan`
+  with a message. After the update, rebuild the index with
+  `riltra index --repo <name>`.
+
 ## [0.9.0] - 2027-01-02
 
 The date is the publication target.

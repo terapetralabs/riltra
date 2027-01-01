@@ -69,7 +69,7 @@ pub struct Freshness {
 /// ignore rules, size policy, parser and grammar versions.
 pub fn config_fingerprint(root: &Path) -> String {
     let (rules, info) = crate::ignore::load_rules(root);
-    let material = format!(
+    let mut material = format!(
         "rules={}|file={}|maxbytes={}|parser={}|grammars={}",
         rules.join("\n"),
         info.file_present,
@@ -77,6 +77,11 @@ pub fn config_fingerprint(root: &Path) -> String {
         store::PARSER_VERSION,
         store::grammar_versions()
     );
+    // Added only when present, so every other repository keeps its fingerprint.
+    if let Some(problem) = info.problem {
+        material.push_str("|problem=");
+        material.push_str(&problem);
+    }
     store::content_digest(material.as_bytes())
 }
 

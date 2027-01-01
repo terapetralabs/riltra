@@ -846,3 +846,43 @@ fn parallel_init_keeps_every_registration() {
         );
     }
 }
+
+#[test]
+fn unusable_ignore_file_refuses_scans_until_it_is_fixed() {
+    let h = home("ignore-unusable");
+    let target = mkrepo(&h, "work");
+    std::fs::write(target.join("a.py"), "def qzxshown():\n    return 1\n").unwrap();
+    std::fs::create_dir_all(target.join("vaultdir")).unwrap();
+    std::fs::write(
+        target.join("vaultdir/s.py"),
+        "def qzxhidden():\n    return 2\n",
+    )
+    .unwrap();
+    std::fs::write(target.join(".riltraignore"), b"# caf\xe9\nvaultdir/\n").unwrap();
+    assert_eq!(run(&h, &["init", "--repo", target.to_str().unwrap()]).0, 0);
+
+    for args in [
+        &["index", "--repo", "work"][..],
+        &["scan", "--repo", "work"][..],
+        &["grep", "--repo", "work", "--pattern", "qzxhidden"][..],
+        &["docs", "scan", "--repo", "work"][..],
+    ] {
+        let (code, out, err) = run(&h, args);
+        assert_eq!(code, 3, "{args:?}: {out}{err}");
+        assert!(err.contains("Save it as UTF-8"), "{args:?}: {err}");
+        assert!(!out.contains("s.py"), "{args:?}: {out}");
+    }
+    let (code, out, _) = run(&h, &["doctor", "--repo", "work"]);
+    assert_eq!(code, 3, "{out}");
+    assert!(out.contains("'.riltraignore' cannot be applied"), "{out}");
+
+    std::fs::write(target.join(".riltraignore"), "# caf\u{e9}\nvaultdir/\n").unwrap();
+    let (code, _, err) = run(&h, &["index", "--repo", "work"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(&h, &["grep", "--repo", "work", "--pattern", "qzxhidden"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!out.contains("s.py"), "{out}");
+    let (code, out, err) = run(&h, &["grep", "--repo", "work", "--pattern", "qzxshown"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("a.py"), "{out}");
+}

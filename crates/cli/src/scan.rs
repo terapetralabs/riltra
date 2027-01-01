@@ -66,7 +66,10 @@ pub(crate) fn plan_walk_bound(
     canon_root: &Path,
     bound: &BoundRoot,
 ) -> Result<(Vec<PlannedFile>, DirSkips), String> {
-    let (rules, _) = load_rules_bound(canon_root, bound);
+    let (rules, info) = load_rules_bound(canon_root, bound);
+    if let Some(problem) = info.problem {
+        return Err(problem);
+    }
     let mut plan = Vec::new();
     let mut skips = DirSkips::default();
     walk_plan(bound, canon_root, "", &rules, &mut plan, &mut skips);

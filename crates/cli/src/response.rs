@@ -3722,6 +3722,7 @@ mod tests {
         let ig = ignore::IgnoreInfo {
             file_present: false,
             rules: 0,
+            problem: None,
         };
         assert_eq!(
             repo_status_json("de\"mo", "C:\\repo", &g, &ig),

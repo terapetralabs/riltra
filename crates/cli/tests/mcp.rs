@@ -10334,3 +10334,22 @@ fn compact_falls_back_to_json_when_the_text_would_exceed_the_budget() {
     assert!(description.contains("usual JSON"), "{description}");
     compact.finish();
 }
+
+#[test]
+fn grep_refuses_an_unusable_ignore_file() {
+    let h = home("grep-bad-ignore");
+    let dir = grep_repo_dir("grep-bad-ignore-repo");
+    indexed_repo(&h, &dir, "r");
+    std::fs::write(dir.join(".riltraignore"), b"# caf\xe9\nsrc/\n").unwrap();
+    let mut s = ready(&h);
+    let result = call_tool(
+        &mut s,
+        2,
+        "riltra_code_grep",
+        &json!({"repo": "r", "pattern": "alpha()"}),
+    );
+    assert!(is_error(&result), "{result}");
+    assert!(result.to_string().contains("Save it as UTF-8"), "{result}");
+    let (code, _) = s.finish();
+    assert_eq!(code, 0, "clean disconnect must exit 0");
+}

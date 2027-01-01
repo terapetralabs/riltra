@@ -103,15 +103,15 @@ pub(crate) fn load_rules_bound(root: &Path, bound: &BoundRoot) -> (Vec<String>, 
             continue;
         }
         let rule = rule.strip_prefix("./").unwrap_or(rule);
-        // A walked path never starts with '/', and on Windows never holds a
-        // backslash (elsewhere it is a legal name character).
+        // A walked path never starts with '/' and never holds a backslash,
+        // because the walk writes it as '/'.
         if rule.starts_with('/') {
             return refused(&format!(
                 "line {} starts with '/'. Write the path from the repository root without it, for example 'gen/', and run the command again",
                 index + 1
             ));
         }
-        if cfg!(windows) && rule.contains('\\') {
+        if rule.contains('\\') {
             return refused(&format!(
                 "line {} contains a backslash. Write the path with '/', for example 'src/gen/', and run the command again",
                 index + 1
@@ -369,19 +369,12 @@ mod tests {
     }
 
     #[test]
-    fn a_backslash_rule_is_a_problem_on_windows_only() {
-        let text = b"vaultdir\\\n";
-        if cfg!(windows) {
-            assert_problem(
-                "ignore-backslash",
-                text,
-                "'.riltraignore' cannot be applied: line 1 contains a backslash. Write the path with '/', for example 'src/gen/', and run the command again",
-            );
-        } else {
-            let (rules, info) = load_bytes("ignore-backslash", text);
-            assert_eq!(rules, vec!["vaultdir\\".to_string()]);
-            assert_eq!(info.problem, None);
-        }
+    fn a_backslash_rule_is_a_problem() {
+        assert_problem(
+            "ignore-backslash",
+            b"vaultdir\\\n",
+            "'.riltraignore' cannot be applied: line 1 contains a backslash. Write the path with '/', for example 'src/gen/', and run the command again",
+        );
     }
 
     #[test]

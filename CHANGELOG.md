@@ -13,13 +13,14 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
   file that cannot be applied for any other reason, such as one over 1 MiB or a
   link that leads out of the repository, now stops `index`, `scan`, `grep`,
   `docs scan`, `callers`, `callees`, `trace`, `impact`, `context`, `packet` and
-  `semantic setup` with a message. A rule that starts with `/`, and on Windows
-  one with a backslash, never matched and was accepted without a message; it is
-  now refused like the other cases. `scan --path` and `docs scan --path` do not
+  `semantic setup` with a message. `scan --path` and `docs scan --path` do not
   apply ignore rules. After the update, rebuild the index with
   `riltra index --repo <name>`. Until that rebuild succeeds, `search`, `query`
   and other answers from an index built earlier can still include the excluded
   paths.
+- A rule in `.riltraignore` that starts with `/` or contains a backslash never
+  matched, so the paths it names were indexed. Such a file is now refused with
+  the line number; write the rule as `gen/`.
 
 ### Fixed
 

@@ -1115,3 +1115,23 @@ fn the_largest_accepted_offset_answers_an_empty_page() {
     assert_eq!(code, 2, "{out}");
     assert!(err.contains("--offset exceeds supported range"), "{err}");
 }
+
+#[test]
+fn following_the_advice_accepts_literal_rules_after_rejecting_invalid_grammar() {
+    let h = home("ignore-grammar");
+    let target = mkrepo(&h, "work");
+    assert_eq!(run(&h, &["init", "--repo", target.to_str().unwrap()]).0, 0);
+    for (rule, message) in [
+        ("private*.txt\n", "wildcards are not supported"),
+        ("a/../b\n", "contains an empty, '.' or '..' part"),
+    ] {
+        std::fs::write(target.join(".riltraignore"), rule).unwrap();
+        let (code, out, err) = run(&h, &["index", "--repo", "work"]);
+        assert_eq!(code, 3, "{out}{err}");
+        assert!(err.contains(message), "{err}");
+        assert!(!err.contains(rule.trim()), "{err}");
+    }
+    std::fs::write(target.join(".riltraignore"), "app/[id]/\nmy dir/\n.env\n").unwrap();
+    let (code, out, err) = run(&h, &["index", "--repo", "work"]);
+    assert_eq!(code, 0, "{out}{err}");
+}

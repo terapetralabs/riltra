@@ -29,7 +29,7 @@ pub fn load_rules(root: &Path) -> (Vec<String>, IgnoreInfo) {
     }
 }
 
-fn absent() -> (Vec<String>, IgnoreInfo) {
+fn absent<T>() -> (Vec<T>, IgnoreInfo) {
     (
         Vec::new(),
         IgnoreInfo {
@@ -45,7 +45,7 @@ fn absent() -> (Vec<String>, IgnoreInfo) {
 const LINK_OUT: &str = "it is a link that leads outside the repository or to a missing file. Replace it with a regular file and run the command again";
 
 /// The file is there but cannot be applied.
-fn refused(why: &str) -> (Vec<String>, IgnoreInfo) {
+fn refused<T>(why: &str) -> (Vec<T>, IgnoreInfo) {
     let info = IgnoreInfo {
         file_present: true,
         rules: 0,
@@ -63,6 +63,11 @@ fn cannot_be_read(e: &std::io::Error) -> String {
 }
 
 pub(crate) fn load_rules_bound(root: &Path, bound: &BoundRoot) -> (Vec<String>, IgnoreInfo) {
+    let (lines, info) = load_lines_bound(root, bound);
+    (lines.into_iter().map(|(_, rule)| rule).collect(), info)
+}
+
+fn load_lines_bound(root: &Path, bound: &BoundRoot) -> (Vec<(usize, String)>, IgnoreInfo) {
     // No `absent()` below may stand for a file that is there: its rules would be
     // dropped without a word. Without a root there is also no walk.
     let canon_root = match root.canonicalize() {
@@ -113,11 +118,27 @@ pub(crate) fn load_rules_bound(root: &Path, bound: &BoundRoot) -> (Vec<String>, 
         }
         if rule.contains('\\') {
             return refused(&format!(
-                "line {} contains a backslash. Write the path with '/', for example 'src/gen/', and run the command again",
+                "line {} contains a backslash. Write '/' between folder names and no escape characters, for example 'src/gen/' or 'my dir/', and run the command again",
                 index + 1
             ));
         }
-        rules.push(rule.to_string());
+        if rule.contains(['*', '?']) {
+            return refused(&format!(
+                "line {} contains '*' or '?', and wildcards are not supported. List each file or folder by its path from the repository root, for example 'src/gen/', and run the command again",
+                index + 1
+            ));
+        }
+        let path = rule.strip_suffix('/').unwrap_or(rule);
+        if path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+        {
+            return refused(&format!(
+                "line {} contains an empty, '.' or '..' part. Write the plain path from the repository root, for example 'src/gen/', and run the command again",
+                index + 1
+            ));
+        }
+        rules.push((index + 1, rule.to_string()));
     }
     let count = rules.len() as u32;
     (
@@ -370,15 +391,54 @@ mod tests {
         assert_problem(
             "ignore-backslash",
             b"vaultdir\\\n",
-            "'.riltraignore' cannot be applied: line 1 contains a backslash. Write the path with '/', for example 'src/gen/', and run the command again",
+            "'.riltraignore' cannot be applied: line 1 contains a backslash. Write '/' between folder names and no escape characters, for example 'src/gen/' or 'my dir/', and run the command again",
         );
     }
 
     #[test]
     fn comments_and_negations_may_hold_any_text() {
-        let (rules, info) = load_bytes("ignore-comment-text", b"# /x\n!/y\n# a\\ b\ngen/\n");
+        let (rules, info) = load_bytes(
+            "ignore-comment-text",
+            b"# /x\n!/y\n# a\\ b\n# *.env\n!*.env\ngen/\n",
+        );
         assert_eq!(rules, vec!["gen/".to_string()]);
         assert_eq!(info.problem, None);
+    }
+
+    #[test]
+    fn a_wildcard_rule_is_a_problem() {
+        for text in ["*.env\n", "priv*/\n", "**/secret.env\n", "sec?et.env\n"] {
+            assert_problem(
+                "ignore-wildcard",
+                text.as_bytes(),
+                "line 1 contains '*' or '?', and wildcards are not supported",
+            );
+        }
+    }
+
+    #[test]
+    fn a_rule_with_an_empty_or_dot_part_is_a_problem() {
+        for text in [
+            "gen//\n",
+            "a/../gen/\n",
+            "gen/./a.py\n",
+            "./\n",
+            ".\n",
+            "..\n",
+        ] {
+            assert_problem(
+                "ignore-dot-part",
+                text.as_bytes(),
+                "line 1 contains an empty, '.' or '..' part",
+            );
+        }
+    }
+
+    #[test]
+    fn brackets_spaces_and_dotted_names_stay_valid_rules() {
+        let (rules, info) = load_bytes("ignore-valid", b"app/[id]/\nmy dir/\n.env\n..a/\na...b\n");
+        assert_eq!(info.problem, None);
+        assert_eq!(rules, ["app/[id]/", "my dir/", ".env", "..a/", "a...b"]);
     }
 
     #[test]

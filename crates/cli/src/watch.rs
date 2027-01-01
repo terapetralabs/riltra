@@ -511,13 +511,15 @@ mod tests {
     #[test]
     fn signature_survives_an_unusable_ignore_file() {
         let (root, ex) = rooted("watch-unusable");
-        std::fs::write(root.join(".riltraignore"), b"# caf\xe9\n").unwrap();
-        let bad = signature(&root, &ex).expect("the watch must not stop");
-        assert!(bad.files.is_empty(), "nothing is read past a bad file");
-        std::fs::write(root.join(".riltraignore"), "gen/\n").unwrap();
-        let good = signature(&root, &ex).unwrap();
-        assert_ne!(bad, good);
-        assert!(!good.files.is_empty());
+        for bytes in [b"# caf\xe9\n".as_slice(), b"*.py\n"] {
+            std::fs::write(root.join(".riltraignore"), bytes).unwrap();
+            let bad = signature(&root, &ex).expect("the watch must not stop");
+            assert!(bad.files.is_empty(), "nothing is read past a bad file");
+            std::fs::write(root.join(".riltraignore"), "gen/\n").unwrap();
+            let good = signature(&root, &ex).unwrap();
+            assert_ne!(bad, good);
+            assert!(!good.files.is_empty());
+        }
     }
 
     #[test]

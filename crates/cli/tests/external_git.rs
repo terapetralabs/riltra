@@ -4,8 +4,9 @@
 //! need none. Every refusal is paired with the same call after approval, so a case
 //! that could never show the outside definition cannot pass.
 
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -85,6 +86,48 @@ impl Layout {
         )
     }
 
+    /// The response line of one MCP tool call, in a server of its own.
+    fn mcp(&self, tool: &str) -> String {
+        let mut server = Command::new(env!("CARGO_BIN_EXE_riltra"))
+            .args(["mcp", "--all-tools"])
+            .env("RILTRA_HOME", self.base.join("home"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn riltra mcp");
+        let mut input = server.stdin.take().unwrap();
+        for message in [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"{tool}","arguments":{{"repo":"r"}}}}}}"#
+            ),
+        ] {
+            writeln!(input, "{message}").unwrap();
+        }
+        let answer = BufReader::new(server.stdout.take().unwrap())
+            .lines()
+            .map(|line| line.unwrap())
+            .find(|line| line.contains(r#""id":2"#))
+            .expect("an answer to the tool call");
+        drop(input);
+        server.wait().unwrap();
+        answer
+    }
+
+    /// A refused MCP call says so without naming any location: the CLI does that.
+    fn assert_mcp_names_no_location(&self, case: &str) {
+        let base = self.base.file_name().unwrap().to_str().unwrap();
+        for tool in ["riltra_code_changes", "riltra_change_checks"] {
+            let answer = self.mcp(tool);
+            assert!(answer.contains(r#""isError":true"#), "{case}: {answer}");
+            assert!(answer.contains("riltra doctor"), "{case}: {answer}");
+            assert!(!answer.contains(base), "{case} {tool}: {answer}");
+        }
+        let (_, _, err) = self.riltra(&["changes", "--repo", "r"]);
+        assert!(err.contains(base), "{case}: the CLI names it: {err}");
+    }
+
     fn init(&self, extra: &[&str]) -> (i32, String, String) {
         let root = self.root();
         let mut args = vec!["init", "--repo", root.to_str().unwrap(), "--name", "r"];
@@ -116,6 +159,7 @@ impl Layout {
                 "{case} {args:?}: {all}"
             );
         }
+        self.assert_mcp_names_no_location(case);
     }
 
     /// Git features work, and `changes` shows the definition that only the Git data holds.
@@ -123,6 +167,8 @@ impl Layout {
         let (code, out, err) = self.riltra(&["changes", "--repo", "r"]);
         assert_eq!(code, 0, "{case}: {err}");
         assert!(out.contains(OUTSIDE_DEF), "{case}: {out}");
+        let answer = self.mcp("riltra_code_changes");
+        assert!(answer.contains(OUTSIDE_DEF), "{case}: {answer}");
         let (code, out, err) = self.riltra(&["repo", "status", "--repo", "r"]);
         assert_eq!(code, 0, "{case}: {out}{err}");
     }
@@ -385,6 +431,7 @@ fn an_unreadable_folder_stops_only_what_git_reads_and_is_named() {
     );
     let (code, _, note) = l.init(&[]);
     let refused = status();
+    l.assert_mcp_names_no_location("unreadable");
     set_listable(&private, true);
 
     assert_eq!(allowed.0, 0, "{}", allowed.2);

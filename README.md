@@ -104,7 +104,8 @@ Run `riltra --help` for the full command list. Git is needed for repository
 fingerprints; without it, Riltra reports that status as unavailable instead of
 guessing. If Git data lies outside the repository folder, `init` names the
 location, and Riltra reads it only after you run `init` again with
-`--allow-external-git`. Linked worktrees and submodules need no approval.
+`--allow-external-git`. Linked worktrees and submodules need no approval when the
+outside Git directory itself ties them to the folder.
 
 <a id="mcp-server-twenty-one-read-only-tools-one-provider-backed-tool"></a>
 

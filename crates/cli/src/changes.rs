@@ -36,15 +36,35 @@ const MIN_GIT: (u32, u32) = (2, 31);
 #[derive(Debug)]
 pub struct Failure {
     pub code: i32,
+    /// For the user's terminal.
     pub message: String,
+    /// What an MCP client gets instead, when `message` can name paths outside the root.
+    client: Option<&'static str>,
 }
 
 impl Failure {
-    fn new(code: i32, message: impl Into<String>) -> Failure {
+    pub(crate) fn new(code: i32, message: impl Into<String>) -> Failure {
         Failure {
             code,
             message: message.into(),
+            client: None,
         }
+    }
+
+    /// Git data refused by `git::check_locations`, whose reason names the locations.
+    pub(crate) fn refused_git(reason: String) -> Failure {
+        Failure {
+            client: Some(
+                "git data of this repository is refused: it lies outside the repository root and \
+                 is not approved, or it cannot be read. The user can run 'riltra doctor' for this \
+                 repository in a terminal to see the reason",
+            ),
+            ..Failure::new(3, reason)
+        }
+    }
+
+    pub fn client_message(&self) -> &str {
+        self.client.unwrap_or(&self.message)
     }
 }
 
@@ -1476,7 +1496,7 @@ pub(crate) fn structure(root: &Path, req: &Request) -> Result<(Structure, DiffGi
             "registered root is not the top level of a git work tree: no .git at the root",
         ));
     }
-    let diff_git = DiffGit::new(&canon).map_err(|e| Failure::new(3, e))?;
+    let diff_git = DiffGit::new(&canon)?;
     let autocrlf = repo_autocrlf(&diff_git, &canon)?;
     let head = resolve_commit(&diff_git, &canon, "HEAD")?
         .ok_or_else(|| Failure::new(3, "repository has no HEAD commit"))?;

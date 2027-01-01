@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::changes::TempDir;
+use crate::changes::{Failure, TempDir};
 use crate::json::escape;
 use crate::{paths, registry};
 
@@ -492,14 +492,16 @@ pub struct DiffGit {
 
 impl DiffGit {
     /// Reads the configured filter drivers (reading config runs nothing).
-    pub fn new(root: &Path) -> Result<DiffGit, String> {
-        check_locations(root)?;
-        let mut overrides = inert_overrides(root)?;
-        let private = TempDir::create().map_err(|failure| failure.message)?;
-        copy_index(root, &private.path().join("index"))?;
+    pub fn new(root: &Path) -> Result<DiffGit, Failure> {
+        check_locations(root).map_err(Failure::refused_git)?;
+        let failed = |e| Failure::new(3, e);
+        let mut overrides = inert_overrides(root).map_err(failed)?;
+        let private = TempDir::create()?;
+        copy_index(root, &private.path().join("index")).map_err(failed)?;
         // Writing even the private copy would run the repository's `post-index-change` hook.
         let hooks = private.path().join("hooks");
-        std::fs::create_dir(&hooks).map_err(|e| format!("cannot create a temp directory: {e}"))?;
+        std::fs::create_dir(&hooks)
+            .map_err(|e| failed(format!("cannot create a temp directory: {e}")))?;
         overrides.extend([
             ("diff.external".to_string(), String::new()),
             ("core.hooksPath".to_string(), hooks.display().to_string()),

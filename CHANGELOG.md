@@ -22,11 +22,14 @@ The date is the publication target.
 - Git data outside the registered root is read only after you approve it once:
   `riltra init --repo <path> --name <name> --allow-external-git`. This concerns,
   for example, `git init --separate-git-dir` and `git clone --shared`. Linked
-  worktrees and submodules need no approval. A repository registered earlier with
-  such a layout needs the approval once after the update; until then `changes` and
-  `checks` refuse, `repo status` and `doctor` exit 3, and index freshness is
-  `unknown`. Scans, text search and the index itself keep working. An older Riltra
-  that saves the registry drops the approval, so it is asked for again.
+  worktrees and submodules need no approval when the outside Git directory itself
+  ties them to the root; an object store elsewhere that they borrow from still does.
+  The MCP tools say that Git data is refused, and only the CLI names the locations.
+  A repository registered earlier with such a layout needs the approval once after
+  the update; until then `changes` and `checks` refuse, `repo status` and `doctor`
+  exit 3, and index freshness is `unknown`. Scans, text search and the index itself
+  keep working. An older Riltra that saves the registry drops the approval, so it is
+  asked for again.
 - `init` prints a note when it cannot read a repository's Git data.
 - Git-based commands can be slower in a repository with very many folders of
   branch names, because each call checks them for links that lead outside.

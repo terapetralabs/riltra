@@ -6,9 +6,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
+#[path = "common/timed.rs"]
+mod timed;
+use timed::riltra_within;
+
+const LIMIT: Duration = Duration::from_secs(180);
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn scratch(tag: &str) -> PathBuf {
@@ -1510,35 +1516,6 @@ fn a_filter_managed_file_is_unsupported_and_no_driver_runs() {
     assert_eq!(f["hunks_outside_definitions"], json!([]), "{doc}");
 }
 
-/// Runs the binary with its output in files, so only riltra's own git pipes can
-/// deadlock. A child still running after 180 s is killed and the test fails.
-fn riltra_timed(home: &Path, args: &[&str]) -> (i32, String, String) {
-    let dir = scratch("timed");
-    let out_path = dir.join("stdout.txt");
-    let err_path = dir.join("stderr.txt");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_riltra"))
-        .args(args)
-        .env("RILTRA_HOME", home)
-        .stdout(std::fs::File::create(&out_path).unwrap())
-        .stderr(std::fs::File::create(&err_path).unwrap())
-        .spawn()
-        .expect("spawn riltra");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
-    loop {
-        if let Some(status) = child.try_wait().expect("poll riltra") {
-            let out = std::fs::read_to_string(&out_path).unwrap_or_default();
-            let err = std::fs::read_to_string(&err_path).unwrap_or_default();
-            return (status.code().unwrap_or(-1), out, err);
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("riltra did not finish within 180 s: the child pipes deadlocked");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-}
-
 #[test]
 fn three_thousand_untracked_paths_list_without_deadlock() {
     if !git_available() {
@@ -1553,7 +1530,8 @@ fn three_thousand_untracked_paths_list_without_deadlock() {
         );
     }
     let home = setup(&dir);
-    let (code, out, err) = riltra_timed(
+    let (code, out, err) = riltra_within(
+        LIMIT,
         &home,
         &[
             "changes", "--repo", "r", "--scope", "unstaged", "--limit", "50",
@@ -1589,7 +1567,8 @@ fn three_thousand_tracked_modified_paths_list_without_deadlock() {
         );
     }
     let home = setup(&dir);
-    let (code, out, err) = riltra_timed(
+    let (code, out, err) = riltra_within(
+        LIMIT,
         &home,
         &[
             "changes", "--repo", "r", "--scope", "unstaged", "--limit", "50",

@@ -5,7 +5,13 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
+#[path = "common/timed.rs"]
+mod timed;
+use timed::riltra_within;
+
+const LIMIT: Duration = Duration::from_secs(60);
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn home(tag: &str) -> PathBuf {
@@ -923,35 +929,6 @@ fn an_ignore_rule_that_can_never_match_is_refused_until_it_is_rewritten() {
     assert!(out.contains("a.py"), "{out}");
 }
 
-/// `run` with a 60 s limit, so a walk or read that never ends fails the test.
-/// Output goes to files in `home`, so a full pipe cannot stall the child.
-fn run_within_60s(home: &Path, args: &[&str]) -> (i32, String, String) {
-    let out_path = home.join("stdout.txt");
-    let err_path = home.join("stderr.txt");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_riltra"))
-        .args(args)
-        .env("RILTRA_HOME", home)
-        .stdout(std::fs::File::create(&out_path).unwrap())
-        .stderr(std::fs::File::create(&err_path).unwrap())
-        .spawn()
-        .expect("spawn riltra");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
-        if let Some(status) = child.try_wait().expect("poll riltra") {
-            let out = std::fs::read_to_string(&out_path).unwrap();
-            let err = std::fs::read_to_string(&err_path).unwrap();
-            assert!(!err.contains("panicked"), "{args:?}: {err}");
-            return (status.code().unwrap_or(-1), out, err);
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("riltra did not finish within 60 s: {args:?}");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
 #[test]
 fn a_directory_link_to_its_own_ancestor_does_not_loop() {
     let h = home("link-cycle");
@@ -985,7 +962,7 @@ fn a_directory_link_to_its_own_ancestor_does_not_loop() {
     assert_eq!(run(&h, &["init", "--repo", repo.to_str().unwrap()]).0, 0);
 
     let ok = |args: &[&str]| {
-        let (code, out, err) = run_within_60s(&h, args);
+        let (code, out, err) = riltra_within(LIMIT, &h, args);
         assert_eq!(code, 0, "{args:?}: {out}{err}");
         assert!(!out.contains("loop/"), "{args:?}: {out}");
         out
@@ -1034,17 +1011,17 @@ fn over_cap_and_non_utf8_sources_are_counted_and_skipped() {
     .unwrap();
     assert_eq!(run(&h, &["init", "--repo", repo.to_str().unwrap()]).0, 0);
 
-    let (code, out, err) = run_within_60s(&h, &["scan", "--repo", "work"]);
+    let (code, out, err) = riltra_within(LIMIT, &h, &["scan", "--repo", "work"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("\"processed\":1,"), "{out}");
     assert!(out.contains("\"skipped_large\":1,"), "{out}");
     assert!(out.contains("\"skipped_binary\":1,"), "{out}");
 
-    let (code, out, err) = run_within_60s(&h, &["index", "--repo", "work"]);
+    let (code, out, err) = riltra_within(LIMIT, &h, &["index", "--repo", "work"]);
     assert_eq!(code, 0, "{out}{err}");
     for (symbol, total) in [("qzxgood", 1), ("qzxbig", 0), ("qzxlatin", 0)] {
         let (code, out, err) =
-            run_within_60s(&h, &["search", "--repo", "work", "--symbol", symbol]);
+            riltra_within(LIMIT, &h, &["search", "--repo", "work", "--symbol", symbol]);
         assert_eq!(code, 0, "{err}");
         assert!(out.contains(&format!("\"total\":{total},")), "{out}");
     }
@@ -1085,7 +1062,7 @@ fn the_largest_accepted_offset_answers_an_empty_page() {
             "--offset",
             offset,
         ];
-        let (code, out, err) = run_within_60s(&h, &args);
+        let (code, out, err) = riltra_within(LIMIT, &h, &args);
         assert_eq!(code, 0, "{offset}: {err}");
         out
     };
@@ -1113,7 +1090,7 @@ fn the_largest_accepted_offset_answers_an_empty_page() {
             "--offset",
             offset,
         ];
-        let (code, out, err) = run_within_60s(&h, &args);
+        let (code, out, err) = riltra_within(LIMIT, &h, &args);
         assert_eq!(code, 0, "{err}");
         out
     };
@@ -1126,7 +1103,7 @@ fn the_largest_accepted_offset_answers_an_empty_page() {
             "callers", "--repo", "work", "--path", "a.py", "--line", "1", "--col", "5", "--offset",
             offset,
         ];
-        run_within_60s(&h, &args)
+        riltra_within(LIMIT, &h, &args)
     };
     let (code, out, err) = callers("0");
     assert_eq!(code, 0, "{err}");

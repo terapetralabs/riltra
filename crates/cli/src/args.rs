@@ -20,6 +20,7 @@ pub enum Command {
     Init {
         repo: String,
         name: Option<String>,
+        allow_external_git: bool,
     },
     RepoList,
     RepoStatus {
@@ -456,18 +457,26 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "init" => {
             let mut repo = None;
             let mut name = None;
+            let mut allow_external_git = false;
             let mut i = 1;
             while i < args.len() {
                 if let Some(v) = take_value(args, &mut i, "--repo") {
                     repo = Some(v);
                 } else if let Some(v) = take_value(args, &mut i, "--name") {
                     name = Some(v);
+                } else if args.get(i).is_some_and(|a| a == "--allow-external-git") {
+                    allow_external_git = true;
+                    i += 1;
                 } else {
                     return Err(crate::usage());
                 }
             }
             match repo {
-                Some(repo) => Ok(Command::Init { repo, name }),
+                Some(repo) => Ok(Command::Init {
+                    repo,
+                    name,
+                    allow_external_git,
+                }),
                 None => Err(crate::usage()),
             }
         }
@@ -1828,9 +1837,17 @@ mod tests {
             Ok(Command::Init { .. })
         ));
         assert!(matches!(
-            p(&["init", "--repo=D:/r"]),
-            Ok(Command::Init { repo, name: None }) if repo == "D:/r"
+            p(&["init", "--repo=work/r"]),
+            Ok(Command::Init { repo, name: None, allow_external_git: false }) if repo == "work/r"
         ));
+        assert!(matches!(
+            p(&["init", "--allow-external-git", "--repo", "r"]),
+            Ok(Command::Init {
+                allow_external_git: true,
+                ..
+            })
+        ));
+        assert!(p(&["init", "--repo", "r", "--allow-external-git=x"]).is_err());
     }
 
     #[test]

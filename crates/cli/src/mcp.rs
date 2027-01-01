@@ -3845,6 +3845,7 @@ mod tests {
         let mut registry = crate::registry::Registry {
             version: 1,
             repos: Vec::new(),
+            external_git: Default::default(),
         };
         crate::registry::add(&mut registry, "r", &root_text, 0).unwrap();
         crate::registry::save(&home.join("registry.json"), &registry).unwrap();
@@ -3875,6 +3876,7 @@ mod tests {
         let mut registry = crate::registry::Registry {
             version: 1,
             repos: Vec::new(),
+            external_git: Default::default(),
         };
         crate::registry::add(&mut registry, "r", &root_text, 0).unwrap();
         crate::registry::save(&home.join("registry.json"), &registry).unwrap();
@@ -3906,6 +3908,7 @@ mod tests {
         let mut registry = crate::registry::Registry {
             version: 1,
             repos: Vec::new(),
+            external_git: Default::default(),
         };
         crate::registry::add(&mut registry, "r", &root_text, 0).unwrap();
         crate::registry::save(&home.join("registry.json"), &registry).unwrap();
@@ -3995,6 +3998,7 @@ mod tests {
         let mut registry = crate::registry::Registry {
             version: 1,
             repos: Vec::new(),
+            external_git: Default::default(),
         };
         crate::registry::add(&mut registry, "r", &root_text, 0).unwrap();
         crate::registry::save(&home.join("registry.json"), &registry).unwrap();

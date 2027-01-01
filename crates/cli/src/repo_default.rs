@@ -43,6 +43,7 @@ mod tests {
         let mut reg = Registry {
             version: 1,
             repos: Vec::new(),
+            external_git: Default::default(),
         };
         for (i, name) in names.iter().enumerate() {
             add(&mut reg, name, &format!("root-{i}"), 0).unwrap();

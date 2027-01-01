@@ -941,6 +941,7 @@ POSIX `sh` elsewhere).
   `git --version` to check it in the client's environment; no reindex is offered
   until Git is available. A verdict whose only reasons are `dirty` or
   `git-unverifiable` reports `null`; rebuilding does not clear those conditions.
+  For `git-unverifiable`, `riltra doctor --repo <name>` says why.
   A `fresh` verdict, and an `unknown` verdict for
   a reason a reindex may not fix (`root-unreadable`, `db-unreadable`,
   `content-unverifiable`), report `null`. A reader that finds no `repair` key

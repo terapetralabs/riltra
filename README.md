@@ -102,7 +102,9 @@ riltra search --repo my-project --symbol main --limit 10
 Set `RILTRA_HOME` to choose a different location for the registry and indexes.
 Run `riltra --help` for the full command list. Git is needed for repository
 fingerprints; without it, Riltra reports that status as unavailable instead of
-guessing.
+guessing. If Git data lies outside the repository folder, `init` names the
+location, and Riltra reads it only after you run `init` again with
+`--allow-external-git`. Linked worktrees and submodules need no approval.
 
 <a id="mcp-server-twenty-one-read-only-tools-one-provider-backed-tool"></a>
 

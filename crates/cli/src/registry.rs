@@ -3,6 +3,7 @@
 //! idempotent re-registration of the same root. Corrupt files are reported,
 //! never silently dropped.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -20,6 +21,8 @@ pub struct RepoEntry {
 pub struct Registry {
     pub version: u32,
     pub repos: Vec<RepoEntry>,
+    /// Approved git data outside a root, by root: the exact locations `init` named.
+    pub external_git: BTreeMap<String, Vec<String>>,
 }
 
 /// Register `root` under `name`. `Ok(true)` = new entry, `Ok(false)` =
@@ -102,10 +105,26 @@ pub fn save(path: &Path, reg: &Registry) -> Result<(), String> {
             v.sort_by(|a, b| a.name.cmp(&b.name));
             v
         },
+        external_git: reg.external_git.clone(),
     };
     let inner: Vec<String> = sorted.repos.iter().map(entry_json).collect();
+    // Written only when there is an approval, so every other registry keeps its bytes.
+    let external = if sorted.external_git.is_empty() {
+        String::new()
+    } else {
+        let quote = |text: &String| format!("\"{}\"", escape(text));
+        let roots: Vec<String> = sorted
+            .external_git
+            .iter()
+            .map(|(root, found)| {
+                let found: Vec<String> = found.iter().map(quote).collect();
+                format!("{}:[{}]", quote(root), found.join(","))
+            })
+            .collect();
+        format!(",\"external_git\":{{{}}}", roots.join(","))
+    };
     let text = format!(
-        "{{\"version\":{},\"repos\":[{}]}}",
+        "{{\"version\":{},\"repos\":[{}]{external}}}",
         sorted.version,
         inner.join(",")
     );
@@ -172,6 +191,7 @@ pub fn load(path: &Path) -> Result<Registry, String> {
             return Ok(Registry {
                 version: 1,
                 repos: Vec::new(),
+                external_git: BTreeMap::new(),
             });
         }
         Err(e) => return Err(format!("cannot read registry: {e}")),
@@ -398,7 +418,28 @@ fn parse_registry(text: &str) -> Result<Registry, String> {
             .collect::<Result<Vec<_>, _>>()?,
         _ => return Err("malformed registry JSON".to_string()),
     };
-    Ok(Registry { version, repos })
+    let external_git = match field(&top, "external_git") {
+        None => BTreeMap::new(),
+        Some(Val::Obj(roots)) => roots
+            .iter()
+            .map(|(root, found)| {
+                let Val::Arr(found) = found else {
+                    return Err("malformed registry JSON".to_string());
+                };
+                let found = found.iter().map(|path| match path {
+                    Val::Str(path) => Ok(path.clone()),
+                    _ => Err("malformed registry JSON".to_string()),
+                });
+                Ok((root.clone(), found.collect::<Result<_, _>>()?))
+            })
+            .collect::<Result<_, _>>()?,
+        _ => return Err("malformed registry JSON".to_string()),
+    };
+    Ok(Registry {
+        version,
+        repos,
+        external_git,
+    })
 }
 
 #[cfg(test)]
@@ -408,6 +449,25 @@ mod tests {
 
     fn reg_path() -> std::path::PathBuf {
         tmpdir("registry").join("registry.json")
+    }
+
+    #[test]
+    fn external_git_round_trips_and_is_absent_without_an_approval() {
+        let path = reg_path();
+        let old = r#"{"version":1,"repos":[{"name":"a","root":"/a","added_unix":1}]}"#;
+        std::fs::write(&path, old).unwrap();
+        let mut reg = load(&path).unwrap();
+        assert!(reg.external_git.is_empty());
+        save(&path, &reg).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+
+        let found = vec!["out\\x \"y\"".to_string(), "/z".to_string()];
+        reg.external_git.insert("root\\a".to_string(), found);
+        save(&path, &reg).unwrap();
+        assert_eq!(load(&path).unwrap(), reg);
+
+        std::fs::write(&path, r#"{"version":1,"repos":[],"external_git":{"/a":1}}"#).unwrap();
+        assert!(load(&path).is_err());
     }
 
     // A second name for the old file must keep the old bytes: proof that save
@@ -516,6 +576,7 @@ mod tests {
         let mut reg = Registry {
             version: 1,
             repos: Vec::new(),
+            external_git: Default::default(),
         };
         assert!(add(&mut reg, "zeta", "C:\\z", 10).unwrap());
         assert!(add(&mut reg, "alpha", "C:\\a", 20).unwrap());
@@ -533,6 +594,7 @@ mod tests {
         let mut reg = Registry {
             version: 1,
             repos: Vec::new(),
+            external_git: Default::default(),
         };
         assert!(add(&mut reg, "a", "C:\\a", 1).unwrap());
         assert!(!add(&mut reg, "a", "C:\\a", 2).unwrap());
@@ -545,6 +607,7 @@ mod tests {
         let mut reg = Registry {
             version: 1,
             repos: Vec::new(),
+            external_git: Default::default(),
         };
         add(&mut reg, "a", "C:\\a", 1).unwrap();
         assert!(add(&mut reg, "a", "C:\\b", 1).is_err());
@@ -566,6 +629,7 @@ mod tests {
         let mut reg = Registry {
             version: 1,
             repos: Vec::new(),
+            external_git: Default::default(),
         };
         add(&mut reg, "b", "R:\\b", 2).unwrap();
         add(&mut reg, "a", "R:\\a", 1).unwrap();
@@ -585,6 +649,7 @@ mod tests {
         let mut reg = Registry {
             version: 1,
             repos: Vec::new(),
+            external_git: Default::default(),
         };
         add(&mut reg, "tëst-üñî-🦀", "C:\\rëpös\\ünï", 7).unwrap();
         save(&path, &reg).unwrap();

@@ -205,7 +205,7 @@ jobs:
           [[ $status -eq 0 ]] || exit "$status"
           printf '%s\n' "$output" | grep -F 'native direct outbound probe denied by process isolation:'
           printf '%s\n' "$output" | grep -F 'native semantic observations:'
-          bash security/check-native-trace.sh "$trace"
+          bash security/check-native-trace.sh "$trace" "$RILTRA_NATIVE_EGRESS_PROBE_IP"
       - name: Run macOS query under Seatbelt network deny
         if: runner.os == 'macOS'
         shell: bash

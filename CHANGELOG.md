@@ -22,6 +22,12 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
   matched, so the paths it names were indexed. Such a file is now refused with
   the line number; write the rule as `gen/`.
 
+- Earlier versions treated `*` and `?` as literal characters. Rules with
+  malformed parts (an empty, `.` or `..` path part) were accepted without a
+  diagnostic. After removing one optional `./` prefix, both are now refused
+  with the line number, including literal names containing `*` or `?`. Other rules that match no file or folder are now noted by `index`,
+  `grep`, `doctor` and `repo status`.
+
 ### Fixed
 
 - `search --occurrences`, and `riltra_code_search` with `occurrences`, returned

@@ -10462,7 +10462,10 @@ fn grep_refuses_an_unusable_ignore_file() {
         &json!({"repo": "r", "pattern": "alpha()"}),
     );
     assert!(is_error(&result), "{result}");
-    assert!(result.to_string().contains("Save it as UTF-8"), "{result}");
+    assert!(
+        result.to_string().contains("Save it as plain UTF-8 text"),
+        "{result}"
+    );
     let (code, _) = s.finish();
     assert_eq!(code, 0, "clean disconnect must exit 0");
 }

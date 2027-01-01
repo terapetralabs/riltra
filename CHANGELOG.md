@@ -6,14 +6,18 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ### Security
 
-- A `.riltraignore` saved as UTF-16, or with a byte-order mark, was ignored
-  without a message (with a byte-order mark only its first rule), so paths it
-  excludes were indexed. Such files now apply. An ignore file that cannot be
-  applied for any other reason, such as one over 1 MiB or a link that leads out
-  of the repository, now stops every walk of the whole repository (`index`,
-  `scan`, `grep`, `docs scan`) with a message. `scan --path` and
-  `docs scan --path` do not apply ignore rules. After the update, rebuild the index with
-  `riltra index --repo <name>`.
+- A `.riltraignore` saved as UTF-16 was ignored as a whole without a message,
+  and in one saved as UTF-8 with a byte-order mark the first rule was ignored,
+  so paths it excludes were indexed. UTF-16 with a byte-order mark and UTF-8
+  with one now apply; UTF-16 without a mark is refused as not text. An ignore
+  file that cannot be applied for any other reason, such as one over 1 MiB or a
+  link that leads out of the repository, now stops `index`, `scan`, `grep`,
+  `docs scan`, `callers`, `callees`, `trace`, `impact`, `context`, `packet` and
+  `semantic setup` with a message. `scan --path` and `docs scan --path` do not
+  apply ignore rules. After the update, rebuild the index with
+  `riltra index --repo <name>`. Until that rebuild succeeds, `search`, `query`
+  and other answers from an index built earlier can still include the excluded
+  paths.
 
 ### Fixed
 

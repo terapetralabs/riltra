@@ -872,7 +872,10 @@ fn unusable_ignore_file_refuses_scans_until_it_is_fixed() {
     ] {
         let (code, out, err) = run(&h, args);
         assert_eq!(code, 3, "{args:?}: {out}{err}");
-        assert!(err.contains("Save it as UTF-8"), "{args:?}: {err}");
+        assert!(
+            err.contains("Save it as plain UTF-8 text"),
+            "{args:?}: {err}"
+        );
         assert!(!out.contains("s.py"), "{args:?}: {out}");
     }
     let (code, out, _) = run(&h, &["doctor", "--repo", "work"]);

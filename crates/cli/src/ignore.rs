@@ -57,7 +57,7 @@ fn refused(why: &str) -> (Vec<String>, IgnoreInfo) {
 /// Names the error kind only, never a path.
 fn cannot_be_read(e: &std::io::Error) -> String {
     format!(
-        "it cannot be read ({}). Fix its permissions and run the command again",
+        "it cannot be read ({}). Make it a regular file that you can read and run the command again",
         e.kind()
     )
 }
@@ -131,7 +131,8 @@ fn read_text(bound: &BoundRoot, relative: &Path) -> Result<String, String> {
     }
     // NUL is never part of a path: it means UTF-32, or UTF-16 without its mark.
     decode(&bytes).filter(|t| !t.contains('\0')).ok_or_else(|| {
-        "it is not UTF-8 or UTF-16 text. Save it as UTF-8 and run the command again".to_string()
+        "it is not UTF-8 or UTF-16 text, or it contains a NUL character. Save it as plain UTF-8 text and run the command again"
+            .to_string()
     })
 }
 
@@ -250,15 +251,23 @@ mod tests {
         assert_problem(
             "ignore-latin1",
             b"# caf\xe9\nvaultdir/\n",
-            "Save it as UTF-8",
+            "or it contains a NUL character. Save it as plain UTF-8 text",
         );
         // UTF-16 without a byte-order mark is valid UTF-8 full of NULs.
-        assert_problem("ignore-nul", b"v\0/\0\n\0", "Save it as UTF-8");
+        assert_problem(
+            "ignore-nul",
+            b"v\0/\0\n\0",
+            "or it contains a NUL character. Save it as plain UTF-8 text",
+        );
     }
 
     #[test]
     fn odd_length_utf16_is_a_problem() {
-        assert_problem("ignore-odd", b"\xff\xfev\0x", "Save it as UTF-8");
+        assert_problem(
+            "ignore-odd",
+            b"\xff\xfev\0x",
+            "or it contains a NUL character. Save it as plain UTF-8 text",
+        );
     }
 
     #[test]
@@ -276,6 +285,10 @@ mod tests {
         let problem = info.problem.unwrap_or_default();
         assert!(info.file_present);
         assert!(problem.contains("cannot be read ("), "{problem:?}");
+        assert!(
+            problem.contains("Make it a regular file that you can read"),
+            "{problem:?}"
+        );
         assert!(!problem.contains("ignore-dir"), "no path: {problem}");
     }
 

@@ -122,9 +122,11 @@ expect() { # expect <name> <needle> <haystack>
 }
 
 absent() { # absent <name> <needle> <file>...
-  local name="$1" needle="$2"
+  local name="$1" needle="$2" status=0
   shift 2
-  if grep -qF -- "$needle" "$@"; then fail "$name"; fi
+  grep -qF -- "$needle" "$@" || status=$?
+  # Only "no match" passes: 2 means a file was missing or unreadable.
+  [ "$status" = 1 ] || fail "$name (grep exit $status)"
   pass "$name"
 }
 refused() { # refused <name> <exit status> <wording on stderr> <command...>

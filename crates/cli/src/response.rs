@@ -3723,6 +3723,7 @@ mod tests {
             file_present: false,
             rules: 0,
             problem: None,
+            unmatched: Vec::new(),
         };
         assert_eq!(
             repo_status_json("de\"mo", "C:\\repo", &g, &ig),

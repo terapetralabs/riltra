@@ -86,7 +86,11 @@ pub fn run_checks(
             if let Some(problem) = &ignore.problem {
                 problem.clone()
             } else if ignore.file_present {
-                format!("{} rule(s) loaded from .riltraignore", ignore.rules)
+                let mut detail = format!("{} rule(s) loaded from .riltraignore", ignore.rules);
+                if let Some(note) = crate::ignore::unmatched_note(ignore) {
+                    detail.push_str(&format!("; {note}"));
+                }
+                detail
             } else {
                 "no .riltraignore".to_string()
             },
@@ -193,6 +197,7 @@ mod tests {
             file_present: false,
             rules: 0,
             problem: None,
+            unmatched: Vec::new(),
         }
     }
 

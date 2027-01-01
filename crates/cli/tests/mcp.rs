@@ -10469,3 +10469,16 @@ fn grep_refuses_an_unusable_ignore_file() {
     let (code, _) = s.finish();
     assert_eq!(code, 0, "clean disconnect must exit 0");
 }
+
+#[test]
+fn repo_status_reports_ignore_rules_that_name_nothing() {
+    let h = home("ignore-note");
+    let r = home("ignore-note-repo");
+    std::fs::write(r.join(".riltraignore"), "unmatched-private-name/\n").unwrap();
+    indexed_repo(&h, &r, "r");
+    let mut s = ready_with(&h, all_tools_flag);
+    let res = call_tool(&mut s, 2, "riltra_repo_status", &json!({"repo": "r"}));
+    assert_eq!(doc(&res)["ignore"]["unmatched_lines"], json!([1]), "{res}");
+    assert!(!res.to_string().contains("unmatched-private-name"));
+    assert_eq!(s.finish().0, 0);
+}

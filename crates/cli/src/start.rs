@@ -290,7 +290,7 @@ fn run_with_hooks(
     }
 
     let git_info = crate::git::fingerprint(&root);
-    let (_, ignore_info) = crate::ignore::load_rules(&root);
+    let ignore_info = crate::ignore::inspect(&root);
     let checks = crate::doctor::run_checks(&name, &root, &root_text, &git_info, &ignore_info);
     let readiness = crate::doctor::doctor_json(&name, &root_text, &checks);
     let _ = writeln!(output, "Readiness: {readiness}");

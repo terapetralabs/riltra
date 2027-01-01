@@ -16,6 +16,7 @@ pub struct IgnoreInfo {
     pub file_present: bool,
     pub rules: u32,
     pub problem: Option<String>,
+    pub unmatched: Vec<usize>,
 }
 
 pub fn load_rules(root: &Path) -> (Vec<String>, IgnoreInfo) {
@@ -36,6 +37,7 @@ fn absent<T>() -> (Vec<T>, IgnoreInfo) {
             file_present: false,
             rules: 0,
             problem: None,
+            unmatched: Vec::new(),
         },
     )
 }
@@ -50,6 +52,7 @@ fn refused<T>(why: &str) -> (Vec<T>, IgnoreInfo) {
         file_present: true,
         rules: 0,
         problem: Some(format!("{PROBLEM_PREFIX}{why}")),
+        unmatched: Vec::new(),
     };
     (Vec::new(), info)
 }
@@ -147,6 +150,7 @@ fn load_lines_bound(root: &Path, bound: &BoundRoot) -> (Vec<(usize, String)>, Ig
             file_present: true,
             rules: count,
             problem: None,
+            unmatched: Vec::new(),
         },
     )
 }
@@ -206,14 +210,153 @@ pub fn is_ignored(rules: &[String], rel: &str) -> bool {
     })
 }
 
+/// Inspect a canonical root already resolved by the caller.
+pub fn inspect(root: &Path) -> IgnoreInfo {
+    let Ok(bound) = BoundRoot::open_checked(root) else {
+        return absent::<String>().1;
+    };
+    let (mut rules, mut info) = load_lines_bound(root, &bound);
+    rules.sort_by(|a, b| a.1.cmp(&b.1));
+    let mut cache = std::collections::HashMap::new();
+    let mut ancestors = Vec::new();
+    for (line, rule) in rules {
+        if !possibly_matches(
+            &bound,
+            rule.trim_end_matches('/'),
+            &mut cache,
+            &mut ancestors,
+        ) {
+            info.unmatched.push(line);
+        }
+    }
+    info.unmatched.sort_unstable();
+    info
+}
+
+// A failed listing or entry classification is not proof of absence.
+type Listing = Option<(
+    std::collections::HashMap<String, Option<(std::ffi::OsString, bool, bool)>>,
+    Vec<String>,
+)>;
+
+#[cfg(test)]
+thread_local! { static DIAGNOSTIC_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+fn possibly_matches(
+    root: &BoundRoot,
+    rule: &str,
+    cache: &mut std::collections::HashMap<std::path::PathBuf, Listing>,
+    ancestors: &mut Vec<(std::ffi::OsString, BoundRoot)>,
+) -> bool {
+    let mut path = std::path::PathBuf::new();
+    let mut remaining = rule;
+    loop {
+        let (part, rest) = remaining
+            .split_once('/')
+            .map_or((remaining, None), |(a, b)| (a, Some(b)));
+        let listing = cache.entry(path.clone()).or_insert_with(|| {
+            let components: Vec<_> = path.components().map(|part| part.as_os_str()).collect();
+            let shared = ancestors
+                .iter()
+                .zip(&components)
+                .take_while(|((name, _), component)| name == **component)
+                .count();
+            ancestors.truncate(shared);
+            for component in &components[shared..] {
+                #[cfg(test)]
+                DIAGNOSTIC_OPENS.with(|count| count.set(count.get() + 1));
+                let dir = ancestors.last().map_or(root, |(_, dir)| dir);
+                let next = dir.open_child_dir(component).ok()?;
+                ancestors.push((component.to_os_string(), next));
+            }
+            let dir = ancestors.last().map_or(root, |(_, dir)| dir);
+            let mut names = std::collections::HashMap::new();
+            let mut ambiguous = Vec::new();
+            for entry in dir.entries().ok()? {
+                let entry = entry.ok()?;
+                let name = entry.file_name();
+                let normalized = name.to_string_lossy().replace('\\', "/");
+                if normalized.contains('/') {
+                    ambiguous.push(normalized);
+                    continue;
+                }
+                let kind = entry.file_type().ok()?;
+                let item = Some((name, kind.is_dir(), kind.is_symlink()));
+                names
+                    .entry(normalized)
+                    .and_modify(|old| *old = None)
+                    .or_insert(item);
+            }
+            Some((names, ambiguous))
+        });
+        let Some((names, ambiguous)) = listing else {
+            return true;
+        };
+        if ambiguous.iter().any(|name| {
+            name == remaining
+                || name.starts_with(&format!("{remaining}/"))
+                || remaining.starts_with(&format!("{name}/"))
+        }) {
+            return true;
+        }
+        let Some(entry) = names.get(part) else {
+            return false;
+        };
+        let Some((name, is_dir, is_link)) = entry else {
+            return true;
+        };
+        let Some(rest) = rest else { return true };
+        if *is_link {
+            return true;
+        }
+        if !is_dir {
+            return false;
+        }
+        path.push(name);
+        remaining = rest;
+    }
+}
+
+pub fn unmatched_note(info: &IgnoreInfo) -> Option<String> {
+    if info.unmatched.is_empty() {
+        return None;
+    }
+    let mut lines = info
+        .unmatched
+        .iter()
+        .take(20)
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if info.unmatched.len() > 20 {
+        lines.push_str(", ...");
+    }
+    Some(format!("{} rule(s) in '.riltraignore' match no file or folder (line {}). Check the spelling and the upper and lower case", info.unmatched.len(), lines))
+}
+
 pub fn ignore_json(info: &IgnoreInfo) -> String {
     let problem = info
         .problem
         .as_ref()
         .map(|p| format!(",\"problem\":\"{}\"", json::escape(p)))
         .unwrap_or_default();
+    let unmatched = if info.unmatched.is_empty() {
+        String::new()
+    } else {
+        let lines = info
+            .unmatched
+            .iter()
+            .take(20)
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            ",\"unmatched\":{},\"unmatched_lines\":[{lines}]",
+            info.unmatched.len()
+        )
+    };
     format!(
-        "{{\"file\":{},\"rules\":{}{problem}}}",
+        "{{\"file\":{},\"rules\":{}{unmatched}{problem}}}",
         info.file_present, info.rules
     )
 }
@@ -222,6 +365,100 @@ pub fn ignore_json(info: &IgnoreInfo) -> String {
 mod tests {
     use super::{ignore_json, is_ignored, load_rules};
     use crate::testutil::tmpdir;
+
+    #[test]
+    fn inspect_reuses_directory_listings_for_rules_with_shared_parent() {
+        let dir = tmpdir("ignore-shared-parent");
+        std::fs::create_dir(dir.join("parent")).unwrap();
+        let rules = (0..100)
+            .map(|n| format!("parent/missing{n}/\n"))
+            .collect::<String>();
+        std::fs::write(dir.join(".riltraignore"), rules).unwrap();
+        super::DIAGNOSTIC_OPENS.with(|count| count.set(0));
+        let result = super::inspect(&dir.canonicalize().unwrap());
+        assert_eq!(result.unmatched.len(), 100);
+        super::DIAGNOSTIC_OPENS.with(|count| assert_eq!(count.get(), 1));
+    }
+
+    #[test]
+    fn inspect_reuses_ancestors_for_distinct_sibling_parents() {
+        let dir = tmpdir("ignore-sibling-parents");
+        let mut rules = String::new();
+        for n in (0..20).rev() {
+            std::fs::create_dir_all(dir.join(format!("parent/child{n:02}"))).unwrap();
+            rules.push_str(&format!("parent/child{n:02}/missing/\n"));
+        }
+        std::fs::write(dir.join(".riltraignore"), rules).unwrap();
+        super::DIAGNOSTIC_OPENS.with(|count| count.set(0));
+        let result = super::inspect(&dir.canonicalize().unwrap());
+        assert_eq!(result.unmatched, (1..=20).collect::<Vec<_>>());
+        super::DIAGNOSTIC_OPENS.with(|count| assert_eq!(count.get(), 21));
+    }
+
+    #[test]
+    fn inspect_lists_only_rules_that_name_nothing() {
+        let dir = tmpdir("ignore-inspect");
+        for path in ["private", "gen/a", ".git", "app/[id]"] {
+            std::fs::create_dir_all(dir.join(path)).unwrap();
+        }
+        std::fs::write(dir.join(".riltraignore"), "# c\nprivate/\nPrivate/\nnode_modules/\ngen/\ngen/a/\n.git/\napp/[id]/\nprivate/ # note\n").unwrap();
+        assert_eq!(
+            super::inspect(&dir.canonicalize().unwrap()).unmatched,
+            vec![3, 4, 9]
+        );
+    }
+
+    #[test]
+    fn inspect_reports_at_most_twenty_lines() {
+        let dir = tmpdir("ignore-many");
+        let rules = (1..=25)
+            .map(|n| format!("missing{n}/\n"))
+            .collect::<String>();
+        std::fs::write(dir.join(".riltraignore"), rules).unwrap();
+        let info = super::inspect(&dir.canonicalize().unwrap());
+        assert_eq!(info.unmatched.len(), 25);
+        assert_eq!(ignore_json(&info), "{\"file\":true,\"rules\":25,\"unmatched\":25,\"unmatched_lines\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]}");
+        assert!(super::unmatched_note(&info)
+            .unwrap()
+            .contains("20, ...). Check the spelling"));
+        std::fs::write(dir.join(".riltraignore"), "present/\n").unwrap();
+        std::fs::write(dir.join("present"), "").unwrap();
+        let info = super::inspect(&dir.canonicalize().unwrap());
+        assert_eq!(ignore_json(&info), "{\"file\":true,\"rules\":1}");
+        assert_eq!(super::unmatched_note(&info), None);
+    }
+
+    #[test]
+    fn inspect_treats_link_in_rule_as_unknown() {
+        let dir = tmpdir("ignore-inspect-link");
+        let target = dir.join("target");
+        std::fs::create_dir(&target).unwrap();
+        link_dir(&target, &dir.join("link"));
+        std::fs::write(dir.join(".riltraignore"), "link/missing/\n").unwrap();
+        assert!(super::inspect(&dir.canonicalize().unwrap())
+            .unmatched
+            .is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inspect_does_not_claim_absence_for_normalized_or_lossy_names() {
+        use std::os::unix::ffi::OsStringExt;
+        let dir = tmpdir("ignore-ambiguous");
+        std::fs::write(dir.join("a\\b"), "").unwrap();
+        std::fs::write(dir.join(".riltraignore"), "a/b\nmissing\n").unwrap();
+        assert_eq!(
+            super::inspect(&dir.canonicalize().unwrap()).unmatched,
+            vec![2]
+        );
+        let other = tmpdir("ignore-lossy");
+        std::fs::write(other.join(std::ffi::OsString::from_vec(vec![0xff])), "").unwrap();
+        std::fs::write(other.join(".riltraignore"), "missing\n").unwrap();
+        assert_eq!(
+            super::inspect(&other.canonicalize().unwrap()).unmatched,
+            vec![1]
+        );
+    }
 
     #[test]
     fn matches_exact_and_dir_prefix_only() {

@@ -1135,3 +1135,33 @@ fn following_the_advice_accepts_literal_rules_after_rejecting_invalid_grammar() 
     let (code, out, err) = run(&h, &["index", "--repo", "work"]);
     assert_eq!(code, 0, "{out}{err}");
 }
+
+#[test]
+fn unmatched_ignore_rules_are_noted_by_cli() {
+    let h = home("ignore-note");
+    let r = mkrepo(&h, "work");
+    std::fs::create_dir(r.join("docs")).unwrap();
+    std::fs::write(r.join(".riltraignore"), "Docs/\n").unwrap();
+    assert_eq!(run(&h, &["init", "--repo", r.to_str().unwrap()]).0, 0);
+    let (code, out, err) = run(&h, &["index", "--repo", "work"]);
+    assert_eq!(code, 0, "{out} {err}");
+    assert!(err.contains("match no file or folder (line 1)"), "{err}");
+    let (code, out, err) = run(&h, &["grep", "--repo", "work", "--pattern", "qzx-nothing"]);
+    assert_eq!(code, 0, "{out} {err}");
+    assert!(err.contains("match no file or folder (line 1)"), "{err}");
+    let (code, out, _) = run(&h, &["doctor", "--repo", "work"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("match no file or folder (line 1)"), "{out}");
+    std::fs::write(r.join(".riltraignore"), "docs/\n").unwrap();
+    for args in [
+        &["index", "--repo", "work"][..],
+        &["grep", "--repo", "work", "--pattern", "qzx-nothing"][..],
+        &["doctor", "--repo", "work"][..],
+    ] {
+        let (code, out, err) = run(&h, args);
+        assert_eq!(code, 0, "{out} {err}");
+        assert!(
+            !out.contains("match no file or folder") && !err.contains("match no file or folder")
+        );
+    }
+}

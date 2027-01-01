@@ -1593,7 +1593,7 @@ fn repo_status_doc(input: &RepoStatusInput) -> CallToolResult {
         );
     }
     let info = git::fingerprint(&canon);
-    let (_, ignore) = ignore::load_rules(&canon);
+    let ignore = ignore::inspect(&canon);
     let index_status = match index_status_doc(&home, &input.repo, &recorded) {
         Ok(text) => text,
         Err(error) => return error,

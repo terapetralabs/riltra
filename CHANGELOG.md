@@ -15,6 +15,11 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
   `docs scan --path` do not apply ignore rules. After the update, rebuild the index with
   `riltra index --repo <name>`.
 
+### Fixed
+
+- `search --occurrences`, and `riltra_code_search` with `occurrences`, returned
+  the first page again for an offset of 2^63 or more. Such a page is now empty.
+
 ## [0.9.0] - 2027-01-02
 
 The date is the publication target.

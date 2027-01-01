@@ -3010,7 +3010,13 @@ pub fn occurrences_for(
         .map_err(|e| e.to_string())?;
     let items = statement
         .query_map(
-            params![snapshot_id, name, limit as i64, offset as i64],
+            // SQLite reads a negative OFFSET as 0, so a huge offset must not wrap.
+            params![
+                snapshot_id,
+                name,
+                limit as i64,
+                i64::try_from(offset).unwrap_or(i64::MAX)
+            ],
             |row| {
                 Ok(OccurrenceHit {
                     path: row.get(0)?,

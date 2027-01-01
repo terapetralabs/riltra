@@ -85,7 +85,7 @@ fn occurrences_json(list: &store::OccurrenceList, offset: usize) -> String {
         list.field_declarations,
         list.symbol_declarations,
         list.total,
-        offset + items.len() < list.total,
+        offset.saturating_add(items.len()) < list.total,
         items.join(",")
     )
 }

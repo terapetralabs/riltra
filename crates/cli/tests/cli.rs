@@ -1015,7 +1015,6 @@ fn over_cap_and_non_utf8_sources_are_counted_and_skipped() {
 }
 
 /// `search` takes any offset; the graph queries stop at `i64::MAX - 1000`.
-/// `search --occurrences` is not covered here.
 #[test]
 fn the_largest_accepted_offset_answers_an_empty_page() {
     let h = home("max-offset");
@@ -1025,8 +1024,48 @@ fn the_largest_accepted_offset_answers_an_empty_page() {
         "def qzxcallee():\n    pass\n\ndef caller():\n    qzxcallee()\n",
     )
     .unwrap();
+    // Two member accesses, the rows of `search --occurrences`.
+    std::fs::write(
+        repo.join("o.h"),
+        "class O {\n public:\n  double qzxm = 1.0;\n};\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("u.cc"),
+        "#include \"o.h\"\ndouble f(O& o) {\n  return o.qzxm + o.qzxm;\n}\n",
+    )
+    .unwrap();
     assert_eq!(run(&h, &["init", "--repo", repo.to_str().unwrap()]).0, 0);
     assert_eq!(run(&h, &["index", "--repo", "work"]).0, 0);
+
+    let occurrences = |offset: &str| {
+        let args = [
+            "search",
+            "--repo",
+            "work",
+            "--symbol",
+            "qzxm",
+            "--occurrences",
+            "--offset",
+            offset,
+        ];
+        let (code, out, err) = run_within_60s(&h, &args);
+        assert_eq!(code, 0, "{offset}: {err}");
+        out
+    };
+    let out = occurrences("0");
+    assert!(
+        out.contains("\"total\":2,\"truncated\":false,\"items\":[{"),
+        "{out}"
+    );
+    // 2^63 and the largest value the parser accepts.
+    for offset in ["9223372036854775808", "18446744073709551615"] {
+        let out = occurrences(offset);
+        assert!(
+            out.contains("\"total\":2,\"truncated\":false,\"items\":[]"),
+            "{offset}: {out}"
+        );
+    }
 
     let search = |offset: &str| {
         let args = [

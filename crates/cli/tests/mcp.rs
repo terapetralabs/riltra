@@ -3076,8 +3076,22 @@ fn code_search_occurrences_is_the_cli_document_and_off_by_default() {
         &json!({"repo": "r", "query": "angle", "occurrences": false}),
     ));
     assert_eq!(off, plain);
-    let (code, _) = s.finish();
+    // An offset past the end is an empty page, up to the largest one accepted.
+    for (id, offset) in [(5, 1u64 << 63), (6, u64::MAX)] {
+        let page = doc(&call_tool(
+            &mut s,
+            id,
+            "riltra_code_search",
+            &json!({"repo": "r", "query": "angle", "occurrences": true, "offset": offset}),
+        ));
+        let census = &page["occurrences"];
+        assert_eq!(census["total"], 2, "{offset}: {page}");
+        assert_eq!(census["items"], json!([]), "{offset}: {page}");
+        assert_eq!(census["truncated"], false, "{offset}: {page}");
+    }
+    let (code, err) = s.finish();
     assert_eq!(code, 0);
+    assert!(!err.contains("panicked"), "{err}");
 }
 
 const V1_TABLES: &str = "CREATE TABLE snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT,

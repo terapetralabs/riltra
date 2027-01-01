@@ -941,6 +941,7 @@ POSIX `sh` elsewhere).
   `git --version` to check it in the client's environment; no reindex is offered
   until Git is available. A verdict whose only reasons are `dirty` or
   `git-unverifiable` reports `null`; rebuilding does not clear those conditions.
+  For `git-unverifiable`, `riltra doctor --repo <name>` says why.
   A `fresh` verdict, and an `unknown` verdict for
   a reason a reindex may not fix (`root-unreadable`, `db-unreadable`,
   `content-unverifiable`), report `null`. A reader that finds no `repair` key
@@ -1109,7 +1110,7 @@ and client configuration. For the core and provider security details, read the
 
 ## Compatibility
 
-The `0.8.x` CLI exit codes, JSON key order, and MCP tool names are
+The `0.9.x` CLI exit codes, JSON key order, and MCP tool names are
 covered by the compatibility notes in the [README](../../README.md#stability-pre-10).
 The on-disk index schema is versioned; an unsupported schema is refused rather
 than silently read as current.

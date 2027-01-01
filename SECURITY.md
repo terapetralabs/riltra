@@ -59,6 +59,15 @@ examples.
 - A repository is registered by its path, not by the identity of its folder.
   If that folder is replaced by another at the same path (a fresh clone, for
   example), Riltra reads the new one without asking you to register it again.
+- Git data that lies outside the registered root (a separate Git directory, a
+  shared object store, a link inside `.git`) is read only after
+  `riltra init --allow-external-git`, which records the exact locations. Any
+  other location is refused until you approve it. Linked worktrees and submodules
+  need no approval when the outside Git directory itself names the root.
+  Riltra asks Git for the locations, checks them, and only then continues with the
+  Git commands that produce an answer. It does not check again while those run.
+  The check covers the registered repository, not submodules inside it: Git still
+  reads theirs to tell whether they changed, and Riltra reports only that.
 - Git and repository configuration are read through the repository's path, not
   through the directory handle used to read source files.
 - Retrieved source, comments, documents and notes are untrusted data. Riltra

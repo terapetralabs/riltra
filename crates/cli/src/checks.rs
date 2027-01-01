@@ -1344,7 +1344,7 @@ pub fn document(home: &Path, repo: &str, root: &Path, req: &Request) -> Result<S
             }
         }
     };
-    let mut report = outcome.map_err(|message| Failure { code: 3, message })?;
+    let mut report = outcome.map_err(|message| Failure::new(3, message))?;
     let changed: Vec<String> = structure.files.iter().map(|f| f.path.clone()).collect();
     let (instructions, unread) = instruction_lines(&structure.canon, &changed);
     report.instructions = instructions;
@@ -1352,11 +1352,9 @@ pub fn document(home: &Path, repo: &str, root: &Path, req: &Request) -> Result<S
     omissions.absorb(std::mem::take(&mut report.omissions));
     omissions.absorb(unread);
     report.omissions = omissions.rows();
-    let report = fit(report).map_err(|message| Failure { code: 3, message })?;
-    serde_json::to_string(&report).map_err(|e| Failure {
-        code: 3,
-        message: format!("checks report cannot be serialized: {e}"),
-    })
+    let report = fit(report).map_err(|message| Failure::new(3, message))?;
+    serde_json::to_string(&report)
+        .map_err(|e| Failure::new(3, format!("checks report cannot be serialized: {e}")))
 }
 
 #[cfg(test)]

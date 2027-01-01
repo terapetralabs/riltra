@@ -75,7 +75,9 @@ pub fn run_checks(
             } else if git_info.valid {
                 "git metadata readable".to_string()
             } else {
-                "git metadata unreadable (corrupt .git?)".to_string()
+                git::check_locations(root)
+                    .err()
+                    .unwrap_or_else(|| "git metadata unreadable (corrupt .git?)".to_string())
             },
         ),
         check(

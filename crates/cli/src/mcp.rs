@@ -1735,7 +1735,7 @@ fn changes_doc(input: &ChangesInput) -> CallToolResult {
     match changes::document(&home, &input.repo, &canon, &req) {
         Ok(text) => doc(&text),
         Err(failure) if failure.code == 2 => tool_error("invalid_input", &failure.message),
-        Err(failure) => tool_error("store_error", &failure.message),
+        Err(failure) => tool_error("store_error", failure.client_message()),
     }
 }
 
@@ -1798,7 +1798,7 @@ fn checks_doc(input: &ChecksInput) -> CallToolResult {
         // The formatter's own bytes, so the text equals the CLI stdout.
         Ok(text) => exact_doc(&text),
         Err(failure) if failure.code == 2 => tool_error("invalid_input", &failure.message),
-        Err(failure) => tool_error("store_error", &failure.message),
+        Err(failure) => tool_error("store_error", failure.client_message()),
     }
 }
 
@@ -3845,6 +3845,7 @@ mod tests {
         let mut registry = crate::registry::Registry {
             version: 1,
             repos: Vec::new(),
+            external_git: Default::default(),
         };
         crate::registry::add(&mut registry, "r", &root_text, 0).unwrap();
         crate::registry::save(&home.join("registry.json"), &registry).unwrap();
@@ -3875,6 +3876,7 @@ mod tests {
         let mut registry = crate::registry::Registry {
             version: 1,
             repos: Vec::new(),
+            external_git: Default::default(),
         };
         crate::registry::add(&mut registry, "r", &root_text, 0).unwrap();
         crate::registry::save(&home.join("registry.json"), &registry).unwrap();
@@ -3906,6 +3908,7 @@ mod tests {
         let mut registry = crate::registry::Registry {
             version: 1,
             repos: Vec::new(),
+            external_git: Default::default(),
         };
         crate::registry::add(&mut registry, "r", &root_text, 0).unwrap();
         crate::registry::save(&home.join("registry.json"), &registry).unwrap();
@@ -3995,6 +3998,7 @@ mod tests {
         let mut registry = crate::registry::Registry {
             version: 1,
             repos: Vec::new(),
+            external_git: Default::default(),
         };
         crate::registry::add(&mut registry, "r", &root_text, 0).unwrap();
         crate::registry::save(&home.join("registry.json"), &registry).unwrap();

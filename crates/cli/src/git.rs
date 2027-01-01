@@ -6,8 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::changes::TempDir;
+use crate::changes::{Failure, TempDir};
 use crate::json::escape;
+use crate::{paths, registry};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GitInfo {
@@ -120,6 +121,170 @@ fn git_out(root: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
+/// Git data of `root` that lies outside it: the git directory, the common directory,
+/// alternate object stores, a work tree that is not `root`, and the targets of links in
+/// any of them. Sorted, without a location that another listed one contains. Left out is
+/// what the outside git directory itself ties to `root` (see `tied_to_root`).
+/// An error means the locations could not be established.
+pub fn external_locations(root: &Path) -> Result<Vec<String>, String> {
+    let Ok(claim) = std::fs::symlink_metadata(root.join(".git")) else {
+        return Ok(Vec::new());
+    };
+    let unreadable = || "git metadata unreadable (corrupt .git, or git not installed?)".to_string();
+    let real = |path: &Path| std::fs::canonicalize(path).map_err(|_| unreadable());
+    let root = real(root)?;
+    let printed = git_out(
+        &root,
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-common-dir",
+        ],
+    )
+    .ok_or_else(unreadable)?;
+    let lines: Vec<&str> = printed.lines().collect();
+    let [top, git_dir, common] = lines[..] else {
+        return Err(unreadable());
+    };
+    // `--git-common-dir` may be relative to the root.
+    let (top, git_dir, common) = (
+        real(Path::new(top))?,
+        real(Path::new(git_dir))?,
+        real(&root.join(common))?,
+    );
+    if claim.is_dir() && top != root {
+        // Git found the repository above a broken `.git`; `identity_using` refuses it.
+        return Err(unreadable());
+    }
+    let mut found = std::collections::BTreeSet::new();
+    let objects = common.join("objects");
+    // Usually one and the same directory.
+    let dirs = std::collections::BTreeSet::from([&git_dir, &common]);
+    for dir in &dirs {
+        for refs in ["refs", "reftable"] {
+            link_targets(&dir.join(refs), true, &mut found)?;
+        }
+    }
+    link_targets(&objects, true, &mut found)?;
+    if objects.join("info").join("alternates").exists() {
+        // Git lists the alternates of alternates too.
+        let listed = git_out(
+            &root,
+            &["-c", "core.quotePath=false", "count-objects", "-v"],
+        )
+        .ok_or_else(unreadable)?;
+        for line in listed.lines() {
+            if let Some(path) = line.strip_prefix("alternate: ") {
+                // A path git had to quote does not resolve, and is refused.
+                let store = real(&root.join(path))?;
+                link_targets(&store, true, &mut found)?;
+                found.insert(store);
+            }
+        }
+    }
+    // Added after the deep walks: `link_targets` takes a listed path for one it has walked.
+    for dir in dirs {
+        link_targets(dir, false, &mut found)?;
+    }
+    found.extend([top, git_dir.clone(), common.clone()]);
+    let tied = tied_to_root(&root, &git_dir, &common);
+    found.retain(|path| !path.starts_with(&root) && !(tied && path.starts_with(&common)));
+    // Sorted by component, so a directory comes right before what it contains.
+    let mut found: Vec<PathBuf> = found.into_iter().collect();
+    found.dedup_by(|path, before| path.starts_with(before));
+    found
+        .into_iter()
+        .map(|path| {
+            path.into_os_string()
+                .into_string()
+                .map_err(|_| unreadable())
+        })
+        .collect()
+}
+
+/// Whether an outside git directory names `root` as its own work tree: a linked worktree
+/// (`<common>/worktrees/<id>` whose `gitdir` file leads back to `root`) or a submodule
+/// (`core.worktree` is `root`). A back pointer inside `root` proves nothing.
+fn tied_to_root(root: &Path, git_dir: &Path, common: &Path) -> bool {
+    if git_dir.starts_with(root) {
+        return false;
+    }
+    let leads_to = |back: &str, to: &Path| {
+        std::fs::canonicalize(git_dir.join(back)).is_ok_and(|found| found == to)
+    };
+    if git_dir == common {
+        return git_out(root, &["config", "--local", "--get", "core.worktree"])
+            .is_some_and(|back| leads_to(&back, root));
+    }
+    git_dir.parent() == Some(common.join("worktrees").as_path())
+        && std::fs::read_to_string(git_dir.join("gitdir"))
+            .is_ok_and(|back| leads_to(back.trim_end(), &root.join(".git")))
+}
+
+/// Adds the target of every link in `dir`, and when `deep` also below it and below the
+/// folders it links to. An error names the path that could not be read. Links that lead
+/// nowhere are skipped, and so are hooks and LFS data, which Riltra never reads.
+fn link_targets(
+    dir: &Path,
+    deep: bool,
+    found: &mut std::collections::BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    use std::io::ErrorKind::NotFound;
+    let fail = |path: &Path, e| format!("git metadata unreadable: {}: {e}", path.display());
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == NotFound => return Ok(()),
+        Err(e) => return Err(fail(dir, e)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| fail(dir, e))?;
+        let kind = entry.file_type().map_err(|e| fail(&entry.path(), e))?;
+        if kind.is_symlink() {
+            if !deep && (entry.file_name() == "hooks" || entry.file_name() == "lfs") {
+                continue;
+            }
+            match std::fs::canonicalize(entry.path()) {
+                Ok(target) => {
+                    let linked_dir = deep && target.is_dir();
+                    // A target seen before was walked before, so a cycle ends here.
+                    if found.insert(target.clone()) && linked_dir {
+                        link_targets(&target, true, found)?;
+                    }
+                }
+                Err(e) if e.kind() == NotFound => {}
+                Err(e) => return Err(fail(&entry.path(), e)),
+            }
+        } else if deep && kind.is_dir() {
+            link_targets(&entry.path(), true, found)?;
+        }
+    }
+    Ok(())
+}
+
+/// The one gate before git reads `root`: every outside location must be approved in the
+/// registry. Only a root that has one reads the registry. The error says what to do.
+pub fn check_locations(root: &Path) -> Result<(), String> {
+    let found = external_locations(root)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    let allowed = registry::load(&paths::registry_path())
+        .ok()
+        .and_then(|reg| {
+            let root = canonical_str(root)?;
+            reg.external_git.get(&root).cloned()
+        });
+    if allowed.is_some_and(|allowed| found.iter().all(|path| allowed.contains(path))) {
+        return Ok(());
+    }
+    Err(format!(
+        "git data outside the repository root is not approved: {}. To let Riltra read it, run \
+         'riltra init' for this repository again with --allow-external-git",
+        found.join(", ")
+    ))
+}
+
 fn absent() -> GitInfo {
     GitInfo {
         present: false,
@@ -207,6 +372,9 @@ pub fn head_branch_using(
 
 /// The HEAD commit and branch read through the posture of `git_out`, as `fingerprint` reads them.
 pub fn head_branch(root: &Path) -> (Option<String>, Option<String>) {
+    if check_locations(root).is_err() {
+        return (None, None);
+    }
     head_branch_using(root, &git_out)
 }
 
@@ -267,7 +435,14 @@ pub fn fingerprint_using(root: &Path, run: &dyn Fn(&Path, &[&str]) -> Option<Str
     }
 }
 /// The fingerprint through the posture of `git_out`: what every command except `changes` uses.
+/// Git data that `check_locations` refuses is present and not valid.
 pub fn fingerprint(root: &Path) -> GitInfo {
+    if check_locations(root).is_err() {
+        return GitInfo {
+            present: true,
+            ..absent()
+        };
+    }
     fingerprint_using(root, &git_out)
 }
 
@@ -317,13 +492,16 @@ pub struct DiffGit {
 
 impl DiffGit {
     /// Reads the configured filter drivers (reading config runs nothing).
-    pub fn new(root: &Path) -> Result<DiffGit, String> {
-        let mut overrides = inert_overrides(root)?;
-        let private = TempDir::create().map_err(|failure| failure.message)?;
-        copy_index(root, &private.path().join("index"))?;
+    pub fn new(root: &Path) -> Result<DiffGit, Failure> {
+        check_locations(root).map_err(Failure::refused_git)?;
+        let failed = |e| Failure::new(3, e);
+        let mut overrides = inert_overrides(root).map_err(failed)?;
+        let private = TempDir::create()?;
+        copy_index(root, &private.path().join("index")).map_err(failed)?;
         // Writing even the private copy would run the repository's `post-index-change` hook.
         let hooks = private.path().join("hooks");
-        std::fs::create_dir(&hooks).map_err(|e| format!("cannot create a temp directory: {e}"))?;
+        std::fs::create_dir(&hooks)
+            .map_err(|e| failed(format!("cannot create a temp directory: {e}")))?;
         overrides.extend([
             ("diff.external".to_string(), String::new()),
             ("core.hooksPath".to_string(), hooks.display().to_string()),

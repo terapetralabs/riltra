@@ -97,12 +97,27 @@ pub(crate) fn load_rules_bound(root: &Path, bound: &BoundRoot) -> (Vec<String>, 
         Err(why) => return refused(&why),
     };
     let mut rules = Vec::new();
-    for line in text.lines() {
+    for (index, line) in text.lines().enumerate() {
         let rule = line.trim();
         if rule.is_empty() || rule.starts_with('#') || rule.starts_with('!') {
             continue;
         }
-        rules.push(rule.strip_prefix("./").unwrap_or(rule).to_string());
+        let rule = rule.strip_prefix("./").unwrap_or(rule);
+        // A walked path never starts with '/', and on Windows never holds a
+        // backslash (elsewhere it is a legal name character).
+        if rule.starts_with('/') {
+            return refused(&format!(
+                "line {} starts with '/'. Write the path from the repository root without it, for example 'gen/', and run the command again",
+                index + 1
+            ));
+        }
+        if cfg!(windows) && rule.contains('\\') {
+            return refused(&format!(
+                "line {} contains a backslash. Write the path with '/', for example 'src/gen/', and run the command again",
+                index + 1
+            ));
+        }
+        rules.push(rule.to_string());
     }
     let count = rules.len() as u32;
     (
@@ -338,6 +353,42 @@ mod tests {
         let problem = info.problem.unwrap_or_default();
         assert!(problem.contains("cannot be read ("), "{problem:?}");
         assert!(!problem.contains("ignore-denied"), "no path: {problem}");
+    }
+
+    #[test]
+    fn a_rule_that_starts_with_a_slash_is_a_problem() {
+        for (tag, text, line) in [
+            ("ignore-slash", "# c\n\n/vaultdir/\n", 3),
+            ("ignore-dot-slash", ".//vaultdir/\n", 1),
+            ("ignore-lone-slash", "/\n", 1),
+            ("ignore-first-bad", "gen/\n/a\n/b\n", 2),
+        ] {
+            let words = format!("'.riltraignore' cannot be applied: line {line} starts with '/'. Write the path from the repository root without it, for example 'gen/', and run the command again");
+            assert_problem(tag, text.as_bytes(), &words);
+        }
+    }
+
+    #[test]
+    fn a_backslash_rule_is_a_problem_on_windows_only() {
+        let text = b"vaultdir\\\n";
+        if cfg!(windows) {
+            assert_problem(
+                "ignore-backslash",
+                text,
+                "'.riltraignore' cannot be applied: line 1 contains a backslash. Write the path with '/', for example 'src/gen/', and run the command again",
+            );
+        } else {
+            let (rules, info) = load_bytes("ignore-backslash", text);
+            assert_eq!(rules, vec!["vaultdir\\".to_string()]);
+            assert_eq!(info.problem, None);
+        }
+    }
+
+    #[test]
+    fn comments_and_negations_may_hold_any_text() {
+        let (rules, info) = load_bytes("ignore-comment-text", b"# /x\n!/y\n# a\\ b\ngen/\n");
+        assert_eq!(rules, vec!["gen/".to_string()]);
+        assert_eq!(info.problem, None);
     }
 
     #[test]

@@ -282,6 +282,7 @@ vendor/
 - Blank lines and lines starting with `#` are skipped. A line starting with `!` is skipped too, because negation is not supported.
 - A line matches one exact path or, when it ends with `/`, that directory and everything under it.
 - Matching starts at the repository root and there are no wildcards, so `node_modules/` does not match `packages/app/node_modules/`; list each directory.
+- Write `gen/`, not `/gen/` or `gen\`. A rule that starts with `/`, and on Windows one with a backslash, is refused like a file that cannot be applied.
 - Re-run `riltra index` after changing the file.
 
 ## A snippet for your agent's instructions

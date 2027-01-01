@@ -893,6 +893,36 @@ fn unusable_ignore_file_refuses_scans_until_it_is_fixed() {
     assert!(out.contains("a.py"), "{out}");
 }
 
+#[test]
+fn an_ignore_rule_that_can_never_match_is_refused_until_it_is_rewritten() {
+    let h = home("ignore-never-matches");
+    let target = mkrepo(&h, "work");
+    std::fs::write(target.join("a.py"), "def qzxshown():\n    return 1\n").unwrap();
+    std::fs::create_dir_all(target.join("vaultdir")).unwrap();
+    std::fs::write(
+        target.join("vaultdir/s.py"),
+        "def qzxhidden():\n    return 2\n",
+    )
+    .unwrap();
+    std::fs::write(target.join(".riltraignore"), "/vaultdir/\n").unwrap();
+    assert_eq!(run(&h, &["init", "--repo", target.to_str().unwrap()]).0, 0);
+
+    let (code, out, err) = run(&h, &["index", "--repo", "work"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(err.contains("line 1 starts with '/'"), "{err}");
+    assert!(err.contains("for example 'gen/'"), "{err}");
+
+    std::fs::write(target.join(".riltraignore"), "vaultdir/\n").unwrap();
+    let (code, _, err) = run(&h, &["index", "--repo", "work"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(&h, &["grep", "--repo", "work", "--pattern", "qzxhidden"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!out.contains("s.py"), "{out}");
+    let (code, out, err) = run(&h, &["grep", "--repo", "work", "--pattern", "qzxshown"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("a.py"), "{out}");
+}
+
 /// `run` with a 60 s limit, so a walk or read that never ends fails the test.
 /// Output goes to files in `home`, so a full pipe cannot stall the child.
 fn run_within_60s(home: &Path, args: &[&str]) -> (i32, String, String) {

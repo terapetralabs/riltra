@@ -85,7 +85,7 @@ fn occurrences_json(list: &store::OccurrenceList, offset: usize) -> String {
         list.field_declarations,
         list.symbol_declarations,
         list.total,
-        offset + items.len() < list.total,
+        offset.saturating_add(items.len()) < list.total,
         items.join(",")
     )
 }
@@ -3722,6 +3722,7 @@ mod tests {
         let ig = ignore::IgnoreInfo {
             file_present: false,
             rules: 0,
+            problem: None,
         };
         assert_eq!(
             repo_status_json("de\"mo", "C:\\repo", &g, &ig),

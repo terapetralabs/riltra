@@ -69,7 +69,7 @@ pub struct Freshness {
 /// ignore rules, size policy, parser and grammar versions.
 pub fn config_fingerprint(root: &Path) -> String {
     let (rules, info) = crate::ignore::load_rules(root);
-    let material = format!(
+    let mut material = format!(
         "rules={}|file={}|maxbytes={}|parser={}|grammars={}",
         rules.join("\n"),
         info.file_present,
@@ -77,6 +77,11 @@ pub fn config_fingerprint(root: &Path) -> String {
         store::PARSER_VERSION,
         store::grammar_versions()
     );
+    // Added only when present, so every other repository keeps its fingerprint.
+    if let Some(problem) = info.problem {
+        material.push_str("|problem=");
+        material.push_str(&problem);
+    }
     store::content_digest(material.as_bytes())
 }
 
@@ -6033,6 +6038,16 @@ mod tests {
         build(&home, "r", &repo, true).unwrap();
         FileLock::try_acquire(&store::lock_path(&home, "r"), "index-busy:")
             .expect("every build releases the writer lock on return");
+    }
+
+    #[test]
+    fn config_fingerprint_tells_an_unusable_ignore_file_from_one_without_rules() {
+        // Both are present with no rules; only the problem differs.
+        let dir = tmpdir("idx-fp-problem");
+        std::fs::write(dir.join(".riltraignore"), "# only a comment\n").unwrap();
+        let usable = config_fingerprint(&dir);
+        std::fs::write(dir.join(".riltraignore"), b"# caf\xe9\n").unwrap();
+        assert_ne!(usable, config_fingerprint(&dir));
     }
 
     #[test]

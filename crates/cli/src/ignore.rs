@@ -4,12 +4,18 @@
 
 use std::path::Path;
 
+use crate::json;
 use crate::paths::{contains, BoundRoot};
+use crate::scan::MAX_FILE_BYTES;
+
+/// Every `IgnoreInfo::problem` starts with this.
+pub(crate) const PROBLEM_PREFIX: &str = "'.riltraignore' cannot be applied: ";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IgnoreInfo {
     pub file_present: bool,
     pub rules: u32,
+    pub problem: Option<String>,
 }
 
 pub fn load_rules(root: &Path) -> (Vec<String>, IgnoreInfo) {
@@ -29,43 +35,89 @@ fn absent() -> (Vec<String>, IgnoreInfo) {
         IgnoreInfo {
             file_present: false,
             rules: 0,
+            problem: None,
         },
     )
 }
 
-pub(crate) fn load_rules_bound(root: &Path, bound: &BoundRoot) -> (Vec<String>, IgnoreInfo) {
-    use std::io::Read;
+/// One text for "outside" and "missing", so it does not tell whether an outside
+/// file exists.
+const LINK_OUT: &str = "it is a link that leads outside the repository or to a missing file. Replace it with a regular file and run the command again";
 
-    // Never follow the ignore file outside the root it belongs to: resolve it
-    // once and require containment (symlink/junction retarget). An escaped
-    // ignore file reads as absent — conservative, no ignores applied.
+/// The file is there but cannot be applied.
+fn refused(why: &str) -> (Vec<String>, IgnoreInfo) {
+    let info = IgnoreInfo {
+        file_present: true,
+        rules: 0,
+        problem: Some(format!("{PROBLEM_PREFIX}{why}")),
+    };
+    (Vec::new(), info)
+}
+
+/// Names the error kind only, never a path.
+fn cannot_be_read(e: &std::io::Error) -> String {
+    format!(
+        "it cannot be read ({}). Make it a regular file that you can read and run the command again",
+        e.kind()
+    )
+}
+
+pub(crate) fn load_rules_bound(root: &Path, bound: &BoundRoot) -> (Vec<String>, IgnoreInfo) {
+    // No `absent()` below may stand for a file that is there: its rules would be
+    // dropped without a word. Without a root there is also no walk.
     let canon_root = match root.canonicalize() {
         Ok(c) => c,
         Err(_) => return absent(),
     };
-    let canon_file = match root.join(".riltraignore").canonicalize() {
+    // Never follow the ignore file outside the root it belongs to (symlink or
+    // junction): resolve it once and require containment.
+    let path = root.join(".riltraignore");
+    let canon_file = match path.canonicalize() {
         Ok(c) if contains(&canon_root, &c) => c,
-        _ => return absent(),
+        Ok(_) => return refused(LINK_OUT),
+        // Nothing by that name, or a link whose target is missing.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return match path.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => absent(),
+                Err(e) => refused(&cannot_be_read(&e)),
+                Ok(_) => refused(LINK_OUT),
+            }
+        }
+        // Denied access fails here too; it must not pass for "no file".
+        Err(e) => return refused(&cannot_be_read(&e)),
     };
     let relative = match canon_file.strip_prefix(&canon_root) {
         Ok(path) => path,
-        Err(_) => return absent(),
+        Err(_) => return refused(LINK_OUT),
     };
-    let mut file = match bound.open_file(relative) {
-        Ok(file) => file,
-        Err(_) => return absent(),
+    // A file that is there but cannot be applied must refuse, never be dropped:
+    // its rules keep paths out of the index.
+    let text = match read_text(bound, relative) {
+        Ok(text) => text,
+        Err(why) => return refused(&why),
     };
-    let mut text = String::new();
-    if file.read_to_string(&mut text).is_err() {
-        return absent();
-    }
     let mut rules = Vec::new();
-    for line in text.lines() {
+    for (index, line) in text.lines().enumerate() {
         let rule = line.trim();
         if rule.is_empty() || rule.starts_with('#') || rule.starts_with('!') {
             continue;
         }
-        rules.push(rule.strip_prefix("./").unwrap_or(rule).to_string());
+        let rule = rule.strip_prefix("./").unwrap_or(rule);
+        // A walked path never starts with '/' and never holds a backslash,
+        // because the walk writes it as '/'.
+        if rule.starts_with('/') {
+            return refused(&format!(
+                "line {} starts with '/'. Write the path from the repository root without it, for example 'gen/', and run the command again",
+                index + 1
+            ));
+        }
+        if rule.contains('\\') {
+            return refused(&format!(
+                "line {} contains a backslash. Write the path with '/', for example 'src/gen/', and run the command again",
+                index + 1
+            ));
+        }
+        rules.push(rule.to_string());
     }
     let count = rules.len() as u32;
     (
@@ -73,8 +125,51 @@ pub(crate) fn load_rules_bound(root: &Path, bound: &BoundRoot) -> (Vec<String>, 
         IgnoreInfo {
             file_present: true,
             rules: count,
+            problem: None,
         },
     )
+}
+
+/// The file's text, or why it cannot be applied. No path in the reason.
+fn read_text(bound: &BoundRoot, relative: &Path) -> Result<String, String> {
+    use std::io::Read;
+
+    let mut bytes = Vec::new();
+    bound
+        .open_file(relative)
+        .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|e| cannot_be_read(&e))?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(format!(
+            "it is larger than {MAX_FILE_BYTES} bytes. Shorten it, for example with directory rules such as 'gen/', and run the command again"
+        ));
+    }
+    // NUL is never part of a path: it means UTF-32, or UTF-16 without its mark.
+    decode(&bytes).filter(|t| !t.contains('\0')).ok_or_else(|| {
+        "it is not UTF-8 or UTF-16 text, or it contains a NUL character. Save it as plain UTF-8 text and run the command again"
+            .to_string()
+    })
+}
+
+/// UTF-8 with or without a byte-order mark, or UTF-16 with one.
+fn decode(bytes: &[u8]) -> Option<String> {
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => {
+            let rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+            String::from_utf8(rest.to_vec()).ok()
+        }
+    }
+}
+
+fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
+    let (pairs, odd) = bytes.as_chunks::<2>();
+    if !odd.is_empty() {
+        return None;
+    }
+    let units: Vec<u16> = pairs.iter().map(|&pair| unit(pair)).collect();
+    String::from_utf16(&units).ok()
 }
 
 /// Exact match, or dir-prefix match for rules ending in `/`.
@@ -94,8 +189,13 @@ pub fn is_ignored(rules: &[String], rel: &str) -> bool {
 }
 
 pub fn ignore_json(info: &IgnoreInfo) -> String {
+    let problem = info
+        .problem
+        .as_ref()
+        .map(|p| format!(",\"problem\":\"{}\"", json::escape(p)))
+        .unwrap_or_default();
     format!(
-        "{{\"file\":{},\"rules\":{}}}",
+        "{{\"file\":{},\"rules\":{}{problem}}}",
         info.file_present, info.rules
     )
 }
@@ -125,6 +225,165 @@ mod tests {
         assert!(is_ignored(&rules, "gen/a"));
     }
 
+    fn load_bytes(tag: &str, bytes: &[u8]) -> (Vec<String>, super::IgnoreInfo) {
+        let dir = tmpdir(tag);
+        std::fs::write(dir.join(".riltraignore"), bytes).unwrap();
+        load_rules(&dir)
+    }
+
+    #[test]
+    fn bom_and_utf16_files_apply_their_rules() {
+        let text = "vaultdir/\n";
+        let utf8 = [b"\xef\xbb\xbf".as_slice(), text.as_bytes()].concat();
+        let mut le = vec![0xff, 0xfe];
+        le.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        let mut be = vec![0xfe, 0xff];
+        be.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+        for (tag, bytes) in [("ignore-bom8", utf8), ("ignore-le", le), ("ignore-be", be)] {
+            let (rules, info) = load_bytes(tag, &bytes);
+            assert!(is_ignored(&rules, "vaultdir/s.py"), "{tag}: {rules:?}");
+            assert_eq!(info.rules, 1, "{tag}");
+            assert_eq!(info.problem, None, "{tag}");
+        }
+    }
+
+    fn assert_problem(tag: &str, bytes: &[u8], words: &str) {
+        let (rules, info) = load_bytes(tag, bytes);
+        assert!(info.file_present, "{tag}: not absent");
+        assert_eq!(info.rules, 0, "{tag}");
+        assert!(rules.is_empty(), "{tag}");
+        let problem = info.problem.clone().unwrap_or_default();
+        assert!(problem.contains(words), "{tag}: {problem:?}");
+        assert!(
+            ignore_json(&info).starts_with("{\"file\":true,\"rules\":0,\"problem\":\""),
+            "{tag}: {}",
+            ignore_json(&info)
+        );
+    }
+
+    #[test]
+    fn undecodable_file_is_a_problem_not_absent() {
+        assert_problem(
+            "ignore-latin1",
+            b"# caf\xe9\nvaultdir/\n",
+            "or it contains a NUL character. Save it as plain UTF-8 text",
+        );
+        // UTF-16 without a byte-order mark is valid UTF-8 full of NULs.
+        assert_problem(
+            "ignore-nul",
+            b"v\0/\0\n\0",
+            "or it contains a NUL character. Save it as plain UTF-8 text",
+        );
+    }
+
+    #[test]
+    fn odd_length_utf16_is_a_problem() {
+        assert_problem(
+            "ignore-odd",
+            b"\xff\xfev\0x",
+            "or it contains a NUL character. Save it as plain UTF-8 text",
+        );
+    }
+
+    #[test]
+    fn oversized_file_is_a_problem() {
+        let big = vec![b'a'; crate::scan::MAX_FILE_BYTES as usize + 1];
+        assert_problem("ignore-big", &big, "larger than 1048576 bytes");
+    }
+
+    #[test]
+    fn unreadable_ignore_path_is_a_problem() {
+        // A directory under that name exists but cannot be read, on every OS.
+        let dir = tmpdir("ignore-dir");
+        std::fs::create_dir(dir.join(".riltraignore")).unwrap();
+        let (_, info) = load_rules(&dir);
+        let problem = info.problem.unwrap_or_default();
+        assert!(info.file_present);
+        assert!(problem.contains("cannot be read ("), "{problem:?}");
+        assert!(
+            problem.contains("Make it a regular file that you can read"),
+            "{problem:?}"
+        );
+        assert!(!problem.contains("ignore-dir"), "no path: {problem}");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_resolved_for_lack_of_access_is_a_problem() {
+        let dir = tmpdir("ignore-denied");
+        let file = dir.join(".riltraignore");
+        #[cfg(windows)]
+        let icacls = |args: &[&str]| {
+            let done = std::process::Command::new("icacls")
+                .arg(&file)
+                .args(args)
+                .output()
+                .expect("run icacls");
+            assert!(done.status.success(), "icacls {args:?}");
+        };
+        #[cfg(windows)]
+        {
+            std::fs::write(&file, "vaultdir/\n").unwrap();
+            icacls(&["/deny", "*S-1-1-0:(R)"]);
+        }
+        // A link into a directory without search permission.
+        #[cfg(unix)]
+        let locked = {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.join("locked");
+            std::fs::create_dir(&locked).unwrap();
+            std::fs::write(locked.join("rules"), "vaultdir/\n").unwrap();
+            std::os::unix::fs::symlink(locked.join("rules"), &file).unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            locked
+        };
+        let denied = std::fs::File::open(&file).is_err();
+        let (_, info) = load_rules(&dir);
+        // Restore before asserting, so the directory can be removed.
+        #[cfg(windows)]
+        icacls(&["/reset"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        if !denied {
+            return; // A privileged user (root) is not refused.
+        }
+        assert!(info.file_present, "not absent");
+        let problem = info.problem.unwrap_or_default();
+        assert!(problem.contains("cannot be read ("), "{problem:?}");
+        assert!(!problem.contains("ignore-denied"), "no path: {problem}");
+    }
+
+    #[test]
+    fn a_rule_that_starts_with_a_slash_is_a_problem() {
+        for (tag, text, line) in [
+            ("ignore-slash", "# c\n\n/vaultdir/\n", 3),
+            ("ignore-dot-slash", ".//vaultdir/\n", 1),
+            ("ignore-lone-slash", "/\n", 1),
+            ("ignore-first-bad", "gen/\n/a\n/b\n", 2),
+        ] {
+            let words = format!("'.riltraignore' cannot be applied: line {line} starts with '/'. Write the path from the repository root without it, for example 'gen/', and run the command again");
+            assert_problem(tag, text.as_bytes(), &words);
+        }
+    }
+
+    #[test]
+    fn a_backslash_rule_is_a_problem() {
+        assert_problem(
+            "ignore-backslash",
+            b"vaultdir\\\n",
+            "'.riltraignore' cannot be applied: line 1 contains a backslash. Write the path with '/', for example 'src/gen/', and run the command again",
+        );
+    }
+
+    #[test]
+    fn comments_and_negations_may_hold_any_text() {
+        let (rules, info) = load_bytes("ignore-comment-text", b"# /x\n!/y\n# a\\ b\ngen/\n");
+        assert_eq!(rules, vec!["gen/".to_string()]);
+        assert_eq!(info.problem, None);
+    }
+
     #[test]
     fn missing_file_reports_absent_with_zero_rules() {
         let dir = tmpdir("ignore-missing");
@@ -136,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn ignore_symlink_outside_root_is_not_followed() {
+    fn ignore_symlink_outside_root_is_refused_not_followed() {
         let dir = tmpdir("ignore-outside");
         let outside = tmpdir("ignore-outside-target");
         std::fs::write(outside.join("rules.txt"), "secret-rule\n").unwrap();
@@ -148,16 +407,11 @@ mod tests {
         if !made {
             return; // Privilege skip on Windows; unix runs unprivileged (see CI).
         }
-        let (rules, info) = load_rules(&dir);
-        assert!(
-            !info.file_present,
-            "escaped ignore file must read as absent"
-        );
-        assert!(rules.is_empty());
+        assert_link_refused(&dir);
     }
 
     #[test]
-    fn ignore_symlink_retarget_outside_is_not_followed() {
+    fn ignore_symlink_retarget_outside_is_refused_not_followed() {
         let dir = tmpdir("ignore-retarget");
         let outside = tmpdir("ignore-retarget-target");
         let inside = dir.join("real-rules");
@@ -190,9 +444,54 @@ mod tests {
             made,
             "retarget link creation must succeed where the first one did"
         );
-        let (rules, info) = load_rules(&dir);
-        assert!(!info.file_present, "retargeted escape must read as absent");
-        assert!(rules.is_empty());
+        assert_link_refused(&dir);
+    }
+
+    const LINK_PROBLEM: &str = "'.riltraignore' cannot be applied: it is a link that leads outside the repository or to a missing file. Replace it with a regular file and run the command again";
+
+    /// The exact text, and no rule: nothing behind the link was read or named.
+    fn assert_link_refused(dir: &std::path::Path) {
+        let (rules, info) = load_rules(dir);
+        assert!(info.file_present, "not absent");
+        assert!(rules.is_empty(), "{rules:?}");
+        assert_eq!(info.rules, 0);
+        assert_eq!(info.problem.as_deref(), Some(LINK_PROBLEM));
+    }
+
+    /// A directory link: a junction on Windows (no elevation, so a failure is a
+    /// real failure), a symlink elsewhere.
+    fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).expect("symlink");
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .expect("run mklink");
+            assert!(made.status.success(), "mklink /J: {made:?}");
+        }
+    }
+
+    #[test]
+    fn ignore_directory_link_outside_root_is_refused() {
+        let dir = tmpdir("ignore-junction");
+        let outside = tmpdir("ignore-junction-target");
+        std::fs::write(outside.join("rules.txt"), "secret-rule\n").unwrap();
+        link_dir(&outside, &dir.join(".riltraignore"));
+        assert_link_refused(&dir);
+    }
+
+    #[test]
+    fn dangling_ignore_link_is_refused() {
+        let dir = tmpdir("ignore-dangling");
+        let target = dir.join("gone");
+        std::fs::create_dir(&target).unwrap();
+        link_dir(&target, &dir.join(".riltraignore"));
+        std::fs::remove_dir(&target).unwrap();
+        assert_link_refused(&dir);
     }
 
     #[test]

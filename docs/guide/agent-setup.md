@@ -269,7 +269,7 @@ The `expansion` keys appear in this order: `status`, `reasons`, `limits` (`seeds
 
 ## Excluding paths
 
-Put a `.riltraignore` file in the repository root to keep generated or vendored directories out of the index.
+Put a `.riltraignore` file in the repository root to keep generated or vendored directories out of the index. Save it as UTF-8 (UTF-16 with a byte-order mark also works); a file that cannot be applied (for example over 1 MiB, or a link that leads out of the repository) stops `index`, `scan`, `grep`, `docs scan`, `callers`, `callees`, `trace`, `impact`, `context`, `packet` and `semantic setup` with a message. `scan --path` and `docs scan --path` do not apply ignore rules. Until a rebuild succeeds, `search`, `query` and other answers from an index built earlier can still include the excluded paths.
 
 ```text
 # One repository-relative path per line.
@@ -282,6 +282,7 @@ vendor/
 - Blank lines and lines starting with `#` are skipped. A line starting with `!` is skipped too, because negation is not supported.
 - A line matches one exact path or, when it ends with `/`, that directory and everything under it.
 - Matching starts at the repository root and there are no wildcards, so `node_modules/` does not match `packages/app/node_modules/`; list each directory.
+- Write `gen/`, not `/gen/` or `gen\`. A rule that starts with `/` or contains a backslash is refused like a file that cannot be applied.
 - Re-run `riltra index` after changing the file.
 
 ## A snippet for your agent's instructions

@@ -4,6 +4,29 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Security
+
+- A `.riltraignore` saved as UTF-16 was ignored as a whole without a message,
+  and in one saved as UTF-8 with a byte-order mark the first rule was ignored,
+  so paths it excludes were indexed. UTF-16 with a byte-order mark and UTF-8
+  with one now apply; UTF-16 without a mark is refused as not text. An ignore
+  file that cannot be applied for any other reason, such as one over 1 MiB or a
+  link that leads out of the repository, now stops `index`, `scan`, `grep`,
+  `docs scan`, `callers`, `callees`, `trace`, `impact`, `context`, `packet` and
+  `semantic setup` with a message. `scan --path` and `docs scan --path` do not
+  apply ignore rules. After the update, rebuild the index with
+  `riltra index --repo <name>`. Until that rebuild succeeds, `search`, `query`
+  and other answers from an index built earlier can still include the excluded
+  paths.
+- A rule in `.riltraignore` that starts with `/` or contains a backslash never
+  matched, so the paths it names were indexed. Such a file is now refused with
+  the line number; write the rule as `gen/`.
+
+### Fixed
+
+- `search --occurrences`, and `riltra_code_search` with `occurrences`, returned
+  the first page again for an offset of 2^63 or more. Such a page is now empty.
+
 ## [0.9.0] - 2027-01-02
 
 The date is the publication target.

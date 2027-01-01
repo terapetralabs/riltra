@@ -82,8 +82,10 @@ pub fn run_checks(
         ),
         check(
             "ignore-file",
-            true,
-            if ignore.file_present {
+            ignore.problem.is_none(),
+            if let Some(problem) = &ignore.problem {
+                problem.clone()
+            } else if ignore.file_present {
                 format!("{} rule(s) loaded from .riltraignore", ignore.rules)
             } else {
                 "no .riltraignore".to_string()
@@ -190,6 +192,7 @@ mod tests {
         IgnoreInfo {
             file_present: false,
             rules: 0,
+            problem: None,
         }
     }
 

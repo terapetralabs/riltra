@@ -5,7 +5,13 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
+#[path = "common/timed.rs"]
+mod timed;
+use timed::riltra_within;
+
+const LIMIT: Duration = Duration::from_secs(60);
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn home(tag: &str) -> PathBuf {
@@ -587,7 +593,7 @@ fn status_and_doctor_never_run_fsmonitor() {
 }
 
 #[test]
-fn status_ignores_symlinked_ignore_outside_root() {
+fn status_refuses_symlinked_ignore_outside_root() {
     let h = home("ignore-link");
     let target = mkrepo(&h, "work");
     let outside = mkrepo(&h, "outside");
@@ -603,7 +609,10 @@ fn status_ignores_symlinked_ignore_outside_root() {
     assert_eq!(run(&h, &["init", "--repo", target.to_str().unwrap()]).0, 0);
     let (code, out, _) = run(&h, &["repo", "status", "--repo", "work"]);
     assert_eq!(code, 0);
-    assert!(out.contains("\"ignore\":{\"file\":false,\"rules\":0}"));
+    assert!(out.contains(
+        "\"ignore\":{\"file\":true,\"rules\":0,\"problem\":\"'.riltraignore' cannot be applied: it is a link that leads outside"
+    ));
+    assert!(!out.contains("zzz"), "{out}");
 }
 
 /// Index JSON carries wall-clock `timings_ms`, which differ between runs.
@@ -845,4 +854,264 @@ fn parallel_init_keeps_every_registration() {
             "round {round}: {list}"
         );
     }
+}
+
+#[test]
+fn unusable_ignore_file_refuses_scans_until_it_is_fixed() {
+    let h = home("ignore-unusable");
+    let target = mkrepo(&h, "work");
+    std::fs::write(target.join("a.py"), "def qzxshown():\n    return 1\n").unwrap();
+    std::fs::create_dir_all(target.join("vaultdir")).unwrap();
+    std::fs::write(
+        target.join("vaultdir/s.py"),
+        "def qzxhidden():\n    return 2\n",
+    )
+    .unwrap();
+    std::fs::write(target.join(".riltraignore"), b"# caf\xe9\nvaultdir/\n").unwrap();
+    assert_eq!(run(&h, &["init", "--repo", target.to_str().unwrap()]).0, 0);
+
+    for args in [
+        &["index", "--repo", "work"][..],
+        &["scan", "--repo", "work"][..],
+        &["grep", "--repo", "work", "--pattern", "qzxhidden"][..],
+        &["docs", "scan", "--repo", "work"][..],
+    ] {
+        let (code, out, err) = run(&h, args);
+        assert_eq!(code, 3, "{args:?}: {out}{err}");
+        assert!(
+            err.contains("Save it as plain UTF-8 text"),
+            "{args:?}: {err}"
+        );
+        assert!(!out.contains("s.py"), "{args:?}: {out}");
+    }
+    let (code, out, _) = run(&h, &["doctor", "--repo", "work"]);
+    assert_eq!(code, 3, "{out}");
+    assert!(out.contains("'.riltraignore' cannot be applied"), "{out}");
+
+    std::fs::write(target.join(".riltraignore"), "# caf\u{e9}\nvaultdir/\n").unwrap();
+    let (code, _, err) = run(&h, &["index", "--repo", "work"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(&h, &["grep", "--repo", "work", "--pattern", "qzxhidden"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!out.contains("s.py"), "{out}");
+    let (code, out, err) = run(&h, &["grep", "--repo", "work", "--pattern", "qzxshown"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("a.py"), "{out}");
+}
+
+#[test]
+fn an_ignore_rule_that_can_never_match_is_refused_until_it_is_rewritten() {
+    let h = home("ignore-never-matches");
+    let target = mkrepo(&h, "work");
+    std::fs::write(target.join("a.py"), "def qzxshown():\n    return 1\n").unwrap();
+    std::fs::create_dir_all(target.join("vaultdir")).unwrap();
+    std::fs::write(
+        target.join("vaultdir/s.py"),
+        "def qzxhidden():\n    return 2\n",
+    )
+    .unwrap();
+    std::fs::write(target.join(".riltraignore"), "/vaultdir/\n").unwrap();
+    assert_eq!(run(&h, &["init", "--repo", target.to_str().unwrap()]).0, 0);
+
+    let (code, out, err) = run(&h, &["index", "--repo", "work"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(err.contains("line 1 starts with '/'"), "{err}");
+    assert!(err.contains("for example 'gen/'"), "{err}");
+
+    std::fs::write(target.join(".riltraignore"), "vaultdir/\n").unwrap();
+    let (code, _, err) = run(&h, &["index", "--repo", "work"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(&h, &["grep", "--repo", "work", "--pattern", "qzxhidden"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!out.contains("s.py"), "{out}");
+    let (code, out, err) = run(&h, &["grep", "--repo", "work", "--pattern", "qzxshown"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("a.py"), "{out}");
+}
+
+#[test]
+fn a_directory_link_to_its_own_ancestor_does_not_loop() {
+    let h = home("link-cycle");
+    let repo = mkrepo(&h, "work");
+    std::fs::write(repo.join("a.py"), "def qzxonce():\n    return 1\n").unwrap();
+    std::fs::write(repo.join("README.md"), "# Qzxtitle\n").unwrap();
+    std::fs::create_dir(repo.join("sub")).unwrap();
+    let link = repo.join("sub").join("loop");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&repo, &link).expect("symlink");
+    #[cfg(windows)]
+    {
+        // mklink /J needs no elevation, so failure here is a real failure.
+        let mk = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&repo)
+            .output()
+            .expect("run mklink");
+        assert!(
+            mk.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&mk.stderr)
+        );
+    }
+    assert_eq!(
+        link.canonicalize().unwrap(),
+        repo.canonicalize().unwrap(),
+        "control: the link must lead back to the root"
+    );
+    assert_eq!(run(&h, &["init", "--repo", repo.to_str().unwrap()]).0, 0);
+
+    let ok = |args: &[&str]| {
+        let (code, out, err) = riltra_within(LIMIT, &h, args);
+        assert_eq!(code, 0, "{args:?}: {out}{err}");
+        assert!(!out.contains("loop/"), "{args:?}: {out}");
+        out
+    };
+    // Reads through a link are refused, so only the walk counts show a followed link.
+    let out = ok(&["index", "--repo", "work"]);
+    assert!(out.contains("\"discovered\":3,\"processed\":1,"), "{out}");
+    assert!(out.contains("\"skipped_unreadable\":0,"), "{out}");
+    let out = ok(&["search", "--repo", "work", "--symbol", "qzxonce"]);
+    assert!(out.contains("\"total\":1"), "{out}");
+    let out = ok(&["scan", "--repo", "work"]);
+    assert_eq!(out.matches("\"path\":\"a.py\"").count(), 1, "{out}");
+    assert!(
+        out.contains(
+            "{\"path\":\"sub/loop\",\"status\":\"skipped\",\"reason\":\"symlink-not-followed\"}"
+        ),
+        "{out}"
+    );
+    let out = ok(&["grep", "--repo", "work", "--pattern", "def qzxonce"]);
+    assert_eq!(out.matches("\"a.py\"").count(), 1, "{out}");
+    let out = ok(&["docs", "scan", "--repo", "work"]);
+    assert_eq!(out.matches("\"path\":\"README.md\"").count(), 1, "{out}");
+
+    // The link goes first, so that nothing is deleted through it.
+    #[cfg(windows)]
+    std::fs::remove_dir(&link).unwrap();
+    #[cfg(unix)]
+    std::fs::remove_file(&link).unwrap();
+    std::fs::remove_dir_all(&h).unwrap();
+}
+
+#[test]
+fn over_cap_and_non_utf8_sources_are_counted_and_skipped() {
+    let h = home("damaged-source");
+    let repo = mkrepo(&h, "work");
+    std::fs::write(repo.join("a.py"), "def qzxgood():\n    return 1\n").unwrap();
+    // One byte over the 1 MiB cap, and otherwise valid Python.
+    let mut big = b"def qzxbig():\n    return 2\n#".to_vec();
+    big.resize(1024 * 1024 + 1, b'x');
+    std::fs::write(repo.join("big.py"), big).unwrap();
+    // Latin-1 with no NUL byte, so only the UTF-8 check can refuse it.
+    std::fs::write(
+        repo.join("latin.py"),
+        b"# caf\xe9\ndef qzxlatin():\n    return 3\n",
+    )
+    .unwrap();
+    assert_eq!(run(&h, &["init", "--repo", repo.to_str().unwrap()]).0, 0);
+
+    let (code, out, err) = riltra_within(LIMIT, &h, &["scan", "--repo", "work"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"processed\":1,"), "{out}");
+    assert!(out.contains("\"skipped_large\":1,"), "{out}");
+    assert!(out.contains("\"skipped_binary\":1,"), "{out}");
+
+    let (code, out, err) = riltra_within(LIMIT, &h, &["index", "--repo", "work"]);
+    assert_eq!(code, 0, "{out}{err}");
+    for (symbol, total) in [("qzxgood", 1), ("qzxbig", 0), ("qzxlatin", 0)] {
+        let (code, out, err) =
+            riltra_within(LIMIT, &h, &["search", "--repo", "work", "--symbol", symbol]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains(&format!("\"total\":{total},")), "{out}");
+    }
+}
+
+/// `search` takes any offset; the graph queries stop at `i64::MAX - 1000`.
+#[test]
+fn the_largest_accepted_offset_answers_an_empty_page() {
+    let h = home("max-offset");
+    let repo = mkrepo(&h, "work");
+    std::fs::write(
+        repo.join("a.py"),
+        "def qzxcallee():\n    pass\n\ndef caller():\n    qzxcallee()\n",
+    )
+    .unwrap();
+    // Two member accesses, the rows of `search --occurrences`.
+    std::fs::write(
+        repo.join("o.h"),
+        "class O {\n public:\n  double qzxm = 1.0;\n};\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("u.cc"),
+        "#include \"o.h\"\ndouble f(O& o) {\n  return o.qzxm + o.qzxm;\n}\n",
+    )
+    .unwrap();
+    assert_eq!(run(&h, &["init", "--repo", repo.to_str().unwrap()]).0, 0);
+    assert_eq!(run(&h, &["index", "--repo", "work"]).0, 0);
+
+    let occurrences = |offset: &str| {
+        let args = [
+            "search",
+            "--repo",
+            "work",
+            "--symbol",
+            "qzxm",
+            "--occurrences",
+            "--offset",
+            offset,
+        ];
+        let (code, out, err) = riltra_within(LIMIT, &h, &args);
+        assert_eq!(code, 0, "{offset}: {err}");
+        out
+    };
+    let out = occurrences("0");
+    assert!(
+        out.contains("\"total\":2,\"truncated\":false,\"items\":[{"),
+        "{out}"
+    );
+    // 2^63 and the largest value the parser accepts.
+    for offset in ["9223372036854775808", "18446744073709551615"] {
+        let out = occurrences(offset);
+        assert!(
+            out.contains("\"total\":2,\"truncated\":false,\"items\":[]"),
+            "{offset}: {out}"
+        );
+    }
+
+    let search = |offset: &str| {
+        let args = [
+            "search",
+            "--repo",
+            "work",
+            "--symbol",
+            "qzxcallee",
+            "--offset",
+            offset,
+        ];
+        let (code, out, err) = riltra_within(LIMIT, &h, &args);
+        assert_eq!(code, 0, "{err}");
+        out
+    };
+    assert!(search("0").contains("\"results\":[{"));
+    let out = search(&u64::MAX.to_string());
+    assert!(out.contains("\"results\":[]"), "{out}");
+
+    let callers = |offset: &str| {
+        let args = [
+            "callers", "--repo", "work", "--path", "a.py", "--line", "1", "--col", "5", "--offset",
+            offset,
+        ];
+        riltra_within(LIMIT, &h, &args)
+    };
+    let (code, out, err) = callers("0");
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"edges\":[{"), "{out}");
+    let (code, out, err) = callers("9223372036854774807");
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"edges\":[]"), "{out}");
+    let (code, out, err) = callers("9223372036854774808");
+    assert_eq!(code, 2, "{out}");
+    assert!(err.contains("--offset exceeds supported range"), "{err}");
 }

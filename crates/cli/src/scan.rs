@@ -66,7 +66,10 @@ pub(crate) fn plan_walk_bound(
     canon_root: &Path,
     bound: &BoundRoot,
 ) -> Result<(Vec<PlannedFile>, DirSkips), String> {
-    let (rules, _) = load_rules_bound(canon_root, bound);
+    let (rules, info) = load_rules_bound(canon_root, bound);
+    if let Some(problem) = info.problem {
+        return Err(problem);
+    }
     let mut plan = Vec::new();
     let mut skips = DirSkips::default();
     walk_plan(bound, canon_root, "", &rules, &mut plan, &mut skips);
@@ -478,6 +481,23 @@ mod tests {
         assert!(escaped.ensure_complete().is_err());
     }
     use crate::testutil::tmpdir;
+
+    /// Why a backslash rule is refused: the walk writes such a name with '/'.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_named_with_a_backslash_is_excluded_by_its_slash_rule() {
+        let dir = tmpdir("scan-backslash-name");
+        std::fs::create_dir_all(dir.join("vault\\x")).unwrap();
+        std::fs::write(dir.join("vault\\x/s.py"), "x = 1\n").unwrap();
+        assert!(!dir.join("vault").exists(), "control: one directory");
+        let walked = || {
+            let (plan, _) = super::plan_walk(&dir).unwrap();
+            plan.iter().any(|file| file.rel == "vault/x/s.py")
+        };
+        assert!(walked(), "control: in the walk without the rule");
+        std::fs::write(dir.join(".riltraignore"), "vault/x/\n").unwrap();
+        assert!(!walked());
+    }
 
     fn no_filter() -> ScanOptions {
         ScanOptions {

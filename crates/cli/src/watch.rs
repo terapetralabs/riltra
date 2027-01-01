@@ -14,7 +14,7 @@ use std::time::Instant;
 use crate::git;
 use crate::index::{self, Freshness, IndexSummary};
 use crate::scan::{self, PlanAction};
-use crate::{json, response};
+use crate::{ignore, json, response};
 
 /// What a poll compares. `files` maps a repository-relative path to
 /// (length, mtime in nanoseconds since the epoch, 0 when the platform reports none).
@@ -73,7 +73,13 @@ pub fn check_overlap(canon_root: &Path, canon_home: &Path) -> Result<(), String>
 /// normal build's unreadable skip (scan.rs, index.rs ingest_file); the next poll
 /// reconciles it.
 pub fn signature(root: &Path, excluded: &Excluded) -> Result<Signature, String> {
-    let (plan, _skips) = scan::plan_walk(root)?;
+    // An unusable ignore file must not end the watch: with no files and the
+    // problem in `config`, the build fails visibly and a fixed file rebuilds.
+    let plan = match scan::plan_walk(root) {
+        Ok((plan, _skips)) => plan,
+        Err(e) if e.starts_with(ignore::PROBLEM_PREFIX) => Vec::new(),
+        Err(e) => return Err(e),
+    };
     let mut files = BTreeMap::new();
     for planned in plan {
         if !matches!(planned.action, PlanAction::Parse(_)) {
@@ -500,6 +506,18 @@ mod tests {
         std::fs::write(root.join(".riltraignore"), "gen/\n").unwrap();
         let s1 = signature(&root, &ex).unwrap();
         assert_ne!(s0.config, s1.config);
+    }
+
+    #[test]
+    fn signature_survives_an_unusable_ignore_file() {
+        let (root, ex) = rooted("watch-unusable");
+        std::fs::write(root.join(".riltraignore"), b"# caf\xe9\n").unwrap();
+        let bad = signature(&root, &ex).expect("the watch must not stop");
+        assert!(bad.files.is_empty(), "nothing is read past a bad file");
+        std::fs::write(root.join(".riltraignore"), "gen/\n").unwrap();
+        let good = signature(&root, &ex).unwrap();
+        assert_ne!(bad, good);
+        assert!(!good.files.is_empty());
     }
 
     #[test]

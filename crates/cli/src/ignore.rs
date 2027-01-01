@@ -40,6 +40,10 @@ fn absent() -> (Vec<String>, IgnoreInfo) {
     )
 }
 
+/// One text for "outside" and "missing", so it does not tell whether an outside
+/// file exists.
+const LINK_OUT: &str = "it is a link that leads outside the repository or to a missing file. Replace it with a regular file and run the command again";
+
 /// The file is there but cannot be applied.
 fn refused(why: &str) -> (Vec<String>, IgnoreInfo) {
     let info = IgnoreInfo {
@@ -59,23 +63,32 @@ fn cannot_be_read(e: &std::io::Error) -> String {
 }
 
 pub(crate) fn load_rules_bound(root: &Path, bound: &BoundRoot) -> (Vec<String>, IgnoreInfo) {
-    // Never follow the ignore file outside the root it belongs to: resolve it
-    // once and require containment (symlink/junction retarget). An escaped
-    // ignore file reads as absent — conservative, no ignores applied.
+    // No `absent()` below may stand for a file that is there: its rules would be
+    // dropped without a word. Without a root there is also no walk.
     let canon_root = match root.canonicalize() {
         Ok(c) => c,
         Err(_) => return absent(),
     };
-    let canon_file = match root.join(".riltraignore").canonicalize() {
+    // Never follow the ignore file outside the root it belongs to (symlink or
+    // junction): resolve it once and require containment.
+    let path = root.join(".riltraignore");
+    let canon_file = match path.canonicalize() {
         Ok(c) if contains(&canon_root, &c) => c,
-        Ok(_) => return absent(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return absent(),
+        Ok(_) => return refused(LINK_OUT),
+        // Nothing by that name, or a link whose target is missing.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return match path.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => absent(),
+                Err(e) => refused(&cannot_be_read(&e)),
+                Ok(_) => refused(LINK_OUT),
+            }
+        }
         // Denied access fails here too; it must not pass for "no file".
         Err(e) => return refused(&cannot_be_read(&e)),
     };
     let relative = match canon_file.strip_prefix(&canon_root) {
         Ok(path) => path,
-        Err(_) => return absent(),
+        Err(_) => return refused(LINK_OUT),
     };
     // A file that is there but cannot be applied must refuse, never be dropped:
     // its rules keep paths out of the index.
@@ -315,22 +328,6 @@ mod tests {
     }
 
     #[test]
-    fn dangling_ignore_link_reads_as_absent() {
-        let dir = tmpdir("ignore-dangling");
-        let link = dir.join(".riltraignore");
-        #[cfg(unix)]
-        let made = std::os::unix::fs::symlink(dir.join("gone"), &link).is_ok();
-        #[cfg(windows)]
-        let made = std::os::windows::fs::symlink_file(dir.join("gone"), &link).is_ok();
-        if !made {
-            return; // Privilege skip on Windows; unix runs unprivileged (see CI).
-        }
-        let (_, info) = load_rules(&dir);
-        assert!(!info.file_present);
-        assert_eq!(info.problem, None);
-    }
-
-    #[test]
     fn missing_file_reports_absent_with_zero_rules() {
         let dir = tmpdir("ignore-missing");
         let (rules, info) = load_rules(&dir);
@@ -341,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn ignore_symlink_outside_root_is_not_followed() {
+    fn ignore_symlink_outside_root_is_refused_not_followed() {
         let dir = tmpdir("ignore-outside");
         let outside = tmpdir("ignore-outside-target");
         std::fs::write(outside.join("rules.txt"), "secret-rule\n").unwrap();
@@ -353,16 +350,11 @@ mod tests {
         if !made {
             return; // Privilege skip on Windows; unix runs unprivileged (see CI).
         }
-        let (rules, info) = load_rules(&dir);
-        assert!(
-            !info.file_present,
-            "escaped ignore file must read as absent"
-        );
-        assert!(rules.is_empty());
+        assert_link_refused(&dir);
     }
 
     #[test]
-    fn ignore_symlink_retarget_outside_is_not_followed() {
+    fn ignore_symlink_retarget_outside_is_refused_not_followed() {
         let dir = tmpdir("ignore-retarget");
         let outside = tmpdir("ignore-retarget-target");
         let inside = dir.join("real-rules");
@@ -395,9 +387,54 @@ mod tests {
             made,
             "retarget link creation must succeed where the first one did"
         );
-        let (rules, info) = load_rules(&dir);
-        assert!(!info.file_present, "retargeted escape must read as absent");
-        assert!(rules.is_empty());
+        assert_link_refused(&dir);
+    }
+
+    const LINK_PROBLEM: &str = "'.riltraignore' cannot be applied: it is a link that leads outside the repository or to a missing file. Replace it with a regular file and run the command again";
+
+    /// The exact text, and no rule: nothing behind the link was read or named.
+    fn assert_link_refused(dir: &std::path::Path) {
+        let (rules, info) = load_rules(dir);
+        assert!(info.file_present, "not absent");
+        assert!(rules.is_empty(), "{rules:?}");
+        assert_eq!(info.rules, 0);
+        assert_eq!(info.problem.as_deref(), Some(LINK_PROBLEM));
+    }
+
+    /// A directory link: a junction on Windows (no elevation, so a failure is a
+    /// real failure), a symlink elsewhere.
+    fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).expect("symlink");
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .expect("run mklink");
+            assert!(made.status.success(), "mklink /J: {made:?}");
+        }
+    }
+
+    #[test]
+    fn ignore_directory_link_outside_root_is_refused() {
+        let dir = tmpdir("ignore-junction");
+        let outside = tmpdir("ignore-junction-target");
+        std::fs::write(outside.join("rules.txt"), "secret-rule\n").unwrap();
+        link_dir(&outside, &dir.join(".riltraignore"));
+        assert_link_refused(&dir);
+    }
+
+    #[test]
+    fn dangling_ignore_link_is_refused() {
+        let dir = tmpdir("ignore-dangling");
+        let target = dir.join("gone");
+        std::fs::create_dir(&target).unwrap();
+        link_dir(&target, &dir.join(".riltraignore"));
+        std::fs::remove_dir(&target).unwrap();
+        assert_link_refused(&dir);
     }
 
     #[test]

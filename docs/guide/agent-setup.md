@@ -269,7 +269,7 @@ The `expansion` keys appear in this order: `status`, `reasons`, `limits` (`seeds
 
 ## Excluding paths
 
-Put a `.riltraignore` file in the repository root to keep generated or vendored directories out of the index. Save it as UTF-8 (UTF-16 with a byte-order mark also works); a file that cannot be applied stops the scan with a message.
+Put a `.riltraignore` file in the repository root to keep generated or vendored directories out of the index. Save it as UTF-8 (UTF-16 with a byte-order mark also works); a file that cannot be applied (for example over 1 MiB, or a link that leads out of the repository) stops `index`, `scan`, `grep` and `docs scan` with a message. `scan --path` and `docs scan --path` do not apply ignore rules.
 
 ```text
 # One repository-relative path per line.

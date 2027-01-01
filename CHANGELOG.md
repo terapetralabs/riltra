@@ -9,8 +9,10 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 - A `.riltraignore` saved as UTF-16, or with a byte-order mark, was ignored
   without a message (with a byte-order mark only its first rule), so paths it
   excludes were indexed. Such files now apply. An ignore file that cannot be
-  applied for any other reason now stops `index`, `scan`, `grep` and `docs scan`
-  with a message. After the update, rebuild the index with
+  applied for any other reason, such as one over 1 MiB or a link that leads out
+  of the repository, now stops every walk of the whole repository (`index`,
+  `scan`, `grep`, `docs scan`) with a message. `scan --path` and
+  `docs scan --path` do not apply ignore rules. After the update, rebuild the index with
   `riltra index --repo <name>`.
 
 ## [0.9.0] - 2027-01-02

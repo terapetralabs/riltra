@@ -6041,6 +6041,16 @@ mod tests {
     }
 
     #[test]
+    fn config_fingerprint_tells_an_unusable_ignore_file_from_one_without_rules() {
+        // Both are present with no rules; only the problem differs.
+        let dir = tmpdir("idx-fp-problem");
+        std::fs::write(dir.join(".riltraignore"), "# only a comment\n").unwrap();
+        let usable = config_fingerprint(&dir);
+        std::fs::write(dir.join(".riltraignore"), b"# caf\xe9\n").unwrap();
+        assert_ne!(usable, config_fingerprint(&dir));
+    }
+
+    #[test]
     fn prepare_staging_removes_stale_sidecars() {
         let Some(repo) = git_repo("idx-stale-sidecars", "main") else {
             return;

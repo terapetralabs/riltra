@@ -587,7 +587,7 @@ fn status_and_doctor_never_run_fsmonitor() {
 }
 
 #[test]
-fn status_ignores_symlinked_ignore_outside_root() {
+fn status_refuses_symlinked_ignore_outside_root() {
     let h = home("ignore-link");
     let target = mkrepo(&h, "work");
     let outside = mkrepo(&h, "outside");
@@ -603,7 +603,10 @@ fn status_ignores_symlinked_ignore_outside_root() {
     assert_eq!(run(&h, &["init", "--repo", target.to_str().unwrap()]).0, 0);
     let (code, out, _) = run(&h, &["repo", "status", "--repo", "work"]);
     assert_eq!(code, 0);
-    assert!(out.contains("\"ignore\":{\"file\":false,\"rules\":0}"));
+    assert!(out.contains(
+        "\"ignore\":{\"file\":true,\"rules\":0,\"problem\":\"'.riltraignore' cannot be applied: it is a link that leads outside"
+    ));
+    assert!(!out.contains("zzz"), "{out}");
 }
 
 /// Index JSON carries wall-clock `timings_ms`, which differ between runs.

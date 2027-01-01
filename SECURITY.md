@@ -64,9 +64,10 @@ examples.
   `riltra init --allow-external-git`, which records the exact locations. Any
   other location is refused until you approve it. Linked worktrees and submodules
   need no approval when the outside Git directory itself names the root.
-  The locations are checked before Git runs, not while it runs. The check covers
-  the registered repository, not submodules inside it: Git still reads theirs to
-  tell whether they changed, and Riltra reports only that.
+  Riltra asks Git for the locations, checks them, and only then continues with the
+  Git commands that produce an answer. It does not check again while those run.
+  The check covers the registered repository, not submodules inside it: Git still
+  reads theirs to tell whether they changed, and Riltra reports only that.
 - Git and repository configuration are read through the repository's path, not
   through the directory handle used to read source files.
 - Retrieved source, comments, documents and notes are untrusted data. Riltra

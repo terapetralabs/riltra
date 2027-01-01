@@ -174,9 +174,6 @@ fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
 
 /// Exact match, or dir-prefix match for rules ending in `/`.
 /// Matching is path-component aware via the required `/` boundary.
-// shortcut: unit-tested; production consumer is M2 file-scoped queries
-// (M1 only reports rule counts).
-#[allow(dead_code)]
 pub fn is_ignored(rules: &[String], rel: &str) -> bool {
     let rel = rel.strip_prefix("./").unwrap_or(rel);
     rules.iter().any(|rule| {

@@ -1,8 +1,21 @@
 # Changelog
 
-All notable changes to Riltra are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, the [stability notes](README.md#stability-pre-10) say what stays fixed within `0.8.x`.
+All notable changes to Riltra are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, the [stability notes](README.md#stability-pre-10) say what stays fixed within `0.9.x`.
 
 ## [Unreleased]
+
+## [0.9.0] - 2027-01-02
+
+The date is the publication target.
+
+### Security
+
+- Versions up to 0.8.0 followed Git metadata that leads outside the registered
+  folder. A folder whose `.git` points to another repository on the same machine
+  could make `changes`, `checks` and `repo status`, and the matching MCP tools,
+  show that repository's HEAD commit, branch, file paths and definition names.
+  Riltra now refuses such Git data until you approve it. Until you update, do not
+  register a folder that came with its own `.git` from a source you do not trust.
 
 ### Changed
 
@@ -14,6 +27,16 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
   `checks` refuse, `repo status` and `doctor` exit 3, and index freshness is
   `unknown`. Scans, text search and the index itself keep working. An older Riltra
   that saves the registry drops the approval, so it is asked for again.
+- `init` prints a note when it cannot read a repository's Git data.
+- Git-based commands can be slower in a repository with very many folders of
+  branch names, because each call checks them for links that lead outside.
+
+### Known limitations
+
+- The locations of Git data are checked before the Git commands that produce an
+  answer, not again while they run. Submodules inside the repository are not
+  checked; only whether they changed is reported. See
+  [SECURITY.md](SECURITY.md#scope-notes).
 
 ## [0.8.0] - 2026-12-31
 
@@ -688,7 +711,8 @@ First pre-release. The version number is already in the build. Native archives f
 - This release makes no general performance, accuracy, product-comparison or agent-benefit claim. Supported scope and known limitations are listed in the [README](README.md).
 - C++ results remain candidates, and macOS CI coverage is x64 only ([Known limitations](README.md#known-limitations)).
 
-[Unreleased]: https://github.com/terapetralabs/riltra/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/terapetralabs/riltra/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/terapetralabs/riltra/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/terapetralabs/riltra/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/terapetralabs/riltra/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/terapetralabs/riltra/compare/v0.5.0...v0.6.0

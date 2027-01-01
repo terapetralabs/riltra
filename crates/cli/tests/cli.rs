@@ -957,7 +957,10 @@ fn a_directory_link_to_its_own_ancestor_does_not_loop() {
         assert!(!out.contains("loop/"), "{args:?}: {out}");
         out
     };
-    ok(&["index", "--repo", "work"]);
+    // Reads through a link are refused, so only the walk counts show a followed link.
+    let out = ok(&["index", "--repo", "work"]);
+    assert!(out.contains("\"discovered\":3,\"processed\":1,"), "{out}");
+    assert!(out.contains("\"skipped_unreadable\":0,"), "{out}");
     let out = ok(&["search", "--repo", "work", "--symbol", "qzxonce"]);
     assert!(out.contains("\"total\":1"), "{out}");
     let out = ok(&["scan", "--repo", "work"]);

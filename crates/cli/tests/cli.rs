@@ -889,3 +889,177 @@ fn unusable_ignore_file_refuses_scans_until_it_is_fixed() {
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("a.py"), "{out}");
 }
+
+/// `run` with a 60 s limit, so a walk or read that never ends fails the test.
+/// Output goes to files in `home`, so a full pipe cannot stall the child.
+fn run_within_60s(home: &Path, args: &[&str]) -> (i32, String, String) {
+    let out_path = home.join("stdout.txt");
+    let err_path = home.join("stderr.txt");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_riltra"))
+        .args(args)
+        .env("RILTRA_HOME", home)
+        .stdout(std::fs::File::create(&out_path).unwrap())
+        .stderr(std::fs::File::create(&err_path).unwrap())
+        .spawn()
+        .expect("spawn riltra");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if let Some(status) = child.try_wait().expect("poll riltra") {
+            let out = std::fs::read_to_string(&out_path).unwrap();
+            let err = std::fs::read_to_string(&err_path).unwrap();
+            assert!(!err.contains("panicked"), "{args:?}: {err}");
+            return (status.code().unwrap_or(-1), out, err);
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("riltra did not finish within 60 s: {args:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_directory_link_to_its_own_ancestor_does_not_loop() {
+    let h = home("link-cycle");
+    let repo = mkrepo(&h, "work");
+    std::fs::write(repo.join("a.py"), "def qzxonce():\n    return 1\n").unwrap();
+    std::fs::write(repo.join("README.md"), "# Qzxtitle\n").unwrap();
+    std::fs::create_dir(repo.join("sub")).unwrap();
+    let link = repo.join("sub").join("loop");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&repo, &link).expect("symlink");
+    #[cfg(windows)]
+    {
+        // mklink /J needs no elevation, so failure here is a real failure.
+        let mk = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&repo)
+            .output()
+            .expect("run mklink");
+        assert!(
+            mk.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&mk.stderr)
+        );
+    }
+    assert_eq!(
+        link.canonicalize().unwrap(),
+        repo.canonicalize().unwrap(),
+        "control: the link must lead back to the root"
+    );
+    assert_eq!(run(&h, &["init", "--repo", repo.to_str().unwrap()]).0, 0);
+
+    let ok = |args: &[&str]| {
+        let (code, out, err) = run_within_60s(&h, args);
+        assert_eq!(code, 0, "{args:?}: {out}{err}");
+        assert!(!out.contains("loop/"), "{args:?}: {out}");
+        out
+    };
+    ok(&["index", "--repo", "work"]);
+    let out = ok(&["search", "--repo", "work", "--symbol", "qzxonce"]);
+    assert!(out.contains("\"total\":1"), "{out}");
+    let out = ok(&["scan", "--repo", "work"]);
+    assert_eq!(out.matches("\"path\":\"a.py\"").count(), 1, "{out}");
+    assert!(
+        out.contains(
+            "{\"path\":\"sub/loop\",\"status\":\"skipped\",\"reason\":\"symlink-not-followed\"}"
+        ),
+        "{out}"
+    );
+    let out = ok(&["grep", "--repo", "work", "--pattern", "def qzxonce"]);
+    assert_eq!(out.matches("\"a.py\"").count(), 1, "{out}");
+    let out = ok(&["docs", "scan", "--repo", "work"]);
+    assert_eq!(out.matches("\"path\":\"README.md\"").count(), 1, "{out}");
+
+    // The link goes first, so that nothing is deleted through it.
+    #[cfg(windows)]
+    std::fs::remove_dir(&link).unwrap();
+    #[cfg(unix)]
+    std::fs::remove_file(&link).unwrap();
+    std::fs::remove_dir_all(&h).unwrap();
+}
+
+#[test]
+fn over_cap_and_non_utf8_sources_are_counted_and_skipped() {
+    let h = home("damaged-source");
+    let repo = mkrepo(&h, "work");
+    std::fs::write(repo.join("a.py"), "def qzxgood():\n    return 1\n").unwrap();
+    // One byte over the 1 MiB cap, and otherwise valid Python.
+    let mut big = b"def qzxbig():\n    return 2\n#".to_vec();
+    big.resize(1024 * 1024 + 1, b'x');
+    std::fs::write(repo.join("big.py"), big).unwrap();
+    // Latin-1 with no NUL byte, so only the UTF-8 check can refuse it.
+    std::fs::write(
+        repo.join("latin.py"),
+        b"# caf\xe9\ndef qzxlatin():\n    return 3\n",
+    )
+    .unwrap();
+    assert_eq!(run(&h, &["init", "--repo", repo.to_str().unwrap()]).0, 0);
+
+    let (code, out, err) = run_within_60s(&h, &["scan", "--repo", "work"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"processed\":1,"), "{out}");
+    assert!(out.contains("\"skipped_large\":1,"), "{out}");
+    assert!(out.contains("\"skipped_binary\":1,"), "{out}");
+
+    let (code, out, err) = run_within_60s(&h, &["index", "--repo", "work"]);
+    assert_eq!(code, 0, "{out}{err}");
+    for (symbol, total) in [("qzxgood", 1), ("qzxbig", 0), ("qzxlatin", 0)] {
+        let (code, out, err) =
+            run_within_60s(&h, &["search", "--repo", "work", "--symbol", symbol]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains(&format!("\"total\":{total},")), "{out}");
+    }
+}
+
+/// `search` takes any offset; the graph queries stop at `i64::MAX - 1000`.
+/// `search --occurrences` is not covered here.
+#[test]
+fn the_largest_accepted_offset_answers_an_empty_page() {
+    let h = home("max-offset");
+    let repo = mkrepo(&h, "work");
+    std::fs::write(
+        repo.join("a.py"),
+        "def qzxcallee():\n    pass\n\ndef caller():\n    qzxcallee()\n",
+    )
+    .unwrap();
+    assert_eq!(run(&h, &["init", "--repo", repo.to_str().unwrap()]).0, 0);
+    assert_eq!(run(&h, &["index", "--repo", "work"]).0, 0);
+
+    let search = |offset: &str| {
+        let args = [
+            "search",
+            "--repo",
+            "work",
+            "--symbol",
+            "qzxcallee",
+            "--offset",
+            offset,
+        ];
+        let (code, out, err) = run_within_60s(&h, &args);
+        assert_eq!(code, 0, "{err}");
+        out
+    };
+    assert!(search("0").contains("\"results\":[{"));
+    let out = search(&u64::MAX.to_string());
+    assert!(out.contains("\"results\":[]"), "{out}");
+
+    let callers = |offset: &str| {
+        let args = [
+            "callers", "--repo", "work", "--path", "a.py", "--line", "1", "--col", "5", "--offset",
+            offset,
+        ];
+        run_within_60s(&h, &args)
+    };
+    let (code, out, err) = callers("0");
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"edges\":[{"), "{out}");
+    let (code, out, err) = callers("9223372036854774807");
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"edges\":[]"), "{out}");
+    let (code, out, err) = callers("9223372036854774808");
+    assert_eq!(code, 2, "{out}");
+    assert!(err.contains("--offset exceeds supported range"), "{err}");
+}

@@ -1,8 +1,12 @@
 # Changelog
 
-All notable changes to Riltra are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, the [stability notes](README.md#stability-pre-10) say what stays fixed within `0.9.x`.
+All notable changes to Riltra are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, the [stability notes](README.md#stability-pre-10) say what stays fixed within `0.10.x`.
 
 ## [Unreleased]
+
+## [0.10.0] - 2027-01-02
+
+The date is the publication target.
 
 ### Security
 
@@ -21,6 +25,15 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 - A rule in `.riltraignore` that starts with `/` or contains a backslash never
   matched, so the paths it names were indexed. Such a file is now refused with
   the line number; write the rule as `gen/`.
+- A rule in `.riltraignore` with a wildcard, such as `*.env`, or with an empty,
+  `.` or `..` path part, such as `gen//`, was accepted without a message but did
+  not exclude the paths it was meant to, so they were indexed. Such a file is
+  now refused with the line number; list each path instead. One leading `./` is
+  still allowed. A name that really contains `*` or `?` can no longer be listed;
+  exclude its parent folder. Other rules that match no file or folder, for
+  example because of upper and lower case, are now noted by `index`, `grep`,
+  `doctor` and `repo status`. If your file had such a rule, correct it and
+  rebuild the index as described above.
 
 ### Fixed
 
@@ -737,7 +750,8 @@ First pre-release. The version number is already in the build. Native archives f
 - This release makes no general performance, accuracy, product-comparison or agent-benefit claim. Supported scope and known limitations are listed in the [README](README.md).
 - C++ results remain candidates, and macOS CI coverage is x64 only ([Known limitations](README.md#known-limitations)).
 
-[Unreleased]: https://github.com/terapetralabs/riltra/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/terapetralabs/riltra/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/terapetralabs/riltra/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/terapetralabs/riltra/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/terapetralabs/riltra/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/terapetralabs/riltra/compare/v0.6.0...v0.7.0

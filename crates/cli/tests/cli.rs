@@ -1115,3 +1115,71 @@ fn the_largest_accepted_offset_answers_an_empty_page() {
     assert_eq!(code, 2, "{out}");
     assert!(err.contains("--offset exceeds supported range"), "{err}");
 }
+
+#[test]
+fn following_the_advice_accepts_literal_rules_after_rejecting_invalid_grammar() {
+    let h = home("ignore-grammar");
+    let target = mkrepo(&h, "work");
+    let hidden = ["app/[id]/p.py", "my dir/m.py", ".env"];
+    for file in hidden.iter().chain(&["open.py"]) {
+        let path = target.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "qzxcanary = 1\n").unwrap();
+    }
+    assert_eq!(run(&h, &["init", "--repo", target.to_str().unwrap()]).0, 0);
+    let grep = ["grep", "--repo", "work", "--pattern", "qzxcanary"];
+    let (code, out, err) = run(&h, &grep);
+    assert_eq!(code, 0, "{out}{err}");
+    for file in hidden {
+        assert!(out.contains(file), "{file} must show without rules: {out}");
+    }
+    for (rule, message) in [
+        ("private*.txt\n", "wildcards are not supported"),
+        ("a/../b\n", "contains an empty, '.' or '..' part"),
+    ] {
+        std::fs::write(target.join(".riltraignore"), rule).unwrap();
+        let (code, out, err) = run(&h, &["index", "--repo", "work"]);
+        assert_eq!(code, 3, "{out}{err}");
+        assert!(err.contains(message), "{err}");
+        assert!(!err.contains(rule.trim()), "{err}");
+    }
+    std::fs::write(target.join(".riltraignore"), "app/[id]/\nmy dir/\n.env\n").unwrap();
+    let (code, out, err) = run(&h, &["index", "--repo", "work"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, out, err) = run(&h, &grep);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("open.py"), "{out}");
+    for file in hidden {
+        assert!(!out.contains(file), "{file} must be hidden: {out}");
+    }
+}
+
+#[test]
+fn unmatched_ignore_rules_are_noted_by_cli() {
+    let h = home("ignore-note");
+    let r = mkrepo(&h, "work");
+    std::fs::create_dir(r.join("docs")).unwrap();
+    std::fs::write(r.join(".riltraignore"), "Docs/\n").unwrap();
+    assert_eq!(run(&h, &["init", "--repo", r.to_str().unwrap()]).0, 0);
+    let (code, out, err) = run(&h, &["index", "--repo", "work"]);
+    assert_eq!(code, 0, "{out} {err}");
+    assert!(err.contains("match no file or folder (line 1)"), "{err}");
+    let (code, out, err) = run(&h, &["grep", "--repo", "work", "--pattern", "qzx-nothing"]);
+    assert_eq!(code, 0, "{out} {err}");
+    assert!(err.contains("match no file or folder (line 1)"), "{err}");
+    let (code, out, _) = run(&h, &["doctor", "--repo", "work"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("match no file or folder (line 1)"), "{out}");
+    std::fs::write(r.join(".riltraignore"), "docs/\n").unwrap();
+    for args in [
+        &["index", "--repo", "work"][..],
+        &["grep", "--repo", "work", "--pattern", "qzx-nothing"][..],
+        &["doctor", "--repo", "work"][..],
+    ] {
+        let (code, out, err) = run(&h, args);
+        assert_eq!(code, 0, "{out} {err}");
+        assert!(
+            !out.contains("match no file or folder") && !err.contains("match no file or folder")
+        );
+    }
+}

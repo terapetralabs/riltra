@@ -279,10 +279,10 @@ packages/app/node_modules/
 vendor/
 ```
 
-- Blank lines and lines starting with `#` are skipped. A line starting with `!` is skipped too, because negation is not supported.
-- A line matches one exact path or, when it ends with `/`, that directory and everything under it.
-- Matching starts at the repository root and there are no wildcards, so `node_modules/` does not match `packages/app/node_modules/`; list each directory.
-- Write `gen/`, not `/gen/` or `gen\`. A rule that starts with `/` or contains a backslash is refused like a file that cannot be applied.
+- Blank lines and lines starting with `#` are skipped. Put each comment on its own line. An inline `#` is part of the path. A line starting with `!` is skipped too, because negation is not supported.
+- A line matches one exact path or, when it ends with `/`, that directory and everything under it. Matching is case-sensitive and starts at the repository root. `node_modules/` does not match `packages/app/node_modules/`, so list each directory.
+- Rules containing `*` or `?` are refused, including literal names with those characters. If a name contains either character, rename it or exclude a suitably named parent directory. Otherwise keep it outside the registered repository. Use `gen/` for a repository-relative directory. One optional `./` prefix is removed before validation, so `./gen/` also works. After that, a leading `/`, a backslash, or an empty, `.` or `..` path part causes the file to be refused with the line number.
+- The informational note “match no file or folder” means a rule did not match an existing path during inspection. Check spelling and case. `index`, `grep`, `doctor` and `repo status` surface this information. The MCP `riltra_code_grep` response does not display the note. For MCP diagnostics, start the server with `riltra mcp --all-tools` and call `riltra_repo_status`.
 - Re-run `riltra index` after changing the file.
 
 ## A snippet for your agent's instructions

@@ -239,7 +239,7 @@ fn cmd_repo_status(name: &str, out: &mut String, err: &mut String) -> i32 {
         return 3;
     }
     let info = git::fingerprint(&canon);
-    let (_, ignore) = ignore::load_rules(&canon);
+    let ignore = ignore::inspect(&canon);
     *out = response::repo_status_json(name, &root, &info, &ignore) + "\n";
     if info.present && !info.valid {
         if let Err(e) = git::check_locations(&canon) {
@@ -348,6 +348,9 @@ fn cmd_index(name: &str, full: bool, out: &mut String, err: &mut String) -> i32 
     match index::build_registered(&home, name, Path::new(&root), full) {
         Ok(summary) => {
             *out = response::index_summary_json(name, &root, &summary) + "\n";
+            if let Some(note) = ignore::unmatched_note(&ignore::inspect(Path::new(&root))) {
+                err.push_str(&format!("note: {note}\n"));
+            }
             0
         }
         Err(e) => {
@@ -557,6 +560,9 @@ fn cmd_grep(options: args::GrepArgs, out: &mut String, err: &mut String) -> i32 
     match outcome {
         Ok(result) => {
             *out = response::grep_response_json(&options.repo, &req, &result) + "\n";
+            if let Some(note) = ignore::unmatched_note(&ignore::inspect(Path::new(&root))) {
+                err.push_str(&format!("note: {note}\n"));
+            }
             0
         }
         Err(e) => match grep::refusal_message(&e) {
@@ -814,7 +820,7 @@ fn cmd_doctor(repo: Option<&str>, out: &mut String, err: &mut String) -> i32 {
                 }
             };
             let info = git::fingerprint(&canon);
-            let (_, ignore) = ignore::load_rules(&canon);
+            let ignore = ignore::inspect(&canon);
             let root = canon.to_string_lossy().to_string();
             let checks = doctor::run_checks(name, &canon, &recorded, &info, &ignore);
             let pass = checks.iter().all(|c| c.pass);

@@ -25,12 +25,15 @@ The date is the publication target.
 - A rule in `.riltraignore` that starts with `/` or contains a backslash never
   matched, so the paths it names were indexed. Such a file is now refused with
   the line number; write the rule as `gen/`.
-
-- Earlier versions treated `*` and `?` as literal characters. Rules with
-  malformed parts (an empty, `.` or `..` path part) were accepted without a
-  diagnostic. After removing one optional `./` prefix, both are now refused
-  with the line number, including literal names containing `*` or `?`. Other rules that match no file or folder are now noted by `index`,
-  `grep`, `doctor` and `repo status`.
+- A rule in `.riltraignore` with a wildcard, such as `*.env`, or with an empty,
+  `.` or `..` path part, such as `gen//`, was accepted without a message but did
+  not exclude the paths it was meant to, so they were indexed. Such a file is
+  now refused with the line number; list each path instead. One leading `./` is
+  still allowed. A name that really contains `*` or `?` can no longer be listed;
+  exclude its parent folder. Other rules that match no file or folder, for
+  example because of upper and lower case, are now noted by `index`, `grep`,
+  `doctor` and `repo status`. If your file had such a rule, correct it and
+  rebuild the index as described above.
 
 ### Fixed
 

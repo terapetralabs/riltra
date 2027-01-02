@@ -1120,7 +1120,19 @@ fn the_largest_accepted_offset_answers_an_empty_page() {
 fn following_the_advice_accepts_literal_rules_after_rejecting_invalid_grammar() {
     let h = home("ignore-grammar");
     let target = mkrepo(&h, "work");
+    let hidden = ["app/[id]/p.py", "my dir/m.py", ".env"];
+    for file in hidden.iter().chain(&["open.py"]) {
+        let path = target.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "qzxcanary = 1\n").unwrap();
+    }
     assert_eq!(run(&h, &["init", "--repo", target.to_str().unwrap()]).0, 0);
+    let grep = ["grep", "--repo", "work", "--pattern", "qzxcanary"];
+    let (code, out, err) = run(&h, &grep);
+    assert_eq!(code, 0, "{out}{err}");
+    for file in hidden {
+        assert!(out.contains(file), "{file} must show without rules: {out}");
+    }
     for (rule, message) in [
         ("private*.txt\n", "wildcards are not supported"),
         ("a/../b\n", "contains an empty, '.' or '..' part"),
@@ -1134,6 +1146,12 @@ fn following_the_advice_accepts_literal_rules_after_rejecting_invalid_grammar() 
     std::fs::write(target.join(".riltraignore"), "app/[id]/\nmy dir/\n.env\n").unwrap();
     let (code, out, err) = run(&h, &["index", "--repo", "work"]);
     assert_eq!(code, 0, "{out}{err}");
+    let (code, out, err) = run(&h, &grep);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("open.py"), "{out}");
+    for file in hidden {
+        assert!(!out.contains(file), "{file} must be hidden: {out}");
+    }
 }
 
 #[test]

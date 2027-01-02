@@ -4,6 +4,10 @@ All notable changes to Riltra are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-02
+
+The date is the publication target.
+
 ### Security
 
 - A `.riltraignore` saved as UTF-16 was ignored as a whole without a message,
@@ -743,7 +747,8 @@ First pre-release. The version number is already in the build. Native archives f
 - This release makes no general performance, accuracy, product-comparison or agent-benefit claim. Supported scope and known limitations are listed in the [README](README.md).
 - C++ results remain candidates, and macOS CI coverage is x64 only ([Known limitations](README.md#known-limitations)).
 
-[Unreleased]: https://github.com/terapetralabs/riltra/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/terapetralabs/riltra/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/terapetralabs/riltra/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/terapetralabs/riltra/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/terapetralabs/riltra/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/terapetralabs/riltra/compare/v0.6.0...v0.7.0
